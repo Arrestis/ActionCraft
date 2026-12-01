@@ -1,0 +1,841 @@
+//! ActionCraft application state and the actions behind the buttons.
+//! The window layout lives in ui.rs and the five workflow tabs in tabs.rs.
+
+use crate::blender::{self, Bridge, Job, JobResult};
+use crate::mesh::{self, *};
+use crate::render::{self, Camera, Shading, Xf};
+use crate::settings::*;
+use eframe::egui::{self, Color32};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+pub const ACCENT: Color32 = Color32::from_rgb(255, 152, 56);
+pub const OK: Color32 = Color32::from_rgb(110, 210, 120);
+pub const WARN: Color32 = Color32::from_rgb(240, 190, 80);
+pub const BAD: Color32 = Color32::from_rgb(235, 90, 80);
+
+#[derive(Serialize, Deserialize)]
+pub struct ProjectFile {
+    pub format: String,
+    pub version: u32,
+    pub material: Material,
+    pub resin: PrintSettings,
+    pub filament: PrintSettings,
+    pub tough_flex_blend: bool,
+    pub joints: HashMap<String, JointKind>,
+    pub model: Model,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Pics,
+    Sculpt,
+    Cut,
+    Joints,
+    Test,
+}
+
+pub const TABS: [(Tab, &str, &str); 5] = [
+    (Tab::Pics, "📷", "1. Pics to 3D"),
+    (Tab::Sculpt, "✏", "2. Sculpt & Fix"),
+    (Tab::Cut, "✂", "3. Cut"),
+    (Tab::Joints, "🔩", "4. Add Joints"),
+    (Tab::Test, "✔", "5. Test & Export"),
+];
+
+#[derive(Clone, PartialEq)]
+pub enum BlenderState {
+    NotFound,
+    Starting,
+    Connected(String),
+    Failed(String),
+}
+
+pub struct Photo {
+    pub tex: egui::TextureHandle,
+}
+
+pub struct CutPreset {
+    pub name: &'static str,
+    pub y: f32,
+    pub x: f32,
+    pub normal: V3,
+    pub paired: bool,
+}
+
+/// Anatomical cut planes for a 140 mm figure (scaled to the model's height).
+pub const CUT_PRESETS: [CutPreset; 11] = [
+    CutPreset { name: "Neck", y: 111.0, x: 0.0, normal: [0.0, 1.0, 0.0], paired: false },
+    CutPreset { name: "Shoulders", y: 104.0, x: 17.0, normal: [1.0, 0.0, 0.0], paired: true },
+    CutPreset { name: "Biceps", y: 96.0, x: 21.0, normal: [0.0, -1.0, 0.0], paired: true },
+    CutPreset { name: "Elbows", y: 84.0, x: 22.0, normal: [0.0, -1.0, 0.0], paired: true },
+    CutPreset { name: "Wrists", y: 63.0, x: 23.0, normal: [0.0, -1.0, 0.0], paired: true },
+    CutPreset { name: "Waist / Torso", y: 80.0, x: 0.0, normal: [0.0, -1.0, 0.0], paired: false },
+    CutPreset { name: "Pelvis / Hips", y: 70.0, x: 6.5, normal: [0.0, -1.0, 0.0], paired: true },
+    CutPreset { name: "Upper Thighs", y: 58.0, x: 6.3, normal: [0.0, -1.0, 0.0], paired: true },
+    CutPreset { name: "Knees", y: 38.0, x: 6.0, normal: [0.0, -1.0, 0.0], paired: true },
+    CutPreset { name: "Ankles / Boots", y: 8.0, x: 6.0, normal: [0.0, -1.0, 0.0], paired: true },
+    CutPreset { name: "Custom", y: 70.0, x: 0.0, normal: [0.0, 1.0, 0.0], paired: false },
+];
+
+pub struct Shot {
+    pub path: PathBuf,
+    pub frames: u32,
+    pub requested: bool,
+    pub started: Instant,
+}
+
+pub struct App {
+    pub model: Option<Model>,
+    pub undo: Vec<Model>,
+    pub redo: Vec<Model>,
+    pub cam: Camera,
+    pub shading: Shading,
+    pub explode: f32,
+    pub tab: Tab,
+    pub selected: Option<usize>,
+    pub material: Material,
+    pub resin: PrintSettings,
+    pub filament: PrintSettings,
+    pub tough_flex_blend: bool,
+    pub config: Config,
+    pub blender_path: Option<PathBuf>,
+    pub bridge: Option<Bridge>,
+    pub blender_state: BlenderState,
+    pub manifold: Option<ManifoldReport>,
+    pub blender_note: Option<String>,
+    pub log: Vec<(Color32, String)>,
+    pub photos: [Option<Photo>; 4],
+    pub generator: Generator,
+    pub vram: Option<String>,
+    pub vram_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    pub voxel_mm: f32,
+    pub fix_on_import: bool,
+    pub brush_on: bool,
+    pub brush: Brush,
+    pub radius: f32,
+    pub strength: f32,
+    pub invert: bool,
+    pub symmetry: bool,
+    pub stroke: bool,
+    pub brush_hover: Option<(V3, f32)>,
+    pub cut_preset: usize,
+    pub cut_point: V3,
+    pub cut_normal: V3,
+    pub cut_reach: f32,
+    pub joint_kind: JointKind,
+    pub joint_d: f32,
+    pub joint_len: f32,
+    pub fit: Fit,
+    pub override_on: bool,
+    pub override_mm: f32,
+    pub joint_kinds: HashMap<String, JointKind>,
+    pub wall_mm: f32,
+    pub drain_mm: f32,
+    pub collisions: Vec<usize>,
+    pub calib_from: f32,
+    pub calib_to: f32,
+    pub shot: Option<Shot>,
+    pub startup_check_pending: bool,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>) -> Self {
+        crate::ui::setup_style(&cc.egui_ctx);
+        let config = Config::load();
+        let (vtx, vrx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = vtx.send(detect_vram());
+        });
+        let mut app = Self {
+            model: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            cam: Camera::default(),
+            shading: Shading::Solid,
+            explode: 0.0,
+            tab: Tab::Pics,
+            selected: None,
+            material: config.material.unwrap_or(Material::Resin),
+            resin: PrintSettings::resin(),
+            filament: PrintSettings::filament(),
+            tough_flex_blend: false,
+            config,
+            blender_path: None,
+            bridge: None,
+            blender_state: BlenderState::NotFound,
+            manifold: None,
+            blender_note: None,
+            log: Vec::new(),
+            photos: [None, None, None, None],
+            generator: Generator::Hunyuan,
+            vram: None,
+            vram_rx: Some(vrx),
+            voxel_mm: 0.35,
+            fix_on_import: true,
+            brush_on: false,
+            brush: Brush::Smooth,
+            radius: 6.0,
+            strength: 0.5,
+            invert: false,
+            symmetry: true,
+            stroke: false,
+            brush_hover: None,
+            cut_preset: 0,
+            cut_point: [0.0, 111.0, 0.0],
+            cut_normal: [0.0, 1.0, 0.0],
+            cut_reach: 12.0,
+            joint_kind: JointKind::Peg,
+            joint_d: 5.0,
+            joint_len: 6.0,
+            fit: Fit::Smooth,
+            override_on: false,
+            override_mm: 0.20,
+            joint_kinds: HashMap::new(),
+            wall_mm: 2.0,
+            drain_mm: 2.5,
+            collisions: Vec::new(),
+            calib_from: 0.10,
+            calib_to: 0.50,
+            shot: screenshot.map(|path| Shot { path, frames: 0, requested: false, started: Instant::now() }),
+            startup_check_pending: false,
+        };
+        app.load_model(mesh::test_figure(), "Test Figure ready (140 mm / 5.5 in, 16 parts)");
+        app.connect_blender(None);
+        app
+    }
+
+    pub fn settings(&self) -> &PrintSettings {
+        match self.material {
+            Material::Resin => &self.resin,
+            Material::Filament => &self.filament,
+        }
+    }
+
+    pub fn info(&mut self, s: impl Into<String>) {
+        self.log.push((Color32::from_gray(200), s.into()));
+    }
+    pub fn good(&mut self, s: impl Into<String>) {
+        self.log.push((OK, s.into()));
+    }
+    pub fn warn(&mut self, s: impl Into<String>) {
+        self.log.push((WARN, s.into()));
+    }
+
+    pub fn save_config(&mut self) {
+        self.config.material = Some(self.material);
+        self.config.blender_path = self.blender_path.as_ref().map(|p| p.to_string_lossy().to_string());
+        self.config.save();
+    }
+
+    // ------------------------------------------------------------ blender
+
+    pub fn connect_blender(&mut self, chosen: Option<PathBuf>) {
+        let found = chosen.filter(|p| p.is_file()).or_else(|| blender::detect(self.config.blender_path.as_deref()));
+        self.bridge = None;
+        match found {
+            None => {
+                self.blender_path = None;
+                self.blender_state = BlenderState::NotFound;
+                self.warn("Blender not found. Click 'Find Blender…' in the top bar to pick it. Built-in tools still work.");
+            }
+            Some(path) => match Bridge::start(path.clone()) {
+                Ok(mut bridge) => {
+                    self.info(format!("Starting Blender in the background: {}", path.display()));
+                    bridge.submit(Job { op: "ping".into(), input: None, output: None, params: json!({}) }, "ping");
+                    self.bridge = Some(bridge);
+                    self.blender_path = Some(path);
+                    self.blender_state = BlenderState::Starting;
+                    self.save_config();
+                    self.startup_check_pending = true;
+                    self.send_model_job("check", json!({"normalize": true, "height_mm": FIGURE_HEIGHT_MM}), "startup-check");
+                }
+                Err(e) => self.blender_state = BlenderState::Failed(e.to_string()),
+            },
+        }
+    }
+
+    pub fn blender_ready(&self) -> bool {
+        self.bridge.is_some() && !matches!(self.blender_state, BlenderState::Failed(_) | BlenderState::NotFound)
+    }
+
+    /// Write the current model to OBJ and hand it to the Blender worker.
+    pub fn send_model_job(&mut self, op: &str, params: serde_json::Value, tag: &str) {
+        let Some(model) = &self.model else { return };
+        let Some(bridge) = self.bridge.as_mut() else {
+            self.warn("This step needs Blender. Use 'Find Blender…' in the top bar.");
+            return;
+        };
+        let input = bridge.temp("in.obj");
+        let output = bridge.temp("out.obj");
+        if let Err(e) = mesh::save_obj(model, &input, false) {
+            self.warn(format!("Could not write temp mesh: {e}"));
+            return;
+        }
+        bridge.submit(Job { op: op.into(), input: Some(input.to_string_lossy().into()), output: Some(output.to_string_lossy().into()), params }, tag);
+    }
+
+    pub fn poll_blender(&mut self) {
+        let mut results: Vec<JobResult> = Vec::new();
+        if let Some(b) = self.bridge.as_mut() {
+            while let Ok(r) = b.rx.try_recv() {
+                b.busy = b.busy.saturating_sub(1);
+                results.push(r);
+            }
+        }
+        for r in results {
+            self.handle_result(r);
+        }
+    }
+
+    fn handle_result(&mut self, r: JobResult) {
+        if r.tag == "ping" {
+            if r.ok {
+                let v = r.report.get("version").and_then(|v| v.as_str()).unwrap_or("?").to_string();
+                self.blender_state = BlenderState::Connected(v.clone());
+                self.good(format!("Connected to Blender {v} in the background ({:.1} s)", r.seconds));
+            } else {
+                self.blender_state = BlenderState::Failed(r.message.clone());
+                self.warn(format!("Blender did not answer: {}", r.message));
+            }
+            return;
+        }
+        if r.tag == "startup-check" {
+            self.startup_check_pending = false;
+        }
+        if !r.ok {
+            self.warn(r.message);
+            return;
+        }
+        let note = r.report.get("manifold").map(|m| {
+            let open = m.get("open_edges").and_then(|v| v.as_u64()).unwrap_or(0);
+            let nm = m.get("non_manifold_edges").and_then(|v| v.as_u64()).unwrap_or(0);
+            if open == 0 && nm == 0 {
+                "Blender check: watertight, ready to print".to_string()
+            } else {
+                format!("Blender check: {open} open edges, {nm} non-manifold edges")
+            }
+        });
+        if r.tag == "export" {
+            self.good(format!("{} ({:.1} s)", r.message, r.seconds));
+            return;
+        }
+        let Some(out) = r.output.clone() else {
+            self.good(r.message);
+            return;
+        };
+        match mesh::load_obj(&out) {
+            Ok(mut new_model) => {
+                if r.tag == "import" {
+                    for p in &mut new_model.parts {
+                        p.name = p.name.replace('_', " ");
+                    }
+                    self.push_undo();
+                    self.load_model(new_model, &format!("Imported through Blender: {}", r.message));
+                } else {
+                    if r.tag != "startup-check" {
+                        self.push_undo();
+                    }
+                    let merged = merge_back(self.model.as_ref(), new_model);
+                    self.model = Some(merged);
+                    self.manifold = self.model.as_ref().map(|m| m.manifold_report());
+                    let msg = if r.tag == "startup-check" { format!("Test Figure checked by Blender: {}", r.message) } else { format!("{} ({:.1} s)", r.message, r.seconds) };
+                    self.good(msg);
+                }
+                self.blender_note = note;
+            }
+            Err(e) => self.warn(format!("Could not read Blender's result: {e}")),
+        }
+    }
+
+    // ------------------------------------------------------------ model actions
+
+    pub fn load_model(&mut self, model: Model, msg: &str) {
+        let (lo, hi) = model.bounds();
+        self.cam = Camera::default();
+        self.cam.frame(lo, hi);
+        self.manifold = Some(model.manifold_report());
+        self.blender_note = None;
+        self.selected = None;
+        self.collisions.clear();
+        self.model = Some(model);
+        self.good(msg.to_string());
+    }
+
+    pub fn frame_model(&mut self) {
+        if let Some(m) = &self.model {
+            let (lo, hi) = m.bounds();
+            self.cam.frame(lo, hi);
+        }
+    }
+
+    pub fn push_undo(&mut self) {
+        if let Some(m) = &self.model {
+            self.undo.push(m.clone());
+            if self.undo.len() > 40 {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+    }
+
+    pub fn do_undo(&mut self) {
+        if let Some(prev) = self.undo.pop() {
+            if let Some(cur) = self.model.take() {
+                self.redo.push(cur);
+            }
+            self.model = Some(prev);
+            self.manifold = self.model.as_ref().map(|m| m.manifold_report());
+            self.selected = None;
+            self.info("Undo");
+        }
+    }
+
+    pub fn do_redo(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            if let Some(cur) = self.model.take() {
+                self.undo.push(cur);
+            }
+            self.model = Some(next);
+            self.manifold = self.model.as_ref().map(|m| m.manifold_report());
+            self.selected = None;
+            self.info("Redo");
+        }
+    }
+
+    pub fn import_dialog(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .add_filter("3D models", &["stl", "obj", "glb", "gltf", "blend", "ply", "fbx"])
+            .set_title("Import a 3D model")
+            .pick_file();
+        if let Some(path) = picked {
+            self.import_path(&path);
+        }
+    }
+
+    pub fn import_path(&mut self, path: &Path) {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if self.blender_ready() {
+            let fix = self.fix_on_import;
+            let bridge = self.bridge.as_mut().unwrap();
+            let out = bridge.temp("import.obj");
+            bridge.submit(
+                Job {
+                    op: "import".into(),
+                    input: Some(path.to_string_lossy().into()),
+                    output: Some(out.to_string_lossy().into()),
+                    params: json!({"normalize": true, "height_mm": FIGURE_HEIGHT_MM, "fix": fix}),
+                },
+                "import",
+            );
+            self.info(format!("Blender is converting {} and scaling it to 140 mm…", path.display()));
+            return;
+        }
+        let loaded = match ext.as_str() {
+            "stl" => mesh::load_stl(path),
+            "obj" => mesh::load_obj(path),
+            _ => Err(format!(".{ext} files need Blender to open. Use 'Find Blender…' in the top bar.")),
+        };
+        match loaded {
+            Ok(mut m) => {
+                let s = m.normalize_height(FIGURE_HEIGHT_MM);
+                self.push_undo();
+                self.load_model(m, &format!("Imported {} (scaled ×{s:.3} to 140 mm, without Blender)", path.display()));
+            }
+            Err(e) => self.warn(e),
+        }
+    }
+
+    pub fn clearance(&self) -> f32 {
+        if self.override_on {
+            return self.override_mm;
+        }
+        let s = self.settings();
+        match self.fit {
+            Fit::Tight => s.clearance_min,
+            Fit::Smooth => {
+                if matches!(self.joint_kind, JointKind::Hinge | JointKind::TBar) {
+                    s.hinge
+                } else {
+                    s.swivel
+                }
+            }
+            Fit::Loose => s.clearance_max,
+        }
+    }
+
+    /// Joints are the links between each part and its parent: (parent, child, point, direction).
+    pub fn joint_list(&self) -> Vec<(usize, usize, V3, V3)> {
+        let Some(m) = &self.model else { return Vec::new() };
+        m.parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let parent = p.parent.filter(|&q| q < m.parts.len())?;
+                Some((parent, i, p.pivot, normalize(sub(p.centroid(), p.pivot))))
+            })
+            .collect()
+    }
+
+    pub fn do_cut(&mut self) {
+        let Some(model) = &self.model else { return };
+        let custom = self.cut_preset == CUT_PRESETS.len() - 1;
+        let mut planes = vec![(self.cut_point, self.cut_normal)];
+        if CUT_PRESETS[self.cut_preset].paired && !custom {
+            planes.push(([-self.cut_point[0], self.cut_point[1], self.cut_point[2]], [-self.cut_normal[0], self.cut_normal[1], self.cut_normal[2]]));
+        }
+        let mut model = model.clone();
+        let mut made = 0;
+        for (pt, n) in planes {
+            let targets: Vec<usize> = match self.selected {
+                Some(s) if s < model.parts.len() => vec![s],
+                _ => (0..model.parts.len()).collect(),
+            };
+            let mut best: Option<(usize, f32)> = None;
+            for &ti in &targets {
+                let part = &model.parts[ti];
+                if !part.visible {
+                    continue;
+                }
+                let (lo, hi) = part.bounds();
+                let pad = self.cut_reach * 0.5;
+                if (0..3).all(|k| pt[k] >= lo[k] - pad && pt[k] <= hi[k] + pad) {
+                    let d = length(sub(part.centroid(), pt));
+                    if best.map(|b| d < b.1).unwrap_or(true) {
+                        best = Some((ti, d));
+                    }
+                }
+            }
+            if let Some((ti, _)) = best {
+                if cut_into(&mut model, ti, pt, n, self.cut_reach) {
+                    made += 1;
+                }
+            }
+        }
+        if made == 0 {
+            self.warn("The cut plane does not pass through a part. Move it or pick a part in the list.");
+            return;
+        }
+        self.push_undo();
+        self.manifold = Some(model.manifold_report());
+        self.model = Some(model);
+        self.selected = None;
+        self.good(format!("Cut made: {made} new part(s); cut faces are capped so every part stays closed"));
+    }
+
+    pub fn build_joint(&mut self, joint: (usize, usize, V3, V3)) {
+        if !self.blender_ready() {
+            self.warn("Building joints cuts sockets with Blender. Connect Blender first ('Find Blender…').");
+            return;
+        }
+        let Some(model) = &self.model else { return };
+        let (a, b, point, normal) = joint;
+        let child_name = model.parts[b].name.clone();
+        let params = json!({
+            "kind": self.joint_kind.bridge_name(),
+            "part_a": model.parts[a].name.replace(' ', "_"),
+            "part_b": model.parts[b].name.replace(' ', "_"),
+            "point": blender::to_blender(point),
+            "normal": blender::to_blender(normal),
+            "diameter_mm": self.joint_d,
+            "length_mm": self.joint_len,
+            "clearance_mm": self.clearance(),
+            "pin_mm": self.settings().pin_hole,
+        });
+        self.joint_kinds.insert(child_name, self.joint_kind);
+        self.send_model_job("joint", params, "joint");
+        self.info(format!("Blender is building a {} joint…", self.joint_kind.label()));
+    }
+
+    /// Mark parts that overlap other (non-neighbouring) parts in the current pose.
+    pub fn check_collisions(&mut self) {
+        self.collisions.clear();
+        let Some(model) = &self.model else { return };
+        let xfs = render::part_transforms(model, 0.0);
+        let world: Vec<Vec<V3>> = model.parts.iter().enumerate().map(|(i, p)| p.positions.iter().map(|v| xfs[i].apply(*v)).collect()).collect();
+        let boxes: Vec<(V3, V3)> = world
+            .iter()
+            .map(|pts| {
+                let mut lo = [f32::MAX; 3];
+                let mut hi = [f32::MIN; 3];
+                for p in pts {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(p[k]);
+                        hi[k] = hi[k].max(p[k]);
+                    }
+                }
+                (lo, hi)
+            })
+            .collect();
+        let n = model.parts.len();
+        let mut hits = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                let (pi, pj) = (&model.parts[i], &model.parts[j]);
+                if i == j || !pi.visible || !pj.visible {
+                    continue;
+                }
+                if pi.parent == Some(j) || pj.parent == Some(i) || (pi.parent.is_some() && pi.parent == pj.parent) {
+                    continue;
+                }
+                let (alo, ahi) = boxes[i];
+                let (blo, bhi) = boxes[j];
+                if (0..3).any(|k| ahi[k] < blo[k] || bhi[k] < alo[k]) {
+                    continue;
+                }
+                let step = (world[i].len() / 250).max(1);
+                if world[i].iter().step_by(step).any(|p| point_inside(&world[j], &pj.tris, *p)) {
+                    hits.push(i);
+                    hits.push(j);
+                }
+            }
+        }
+        hits.sort();
+        hits.dedup();
+        self.collisions = hits;
+    }
+
+    pub fn save_project(&mut self) {
+        let Some(model) = &self.model else { return };
+        let Some(path) = rfd::FileDialog::new().add_filter("ActionCraft project", &["acraft"]).set_file_name("figure.acraft").save_file() else { return };
+        let pf = ProjectFile {
+            format: "ActionCraft project".into(),
+            version: 1,
+            material: self.material,
+            resin: self.resin.clone(),
+            filament: self.filament.clone(),
+            tough_flex_blend: self.tough_flex_blend,
+            joints: self.joint_kinds.clone(),
+            model: model.clone(),
+        };
+        match serde_json::to_string(&pf).map_err(|e| e.to_string()).and_then(|s| std::fs::write(&path, s).map_err(|e| e.to_string())) {
+            Ok(()) => self.good(format!("Project saved: {}", path.display())),
+            Err(e) => self.warn(format!("Could not save project: {e}")),
+        }
+    }
+
+    pub fn load_project(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("ActionCraft project", &["acraft"]).pick_file() else { return };
+        let res: Result<ProjectFile, String> = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()));
+        match res {
+            Ok(pf) => {
+                self.material = pf.material;
+                self.resin = pf.resin;
+                self.filament = pf.filament;
+                self.tough_flex_blend = pf.tough_flex_blend;
+                self.joint_kinds = pf.joints;
+                self.push_undo();
+                self.load_model(pf.model, &format!("Project opened: {}", path.display()));
+            }
+            Err(e) => self.warn(format!("Could not open project: {e}")),
+        }
+    }
+
+    pub fn export_stl(&mut self, per_part: bool) {
+        let Some(model) = &self.model else { return };
+        let tag = match self.material {
+            Material::Resin => "resin",
+            Material::Filament => "filament",
+        };
+        let base = model.name.split('(').next().unwrap_or("figure").trim().replace([' ', ','], "_");
+        if per_part {
+            let Some(dir) = rfd::FileDialog::new().set_title("Choose a folder for the part STLs").pick_folder() else { return };
+            let mut n = 0;
+            for p in model.parts.iter().filter(|p| p.visible) {
+                let file = dir.join(format!("{base}_{}_{tag}.stl", p.name.replace(' ', "_").replace(['(', ')', '/'], "")));
+                if mesh::save_stl(&[p], &file).is_ok() {
+                    n += 1;
+                }
+            }
+            self.good(format!("Saved {n} part STLs (mm, Z up) to {}", dir.display()));
+        } else {
+            let Some(file) = rfd::FileDialog::new().add_filter("STL", &["stl"]).set_file_name(format!("{base}_{tag}.stl")).save_file() else { return };
+            let parts: Vec<&Part> = model.parts.iter().filter(|p| p.visible).collect();
+            match mesh::save_stl(&parts, &file) {
+                Ok(()) => self.good(format!("Saved {}", file.display())),
+                Err(e) => self.warn(e),
+            }
+        }
+    }
+
+    pub fn export_obj(&mut self) {
+        let Some(f) = rfd::FileDialog::new().add_filter("OBJ", &["obj"]).set_file_name("figure.obj").save_file() else { return };
+        let Some(m) = &self.model else { return };
+        match mesh::save_obj(m, &f, true) {
+            Ok(()) => self.good(format!("Saved {}", f.display())),
+            Err(e) => self.warn(e),
+        }
+    }
+
+    pub fn export_via_blender(&mut self, format: &str) {
+        if !self.blender_ready() {
+            self.warn(format!(".{format} export needs Blender. Use 'Find Blender…' in the top bar."));
+            return;
+        }
+        let Some(file) = rfd::FileDialog::new().add_filter(format, &[format]).set_file_name(format!("figure.{format}")).save_file() else { return };
+        let Some(model) = &self.model else { return };
+        let bridge = self.bridge.as_mut().unwrap();
+        let input = bridge.temp("export.obj");
+        let _ = mesh::save_obj(model, &input, true);
+        bridge.submit(
+            Job { op: "export".into(), input: Some(input.to_string_lossy().into()), output: Some(file.to_string_lossy().into()), params: json!({"format": format}) },
+            "export",
+        );
+        self.info(format!("Blender is saving {}…", file.display()));
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+/// Cut part `ti`; the side the normal points to becomes a new child part.
+fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> bool {
+    let part = model.parts[ti].clone();
+    let Some((lower, upper)) = mesh::cut_part(&part, pt, n) else { return false };
+    // Pieces on the limb side that are far from the plane centre stay with the body.
+    let mut child = Part::new(&part.name, part.color);
+    let mut body = lower;
+    for c in components(&upper) {
+        let (lo, hi) = c.bounds();
+        let dist = (0..3).map(|k| (lo[k] - pt[k]).max(pt[k] - hi[k]).max(0.0)).fold(0.0f32, f32::max);
+        if dist <= reach {
+            child.append(&c);
+        } else {
+            body.append(&c);
+        }
+    }
+    if child.tris.is_empty() {
+        return false;
+    }
+    let base_name = part.name.clone();
+    body.name = base_name.clone();
+    body.color = part.color;
+    body.pivot = part.pivot;
+    body.parent = part.parent;
+    body.pose = part.pose;
+    body.visible = true;
+    let n_existing = model.parts.iter().filter(|p| p.name.starts_with(&base_name)).count();
+    child.name = format!("{base_name} {}", n_existing + 1);
+    let tint = |c: u8| c.saturating_add(30);
+    child.color = [tint(part.color[0]), tint(part.color[1]), part.color[2]];
+    child.pivot = pt;
+    child.parent = Some(ti);
+    let child_i = model.parts.len();
+    for p in model.parts.iter_mut() {
+        if p.parent == Some(ti) && dot(sub(p.pivot, pt), n) > 0.0 {
+            p.parent = Some(child_i);
+        }
+    }
+    model.parts[ti] = body;
+    model.parts.push(child);
+    true
+}
+
+fn components(part: &Part) -> Vec<Part> {
+    let n = part.positions.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for t in &part.tris {
+        let a = find(&mut parent, t[0] as usize);
+        for &v in &t[1..] {
+            let b = find(&mut parent, v as usize);
+            if a != b {
+                parent[b] = a;
+            }
+        }
+    }
+    let mut groups: HashMap<usize, (Part, HashMap<u32, u32>)> = HashMap::new();
+    for t in &part.tris {
+        let root = find(&mut parent, t[0] as usize);
+        let (g, m) = groups.entry(root).or_insert_with(|| (Part::new(&part.name, part.color), HashMap::new()));
+        let mut nt = [0u32; 3];
+        for k in 0..3 {
+            nt[k] = *m.entry(t[k]).or_insert_with(|| {
+                g.positions.push(part.positions[t[k] as usize]);
+                (g.positions.len() - 1) as u32
+            });
+        }
+        g.tris.push(nt);
+    }
+    groups.into_values().map(|g| g.0).collect()
+}
+
+fn point_inside(pos: &[V3], tris: &[[u32; 3]], p: V3) -> bool {
+    let dir = [1.0, 0.0, 0.0];
+    let mut count = 0;
+    for t in tris {
+        let a = pos[t[0] as usize];
+        let b = pos[t[1] as usize];
+        let c = pos[t[2] as usize];
+        if a[0].max(b[0]).max(c[0]) < p[0] {
+            continue;
+        }
+        let e1 = sub(b, a);
+        let e2 = sub(c, a);
+        let pv = cross(dir, e2);
+        let det = dot(e1, pv);
+        if det.abs() < 1e-9 {
+            continue;
+        }
+        let inv = 1.0 / det;
+        let tv = sub(p, a);
+        let u = dot(tv, pv) * inv;
+        if !(0.0..=1.0).contains(&u) {
+            continue;
+        }
+        let qv = cross(tv, e1);
+        let v = dot(dir, qv) * inv;
+        if v < 0.0 || u + v > 1.0 {
+            continue;
+        }
+        if dot(e2, qv) * inv > 0.0 {
+            count += 1;
+        }
+    }
+    count % 2 == 1
+}
+
+/// Carry names, colours, pivots and the pose hierarchy over to a mesh that came back from Blender.
+fn merge_back(old: Option<&Model>, mut new: Model) -> Model {
+    let Some(old) = old else { return new };
+    let old_by_key: HashMap<String, usize> = old.parts.iter().enumerate().map(|(i, p)| (p.name.replace(' ', "_"), i)).collect();
+    // keep the original part order (Blender sorts objects by name)
+    let rank = |p: &Part| {
+        let k = p.name.split('.').next().unwrap_or(&p.name).to_string();
+        old_by_key.get(&k).copied().unwrap_or(usize::MAX)
+    };
+    new.parts.sort_by_key(|p| rank(p));
+    let mut new_index_of_old: HashMap<usize, usize> = HashMap::new();
+    for (ni, p) in new.parts.iter_mut().enumerate() {
+        let k = p.name.split('.').next().unwrap_or(&p.name).to_string();
+        if let Some(&oi) = old_by_key.get(&k) {
+            let o = &old.parts[oi];
+            p.name = o.name.clone();
+            p.color = o.color;
+            p.pivot = o.pivot;
+            p.pose = o.pose;
+            p.visible = o.visible;
+            new_index_of_old.insert(oi, ni);
+        } else {
+            p.name = p.name.replace('_', " ");
+        }
+    }
+    for (&oi, &ni) in &new_index_of_old {
+        new.parts[ni].parent = old.parts[oi].parent.and_then(|op| new_index_of_old.get(&op).copied());
+    }
+    new.name = old.name.clone();
+    new
+}
+
+pub fn inverse_apply(x: &Xf, p: V3) -> V3 {
+    let d = sub(p, x.t);
+    [dot(x.cols[0], d), dot(x.cols[1], d), dot(x.cols[2], d)]
+}

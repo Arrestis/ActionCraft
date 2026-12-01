@@ -1,0 +1,7 @@
+/target
+/shots
+/checks
+*.acraft
+*.stl
+*.blend1
+.DS_Store

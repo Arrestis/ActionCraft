@@ -1,0 +1,26 @@
+[package]
+name = "actioncraft"
+version = "0.2.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Turn reference pictures into articulated, print-ready 5.5-inch (140 mm) action figures for resin and filament 3D printing."
+repository = "https://github.com/Arrestis/ActionCraft"
+readme = "README.md"
+
+[dependencies]
+eframe = "0.31"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
