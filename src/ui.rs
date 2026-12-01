@@ -51,12 +51,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint();
         self.poll_blender();
-        if let Some(rx) = &self.vram_rx {
-            if let Ok(v) = rx.try_recv() {
-                self.vram = v;
-                self.vram_rx = None;
-            }
-        }
+        self.poll_brain();
         let (undo, redo, frame_key) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             (
@@ -95,6 +90,7 @@ impl eframe::App for App {
         egui::SidePanel::right("scene").resizable(true).default_width(260.0).min_width(230.0).show(ctx, |ui| self.scene_panel(ui));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(18, 20, 26))).show(ctx, |ui| self.viewport(ui));
 
+        self.brain_window(ctx);
         self.handle_screenshot(ctx);
     }
 }
@@ -117,6 +113,11 @@ impl App {
                     self.save_config();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let brain_label = if self.brain_task.is_some() { "💡 AI Brain (working…)" } else { "💡 AI Brain" };
+                    if ui.selectable_label(self.brain_open, RichText::new(brain_label).strong()).on_hover_text("Download free offline AI agents that make 3D models from pictures").clicked() {
+                        self.brain_open = !self.brain_open;
+                    }
+                    ui.separator();
                     if ui.button("📂 Find Blender…").on_hover_text("Pick the Blender program by hand").clicked() {
                         if let Some(p) = rfd::FileDialog::new().set_title("Pick the Blender program").pick_file() {
                             self.connect_blender(Some(p));
@@ -168,7 +169,7 @@ impl App {
                     ui.label(RichText::new(msg).color(*c));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new("GPL-3.0 · v0.2").color(Color32::from_gray(120)));
+                    ui.label(RichText::new("GPL-3.0 · v0.3").color(Color32::from_gray(120)));
                     if let Some(m) = &self.model {
                         let (lo, hi) = m.bounds();
                         ui.label(format!("{:.1} × {:.1} × {:.1} mm · {} triangles", hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], m.tri_count()));
@@ -227,6 +228,10 @@ impl App {
                 self.selected = None;
             }
         });
+        let n_parts = model.parts.len();
+        let _ = n_parts;
+        egui::CollapsingHeader::new(RichText::new("📐 Resize & Orient").strong().color(ACCENT)).default_open(true).show(ui, |ui| self.transform_ui(ui));
+        let Some(model) = &mut self.model else { return };
         ui.label(RichText::new(format!("Parts ({})", model.parts.len())).strong());
         let list_h = (ui.available_height() - 110.0).max(80.0);
         egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
@@ -260,7 +265,42 @@ impl App {
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let sculpting = self.tab == Tab::Sculpt && self.brush_on;
         let alt = ui.input(|i| i.modifiers.alt);
-        if resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) {
+        // suggested-joint markers: click to select, drag to move
+        let ghost_mode = matches!(self.tab, Tab::Cut | Tab::Joints) && !self.suggestions.is_empty() && !sculpting;
+        let mut ghost_clicked = false;
+        if ghost_mode {
+            let v0 = self.cam.view(rect);
+            let nearest = |p: egui::Pos2, s: &Self| {
+                s.suggestions.iter().enumerate().filter_map(|(i, g)| v0.project(g.point).map(|q| (i, (q.0 - p).length()))).filter(|x| x.1 < 14.0).min_by(|a, b| a.1.partial_cmp(&b.1).unwrap()).map(|x| x.0)
+            };
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+                    self.drag_sugg = nearest(p, self);
+                    if self.drag_sugg.is_some() {
+                        self.sugg_sel = self.drag_sugg;
+                    }
+                }
+            }
+            if resp.clicked() {
+                if let Some(i) = resp.interact_pointer_pos().and_then(|p| nearest(p, self)) {
+                    self.sugg_sel = Some(i);
+                    ghost_clicked = true;
+                }
+            }
+            if let Some(i) = self.drag_sugg {
+                if resp.dragged_by(egui::PointerButton::Primary) && i < self.suggestions.len() {
+                    let d = resp.drag_delta();
+                    let depth = mesh::dot(mesh::sub(self.suggestions[i].point, v0.eye), v0.fwd).max(1.0);
+                    let k = depth / v0.focal;
+                    let s = &mut self.suggestions[i];
+                    s.point = mesh::add(s.point, mesh::add(mesh::scale(v0.right, d.x * k), mesh::scale(v0.up, -d.y * k)));
+                }
+            }
+        }
+        if !resp.dragged() {
+            self.drag_sugg = None;
+        }
+        if resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && self.drag_sugg.is_none() {
             let d = resp.drag_delta();
             self.cam.yaw -= d.x * 0.4;
             self.cam.pitch = (self.cam.pitch + d.y * 0.4).clamp(-89.0, 89.0);
@@ -279,7 +319,7 @@ impl App {
         self.brush_hover = None;
         let hover = resp.hover_pos().or(resp.interact_pointer_pos());
         if let (Some(pos), Some(model)) = (hover, &self.model) {
-            if sculpting || resp.clicked() {
+            if sculpting || (resp.clicked() && !ghost_clicked) {
                 let xfs = render::part_transforms(model, self.explode);
                 let mut posed = model.clone();
                 for (i, p) in posed.parts.iter_mut().enumerate() {
@@ -330,7 +370,7 @@ impl App {
         let painter = ui.painter_at(rect);
         let cut_plane = (self.tab == Tab::Cut).then_some((self.cut_point, self.cut_normal));
         let joint_marker = if self.tab == Tab::Joints { self.selected.and_then(|s| self.joint_list().into_iter().find(|j| j.1 == s)).map(|j| j.2) } else { None };
-        let opts = DrawOptions { shading: self.shading, explode: self.explode, selected: self.selected, highlight: self.collisions.clone(), cut_plane, joint_marker, brush: self.brush_hover };
+        let opts = DrawOptions { shading: self.shading, explode: self.explode, selected: self.selected, highlight: self.collisions.clone(), cut_plane, joint_marker, brush: self.brush_hover, ghosts: self.ghosts() };
         let drawn = render::draw_scene(&painter, &self.cam, rect, self.model.as_ref(), &opts);
 
         // overlay toolbar
@@ -377,7 +417,7 @@ impl App {
 
     /// `--screenshot`: after ~120 frames (and once the Blender check is done), save the window and quit.
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
-        let blender_busy = matches!(self.blender_state, BlenderState::Starting) || self.startup_check_pending;
+        let blender_busy = matches!(self.blender_state, BlenderState::Starting) || self.startup_check_pending || self.bridge.as_ref().map(|b| b.busy > 0).unwrap_or(false);
         let Some(shot) = self.shot.as_mut() else { return };
         shot.frames += 1;
         let waited = shot.started.elapsed().as_secs_f32();

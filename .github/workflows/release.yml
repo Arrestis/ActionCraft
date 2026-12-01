@@ -1,0 +1,49 @@
+name: Release
+
+# Push a tag like v0.3.0 to build Windows, macOS and Linux downloads
+# and attach them to a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x64
+          - os: ubuntu-latest
+            name: linux-x64
+          - os: macos-latest
+            name: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgtk-3-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist/ActionCraft
+          cp README.md LICENSE dist/ActionCraft/
+          if [ -f target/release/actioncraft.exe ]; then cp target/release/actioncraft.exe dist/ActionCraft/ActionCraft.exe; else cp target/release/actioncraft dist/ActionCraft/ActionCraft; fi
+          cd dist
+          if [ "${{ runner.os }}" = "Windows" ]; then 7z a ../ActionCraft-${{ github.ref_name }}-${{ matrix.name }}.zip ActionCraft; else tar czf ../ActionCraft-${{ github.ref_name }}-${{ matrix.name }}.tar.gz ActionCraft; fi
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: |
+            ActionCraft-*.zip
+            ActionCraft-*.tar.gz
+          generate_release_notes: true

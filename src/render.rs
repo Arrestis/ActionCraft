@@ -156,6 +156,17 @@ pub struct DrawOptions {
     pub cut_plane: Option<(V3, V3)>,
     pub joint_marker: Option<V3>,
     pub brush: Option<(V3, f32)>,
+    pub ghosts: Vec<Ghost>,
+}
+
+/// A suggested cut plane + joint marker shown before it is applied.
+pub struct Ghost {
+    pub point: V3,
+    pub normal: V3,
+    pub radius: f32,
+    pub color: Color32,
+    pub selected: bool,
+    pub enabled: bool,
 }
 
 pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Option<&Model>, opt: &DrawOptions) -> usize {
@@ -281,6 +292,32 @@ pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Opti
         let u = perpendicular(sub(view.eye, c));
         if let (Some(a), Some(b)) = (view.project(c), view.project(add(c, scale(u, r)))) {
             painter.circle_stroke(a.0, (b.0 - a.0).length(), Stroke::new(1.5_f32, Color32::from_rgb(255, 230, 120)));
+        }
+    }
+    for g in &opt.ghosts {
+        let n = normalize(g.normal);
+        let u = perpendicular(n);
+        let v = cross(n, u);
+        let (fill_a, line_a) = if g.enabled { (if g.selected { 110 } else { 60 }, 230) } else { (18, 70) };
+        let col = if g.enabled { g.color } else { Color32::from_gray(150) };
+        let pts: Vec<Pos2> = (0..20)
+            .filter_map(|i| {
+                let t = i as f32 / 20.0 * std::f32::consts::TAU;
+                view.project(add(g.point, add(scale(u, t.cos() * g.radius), scale(v, t.sin() * g.radius)))).map(|p| p.0)
+            })
+            .collect();
+        if pts.len() == 20 {
+            painter.add(Shape::convex_polygon(
+                pts,
+                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), fill_a),
+                Stroke::new(if g.selected { 2.5_f32 } else { 1.2_f32 }, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), line_a)),
+            ));
+        }
+        if let Some((c, _)) = view.project(g.point) {
+            painter.circle(c, if g.selected { 7.0 } else { 5.0 }, col, Stroke::new(1.5_f32, if g.selected { Color32::WHITE } else { Color32::BLACK }));
+            if let Some((tip, _)) = view.project(add(g.point, scale(n, g.radius * 0.9))) {
+                painter.line_segment([c, tip], Stroke::new(1.5_f32, col));
+            }
         }
     }
     draw_axis_gizmo(painter, &view, cam);

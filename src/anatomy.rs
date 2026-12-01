@@ -1,0 +1,569 @@
+//! Anatomy scanner: finds neck, shoulders, biceps, elbows, wrists, waist, hips,
+//! upper thighs, knees, boots and ankles on a standing figure, and turns them into
+//! Character Options–style cut and joint suggestions.
+//!
+//! The built-in scanner slices the mesh into horizontal cross-sections and groups
+//! each slice into separate blobs (torso, arms, legs). AI backends (UniRig skeleton,
+//! Instance-Rig keypoints) and the Blender scanner refine the same landmarks.
+
+use crate::mesh::*;
+use crate::settings::JointKind;
+use eframe::egui::Color32;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Region {
+    Neck,
+    Shoulder,
+    Bicep,
+    Elbow,
+    Wrist,
+    Waist,
+    Hip,
+    Thigh,
+    Knee,
+    Boot,
+    Ankle,
+}
+
+impl Region {
+    /// Cut order: from the body outwards, so each cut lands on the right piece.
+    pub const ORDER: [Region; 11] = [
+        Region::Neck,
+        Region::Shoulder,
+        Region::Bicep,
+        Region::Elbow,
+        Region::Wrist,
+        Region::Waist,
+        Region::Hip,
+        Region::Thigh,
+        Region::Knee,
+        Region::Boot,
+        Region::Ankle,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Region::Neck => "Neck / Head",
+            Region::Shoulder => "Shoulder",
+            Region::Bicep => "Bicep",
+            Region::Elbow => "Elbow",
+            Region::Wrist => "Wrist",
+            Region::Waist => "Waist / Torso",
+            Region::Hip => "Hip / Pelvis",
+            Region::Thigh => "Upper Thigh",
+            Region::Knee => "Knee",
+            Region::Boot => "Boot",
+            Region::Ankle => "Ankle",
+        }
+    }
+    /// Character Options–style joint for each spot.
+    pub fn joint(self) -> JointKind {
+        match self {
+            Region::Neck | Region::Wrist | Region::Bicep | Region::Boot | Region::Waist | Region::Thigh => JointKind::Peg,
+            Region::Elbow | Region::Knee | Region::Ankle => JointKind::Hinge,
+            Region::Shoulder => JointKind::SwivelHinge,
+            Region::Hip => JointKind::TBar,
+        }
+    }
+    pub fn order(self) -> usize {
+        Region::ORDER.iter().position(|r| *r == self).unwrap_or(0)
+    }
+}
+
+pub fn joint_color(kind: JointKind) -> Color32 {
+    match kind {
+        JointKind::Peg => Color32::from_rgb(70, 210, 200),
+        JointKind::Hinge => Color32::from_rgb(255, 150, 60),
+        JointKind::SwivelHinge => Color32::from_rgb(180, 120, 255),
+        JointKind::TBar => Color32::from_rgb(250, 220, 70),
+        JointKind::Ball => Color32::from_rgb(255, 110, 170),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Suggestion {
+    pub region: Region,
+    /// -1 right, 0 centre, +1 left (figure's own left is +X)
+    pub side: i8,
+    pub kind: JointKind,
+    pub point: V3,
+    /// Points from the body towards the limb piece that will be cut off.
+    pub normal: V3,
+    pub diameter: f32,
+    pub enabled: bool,
+    pub source: &'static str,
+}
+
+impl Suggestion {
+    pub fn name(&self) -> String {
+        match self.side {
+            1 => format!("{} L", self.region.label()),
+            -1 => format!("{} R", self.region.label()),
+            _ => self.region.label().to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Blob {
+    x0: f32,
+    x1: f32,
+    xc: f32,
+    zc: f32,
+}
+
+impl Blob {
+    fn width(&self) -> f32 {
+        self.x1 - self.x0
+    }
+}
+
+pub struct ScanResult {
+    pub suggestions: Vec<Suggestion>,
+    pub pose: &'static str,
+    #[allow(dead_code)]
+    pub height: f32,
+}
+
+/// Built-in geometric scan of all visible parts (rest pose).
+pub fn scan_geometric(model: &Model) -> Result<ScanResult, String> {
+    let mut pts: Vec<V3> = Vec::new();
+    for p in model.parts.iter().filter(|p| p.visible) {
+        pts.extend_from_slice(&p.positions);
+    }
+    if pts.len() < 50 {
+        return Err("The model is too simple to scan.".into());
+    }
+    if pts.len() > 250_000 {
+        let step = pts.len() / 250_000 + 1;
+        pts = pts.into_iter().step_by(step).collect();
+    }
+    let (lo, hi) = model.bounds();
+    let h = hi[1] - lo[1];
+    // Sample the surface evenly so long, low-poly limbs still show up in every slice.
+    if pts.len() < 150_000 {
+        let s = (h / 260.0).max(1e-3);
+        for p in model.parts.iter().filter(|p| p.visible) {
+            for t in &p.tris {
+                let (a, b, c) = (p.positions[t[0] as usize], p.positions[t[1] as usize], p.positions[t[2] as usize]);
+                let k = ((length(sub(b, a)).max(length(sub(c, a))).max(length(sub(c, b)))) / s).ceil().clamp(1.0, 60.0) as usize;
+                for i in 0..=k {
+                    for j in 0..=(k - i) {
+                        let (u, v) = (i as f32 / k as f32, j as f32 / k as f32);
+                        pts.push(add(a, add(scale(sub(b, a), u), scale(sub(c, a), v))));
+                    }
+                }
+            }
+        }
+    }
+    if h < 1e-3 {
+        return Err("The model has no height.".into());
+    }
+    let wide = hi[0] - lo[0];
+    let deep = hi[2] - lo[2];
+    if wide > h * 1.6 || deep > h * 1.2 {
+        return Err("The model doesn't look upright. Use 'Resize & Orient' to stand it up facing front, then scan again.".into());
+    }
+        let band_h = h / N as f32;
+    let mut bands: Vec<Vec<(f32, f32)>> = vec![Vec::new(); N];
+    for p in &pts {
+        let i = (((p[1] - lo[1]) / band_h) as usize).min(N - 1);
+        bands[i].push((p[0], p[2]));
+    }
+    let gap = 0.008 * h;
+    let blobs: Vec<Vec<Blob>> = bands
+        .iter_mut()
+        .map(|b| {
+            b.sort_by(|a, c| a.0.partial_cmp(&c.0).unwrap_or(std::cmp::Ordering::Equal));
+            let mut out: Vec<Blob> = Vec::new();
+            let mut start = 0;
+            for i in 0..=b.len() {
+                if i == b.len() || (i > start && b[i].0 - b[i - 1].0 > gap) {
+                    if i > start {
+                        let slice = &b[start..i];
+                        let zc = slice.iter().map(|q| q.1).sum::<f32>() / slice.len() as f32;
+                        let x0 = slice[0].0;
+                        let x1 = slice[slice.len() - 1].0;
+                        out.push(Blob { x0, x1, xc: (x0 + x1) * 0.5, zc });
+                    }
+                    start = i;
+                }
+            }
+            out
+        })
+        .collect();
+    analyze(blobs, lo, hi, &pts)
+}
+
+/// Number of horizontal slices used by both the built-in and the Blender scanner.
+pub const N: usize = 140;
+
+/// Turn slice blobs into landmarks (shared by the built-in and the Blender scanner).
+fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3]) -> Result<ScanResult, String> {
+    let h = hi[1] - lo[1];
+    let cx = (lo[0] + hi[0]) * 0.5;
+    let wide = hi[0] - lo[0];
+    let band_h = h / N as f32;
+    let gap = 0.008 * h;
+    let y_of = |i: usize| lo[1] + (i as f32 + 0.5) * band_h;
+    let band = |y: f32| (((y - lo[1]) / band_h) as usize).min(N - 1);
+    let central = |i: usize| -> Option<Blob> {
+        blobs[i].iter().copied().filter(|b| b.x0 <= cx + gap && b.x1 >= cx - gap).max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
+    };
+    // Leg blob on a side (+1 = +X) in band i: the blob nearest the centre line on that side.
+    let leg_blob = |i: usize, side: f32| -> Option<Blob> {
+        blobs[i]
+            .iter()
+            .copied()
+            .filter(|b| (b.xc - cx) * side > 0.0 && (b.xc - cx).abs() < 0.16 * h)
+            .filter(|b| !(b.x0 <= cx && b.x1 >= cx))
+            .min_by(|a, b| (a.xc - cx).abs().partial_cmp(&(b.xc - cx).abs()).unwrap())
+    };
+
+    // ---- legs: highest band (in the lower 65%) where the legs are apart
+    let mut crotch = None;
+    for i in (N / 10..(N * 65 / 100)).rev() {
+        if central(i).is_none() && leg_blob(i, 1.0).is_some() && leg_blob(i, -1.0).is_some() {
+            crotch = Some(i);
+            break;
+        }
+    }
+    let crotch = crotch.ok_or("Couldn't find two separate legs. Stand the model upright facing front (feet on the ground), then scan again.")?;
+    let crotch_y = y_of(crotch);
+    let hip_y = (crotch_y + 0.03 * h).clamp(lo[1] + 0.42 * h, lo[1] + 0.56 * h);
+    let ankle_y = lo[1] + 0.055 * h;
+    let boot_y = lo[1] + 0.17 * h;
+    let knee_y = ankle_y + 0.48 * (hip_y - ankle_y);
+    let thigh_y = hip_y - 0.30 * (hip_y - knee_y);
+    let leg_at = |y: f32, side: f32| -> Blob {
+        let i = band(y);
+        for d in 0..6 {
+            for j in [i.saturating_sub(d), (i + d).min(N - 1)] {
+                if let Some(b) = leg_blob(j, side) {
+                    return b;
+                }
+            }
+        }
+        Blob { x0: cx + side * 0.02 * h, x1: cx + side * 0.08 * h, xc: cx + side * 0.05 * h, zc: (lo[2] + hi[2]) * 0.5 }
+    };
+
+    // ---- neck: narrowest central blob in the top part
+    let mut neck_i = None;
+    let mut best = f32::MAX;
+    for i in (N * 70 / 100)..(N * 93 / 100) {
+        if let Some(b) = central(i) {
+            if b.width() < best {
+                best = b.width();
+                neck_i = Some(i);
+            }
+        }
+    }
+    let mut neck_i = neck_i.ok_or("Couldn't find the neck.")?;
+    // the neck is the middle of the run of slices that are about as narrow as the narrowest
+    let narrow = |i: usize| central(i).map(|b| b.width() <= best * 1.2 + 0.004 * h).unwrap_or(false);
+    let (mut a, mut b) = (neck_i, neck_i);
+    while a > 0 && narrow(a - 1) {
+        a -= 1;
+    }
+    while b + 1 < N && narrow(b + 1) {
+        b += 1;
+    }
+    neck_i = (a + b) / 2;
+    let neck_y = y_of(neck_i);
+    let neck_blob = central(neck_i).unwrap();
+    let shoulder_y = neck_y - 0.06 * h;
+    let chest_y = neck_y - 0.12 * h;
+    let chest = central(band(chest_y)).ok_or("Couldn't find the chest.")?;
+    let chest_half = (chest.x1 - cx).max(cx - chest.x0);
+    let shoulder_x = chest_half + 0.025 * h;
+    let shoulder_span = central(band(shoulder_y)).map(|b| b.width()).unwrap_or(0.0);
+    let t_pose = shoulder_span > 0.62 * h || wide > 0.85 * h;
+
+    // ---- waist: narrowest torso between hips and chest
+    let mut waist_y = hip_y + 0.08 * h;
+    let mut wbest = f32::MAX;
+    let (wa, wb) = (band(hip_y + 0.04 * h), band(chest_y - 0.04 * h));
+    for i in wa..wb.max(wa + 1) {
+        if let Some(b) = central(i) {
+            if b.width() < wbest {
+                wbest = b.width();
+                waist_y = y_of(i);
+            }
+        }
+    }
+    let waist = central(band(waist_y)).unwrap_or(chest);
+
+    let mut out: Vec<Suggestion> = Vec::new();
+    let mut push = |region: Region, side: i8, point: V3, normal: V3, width: f32| {
+        let (dflt, _) = region.joint().defaults();
+        let d = (width * 0.45).clamp(2.5, dflt.max(3.0) * 1.3);
+        out.push(Suggestion { region, side, kind: region.joint(), point, normal: normalize(normal), diameter: d, enabled: true, source: "built-in" });
+    };
+    push(Region::Neck, 0, [neck_blob.xc, neck_y, neck_blob.zc], [0.0, 1.0, 0.0], neck_blob.width());
+    push(Region::Waist, 0, [cx, waist_y, waist.zc], [0.0, -1.0, 0.0], waist.width());
+
+    for side in [1.0f32, -1.0] {
+        let s = side as i8;
+        // arms
+        let shoulder = [cx + side * shoulder_x, shoulder_y, chest.zc];
+        if t_pose {
+            let tip = pts.iter().filter(|p| (p[0] - cx) * side > 0.0).map(|p| (p[0] - cx).abs()).fold(0.0f32, f32::max);
+            let len = (tip - shoulder_x).max(0.05 * h);
+            let at = |f: f32| -> V3 {
+                let x = cx + side * (shoulder_x + f * len);
+                let near: Vec<&V3> = pts.iter().filter(|p| (p[0] - x).abs() < 0.01 * h && p[1] > hip_y).collect();
+                if near.is_empty() {
+                    return [x, shoulder_y, chest.zc];
+                }
+                let y = near.iter().map(|p| p[1]).sum::<f32>() / near.len() as f32;
+                let z = near.iter().map(|p| p[2]).sum::<f32>() / near.len() as f32;
+                [x, y, z]
+            };
+            let w = 0.06 * h;
+            push(Region::Shoulder, s, shoulder, [side, 0.0, 0.0], w);
+            push(Region::Bicep, s, at(0.22), [side, 0.0, 0.0], w);
+            push(Region::Elbow, s, at(0.47), [side, 0.0, 0.0], w * 0.9);
+            push(Region::Wrist, s, at(0.83), [side, 0.0, 0.0], w * 0.7);
+        } else {
+            // arm blobs: outside the chest, below the shoulder
+            let arm_blob = |i: usize| -> Option<Blob> {
+                blobs[i].iter().copied().filter(|b| (b.xc - cx) * side > chest_half * 0.85 && !(b.x0 <= cx && b.x1 >= cx)).max_by(|a, b| ((a.xc - cx) * side).partial_cmp(&((b.xc - cx) * side)).unwrap())
+            };
+            let mut bottom = None;
+            for i in band(hip_y - 0.2 * h)..band(shoulder_y) {
+                if arm_blob(i).is_some() {
+                    bottom = Some(i);
+                    break;
+                }
+            }
+            let hand_bottom = bottom.map(y_of).unwrap_or(hip_y - 0.05 * h);
+            let wrist_y = hand_bottom + 0.075 * h;
+            let at = |y: f32| -> (V3, f32) {
+                let i = band(y);
+                for d in 0..5 {
+                    for j in [i.saturating_sub(d), (i + d).min(N - 1)] {
+                        if let Some(b) = arm_blob(j) {
+                            return ([b.xc, y, b.zc], b.width());
+                        }
+                    }
+                }
+                ([cx + side * (shoulder_x + 0.03 * h), y, chest.zc], 0.05 * h)
+            };
+            let (wrist, ww) = at(wrist_y);
+            let (elbow, ew) = at(shoulder_y - 0.45 * (shoulder_y - wrist_y));
+            let (bicep, bw) = at(shoulder_y - 0.22 * (shoulder_y - wrist_y));
+            let arm_dir = normalize(sub(wrist, shoulder));
+            push(Region::Shoulder, s, shoulder, [side, 0.0, 0.0], bw * 1.1);
+            push(Region::Bicep, s, bicep, arm_dir, bw);
+            push(Region::Elbow, s, elbow, arm_dir, ew);
+            push(Region::Wrist, s, wrist, arm_dir, ww);
+        }
+        // legs
+        let hb = leg_at(crotch_y - 0.02 * h, side);
+        push(Region::Hip, s, [hb.xc, hip_y - 0.01 * h, hb.zc], [side * 0.55, -0.83, 0.0], hb.width());
+        let tb = leg_at(thigh_y, side);
+        push(Region::Thigh, s, [tb.xc, thigh_y, tb.zc], [0.0, -1.0, 0.0], tb.width());
+        let kb = leg_at(knee_y, side);
+        push(Region::Knee, s, [kb.xc, knee_y, kb.zc], [0.0, -1.0, 0.0], kb.width());
+        let bb = leg_at(boot_y, side);
+        push(Region::Boot, s, [bb.xc, boot_y, bb.zc], [0.0, -1.0, 0.0], bb.width());
+        let ab = leg_at(ankle_y + 0.02 * h, side);
+        push(Region::Ankle, s, [ab.xc, ankle_y, ab.zc], [0.0, -1.0, 0.0], ab.width());
+    }
+    out.sort_by_key(|s| (s.region.order(), -s.side));
+    Ok(ScanResult { suggestions: out, pose: if t_pose { "T-pose (arms out)" } else { "arms down / A-pose" }, height: h })
+}
+
+/// Move each suggestion to the nearest AI-found joint of the same kind of spot.
+/// `points` are (region hint or None, position). Returns how many were moved.
+pub fn refine(sugg: &mut [Suggestion], points: &[(Option<Region>, V3)], max_dist: f32, source: &'static str) -> usize {
+    let mut moved = 0;
+    for s in sugg.iter_mut() {
+        let best = points
+            .iter()
+            .filter(|(r, _)| r.map(|r| r == s.region).unwrap_or(true))
+            .map(|(_, p)| (*p, length(sub(*p, s.point))))
+            .filter(|(_, d)| *d < max_dist)
+            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+        if let Some((p, _)) = best {
+            // keep the side: never snap across the centre line
+            if s.side == 0 || p[0].signum() == s.point[0].signum() || s.point[0].abs() < 1.0 {
+                s.point = p;
+                s.source = source;
+                moved += 1;
+            }
+        }
+    }
+    moved
+}
+
+/// Render a front (looking along -Z) orthographic shaded picture for 2D keypoint AIs.
+/// Returns the image and the mapping (x0, y_top, mm per pixel).
+pub fn render_front(model: &Model, size: u32) -> (image::RgbImage, (f32, f32, f32)) {
+    let (lo, hi) = model.bounds();
+    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]) * 1.15;
+    let mpp = span / size as f32;
+    let cx = (lo[0] + hi[0]) * 0.5;
+    let cy = (lo[1] + hi[1]) * 0.5;
+    let x0 = cx - span * 0.5;
+    let ytop = cy + span * 0.5;
+    let mut img = image::RgbImage::from_pixel(size, size, image::Rgb([255, 255, 255]));
+    let mut zbuf = vec![f32::MIN; (size * size) as usize];
+    let light = normalize([0.3, 0.5, 1.0]);
+    for part in model.parts.iter().filter(|p| p.visible) {
+        for t in &part.tris {
+            let v = [part.positions[t[0] as usize], part.positions[t[1] as usize], part.positions[t[2] as usize]];
+            let n = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
+            if n[2] <= 0.0 {
+                continue;
+            }
+            let shade = (60.0 + 170.0 * dot(n, light).max(0.0)) as u8;
+            let sp: Vec<(f32, f32, f32)> = v.iter().map(|p| ((p[0] - x0) / mpp, (ytop - p[1]) / mpp, p[2])).collect();
+            let minx = sp.iter().map(|p| p.0).fold(f32::MAX, f32::min).max(0.0) as i32;
+            let maxx = sp.iter().map(|p| p.0).fold(f32::MIN, f32::max).min(size as f32 - 1.0) as i32;
+            let miny = sp.iter().map(|p| p.1).fold(f32::MAX, f32::min).max(0.0) as i32;
+            let maxy = sp.iter().map(|p| p.1).fold(f32::MIN, f32::max).min(size as f32 - 1.0) as i32;
+            let area = (sp[1].0 - sp[0].0) * (sp[2].1 - sp[0].1) - (sp[2].0 - sp[0].0) * (sp[1].1 - sp[0].1);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            for py in miny..=maxy {
+                for px in minx..=maxx {
+                    let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let w0 = ((sp[1].0 - x) * (sp[2].1 - y) - (sp[2].0 - x) * (sp[1].1 - y)) / area;
+                    let w1 = ((sp[2].0 - x) * (sp[0].1 - y) - (sp[0].0 - x) * (sp[2].1 - y)) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                        continue;
+                    }
+                    let z = w0 * sp[0].2 + w1 * sp[1].2 + w2 * sp[2].2;
+                    let k = (py as u32 * size + px as u32) as usize;
+                    if z > zbuf[k] {
+                        zbuf[k] = z;
+                        img.put_pixel(px as u32, py as u32, image::Rgb([shade, shade, shade.saturating_add(8)]));
+                    }
+                }
+            }
+        }
+    }
+    (img, (x0, ytop, mpp))
+}
+
+/// Turn a 2D keypoint (0..1 image coordinates) into a 3D point inside the limb.
+pub fn keypoint_to_3d(model: &Model, map: (f32, f32, f32), size: u32, u: f32, v: f32) -> Option<V3> {
+    let x = map.0 + u * size as f32 * map.2;
+    let y = map.1 - v * size as f32 * map.2;
+    let (lo, hi) = model.bounds();
+    let far = (hi[2] - lo[2]).abs() + 100.0;
+    let front = raycast(model, [x, y, hi[2] + far], [0.0, 0.0, -1.0]).map(|h| h.1);
+    let back = raycast(model, [x, y, lo[2] - far], [0.0, 0.0, 1.0]).map(|h| h.1);
+    match (front, back) {
+        (Some(f), Some(b)) => Some([x, y, (f[2] + b[2]) * 0.5]),
+        (Some(f), None) => Some([x, y, f[2] - 3.0]),
+        _ => None,
+    }
+}
+
+/// MediaPipe pose keypoint index → anatomy spot.
+pub fn mediapipe_region(i: usize) -> Option<Region> {
+    match i {
+        11 | 12 => Some(Region::Shoulder),
+        13 | 14 => Some(Region::Elbow),
+        15 | 16 => Some(Region::Wrist),
+        23 | 24 => Some(Region::Hip),
+        25 | 26 => Some(Region::Knee),
+        27 | 28 => Some(Region::Ankle),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_landmarks_on_test_figure() {
+        let fig = test_figure();
+        let r = scan_geometric(&fig).expect("scan");
+        assert_eq!(r.suggestions.len(), 20);
+        let get = |reg: Region, side: i8| r.suggestions.iter().find(|s| s.region == reg && s.side == side).unwrap().point;
+        let near = |a: f32, b: f32, tol: f32| (a - b).abs() < tol;
+        assert!(near(get(Region::Neck, 0)[1], 113.0, 6.0), "neck {:?}", get(Region::Neck, 0));
+        assert!(near(get(Region::Elbow, 1)[1], 84.0, 6.0), "elbow {:?}", get(Region::Elbow, 1));
+        assert!(near(get(Region::Elbow, 1)[0], 22.0, 4.0), "elbow x {:?}", get(Region::Elbow, 1));
+        assert!(near(get(Region::Knee, -1)[1], 38.0, 6.0), "knee {:?}", get(Region::Knee, -1));
+        assert!(near(get(Region::Knee, -1)[0], -6.0, 3.0), "knee x {:?}", get(Region::Knee, -1));
+        assert!(near(get(Region::Wrist, -1)[1], 63.0, 6.0), "wrist {:?}", get(Region::Wrist, -1));
+        assert!(near(get(Region::Shoulder, 1)[0], 17.5, 5.0), "shoulder {:?}", get(Region::Shoulder, 1));
+    }
+}
+
+/// Scan using the cross-sections Blender measured (op "anatomy"); Blender is Z-up.
+pub fn scan_from_blender(report: &serde_json::Value, model: &Model) -> Result<ScanResult, String> {
+    let slices = report.get("slices").and_then(|v| v.as_array()).ok_or("Blender sent no slices")?;
+    if slices.len() != N {
+        return Err(format!("Blender sent {} slices, expected {N}", slices.len()));
+    }
+    let b = report.get("bounds").and_then(|v| v.as_array()).ok_or("Blender sent no bounds")?;
+    let f = |v: &serde_json::Value, i: usize| v.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
+    let (blo, bhi) = (&b[0], &b[1]);
+    // Blender (x, y, z) -> viewport (x, z, -y)
+    let lo = [f(blo, 0), f(blo, 2), -f(bhi, 1)];
+    let hi = [f(bhi, 0), f(bhi, 2), -f(blo, 1)];
+    let blobs: Vec<Vec<Blob>> = slices
+        .iter()
+        .map(|s| {
+            s.get("blobs")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().map(|bl| Blob { x0: f(bl, 0), x1: f(bl, 1), xc: (f(bl, 0) + f(bl, 1)) * 0.5, zc: -f(bl, 2) }).collect())
+                .unwrap_or_default()
+        })
+        .collect();
+    let pts: Vec<V3> = model.parts.iter().filter(|p| p.visible).flat_map(|p| p.positions.iter().copied()).collect();
+    let mut r = analyze(blobs, lo, hi, &pts)?;
+    for s in &mut r.suggestions {
+        s.source = "Blender cross-sections";
+    }
+    Ok(r)
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    #[test]
+    fn scans_one_piece_figure_and_cuts_it() {
+        let mut fig = test_figure();
+        let mut one = Part::new("Figure", [200, 180, 160]);
+        for p in &fig.parts {
+            one.append(p);
+        }
+        fig.parts = vec![one];
+        let r = scan_geometric(&fig).expect("scan one piece");
+        assert_eq!(r.suggestions.len(), 20);
+        let mut model = fig.clone();
+        let mut cuts = 0;
+        let mut order = r.suggestions.clone();
+        order.sort_by_key(|s| s.region.order());
+        for s in order {
+            let ti = model
+                .parts
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    let (lo, hi) = p.bounds();
+                    (0..3).all(|k| s.point[k] >= lo[k] - 3.0 && s.point[k] <= hi[k] + 3.0)
+                })
+                .map(|(i, p)| (i, p.positions.iter().map(|q| length(sub(*q, s.point))).fold(f32::MAX, f32::min)))
+                .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+                .map(|x| x.0);
+            if let Some(ti) = ti {
+                if crate::app::cut_into(&mut model, ti, s.point, s.normal, 5.0).is_some() {
+                    cuts += 1;
+                }
+            }
+        }
+        assert!(cuts >= 14, "only {cuts} cuts landed");
+        for p in &model.parts { let m = Model { name: String::new(), parts: vec![p.clone()] }; let r = m.manifold_report(); if !r.is_watertight() { eprintln!("BAD {} {:?} tris {}", p.name, r.summary(), p.tris.len()); let mut e: std::collections::HashMap<(u32,u32),u32> = Default::default(); for t in &p.tris { for k in 0..3 { let (a,b)=(t[k],t[(k+1)%3]); *e.entry(if a<b {(a,b)} else {(b,a)}).or_insert(0)+=1; } } for ((a,b),c) in e.iter().filter(|x| *x.1>2).take(3) { eprintln!("  edge {:?} {:?} x{}", p.positions[*a as usize], p.positions[*b as usize], c); } let (lo,hi)=p.bounds(); eprintln!("  bounds {:?} {:?}", lo, hi); } }
+        assert!(model.manifold_report().is_watertight(), "{}", model.manifold_report().summary());
+    }
+}

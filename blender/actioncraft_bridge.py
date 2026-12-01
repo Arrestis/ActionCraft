@@ -15,7 +15,7 @@ import traceback
 
 import bpy
 import bmesh
-from mathutils import Matrix, Vector
+from mathutils import Euler, Matrix, Vector
 
 FIGURE_MM = 140.0
 
@@ -211,25 +211,35 @@ def joint_shapes(kind, frame, d, length, c, pin_d):
 
     def peg(grow):
         def b(bm):
-            if kind == "peg":
+            if kind in ("peg", "swivel"):
+                # universal / stepped swivel peg: shaft plus a retaining step at the tip
                 add_cyl(bm, frame, r + grow, -1.0, L + grow)
+                add_cyl(bm, frame, r * 1.35 + grow, L - 1.4 - grow, L + grow)
             elif kind == "ball":
                 add_cyl(bm, frame, r * 0.55 + grow, -1.0, L * 0.6)
                 add_sphere(bm, frame, r + grow, L * 0.6)
-            elif kind == "swivel":
-                add_cyl(bm, frame, r + grow, -1.0, L + grow)
-                add_cyl(bm, frame, r * 1.5 + grow, L - 1.4 - grow, L + grow)
+            elif kind == "swivelhinge":
+                # swivel-hinge shoulder: stepped swivel shaft, then a hinge disc on a pin
+                add_cyl(bm, frame, r * 0.8 + grow, -1.0, L * 0.55)
+                add_cyl(bm, frame, r * 1.1 + grow, L * 0.55 - 1.2 - grow, L * 0.55 + grow)
+                add_cyl(bm, frame, r * 1.05 + grow, L * 0.55 + r * 0.2 - grow, L * 0.55 + r * 0.2 + d * 0.8 + grow, axis='X')
             elif kind == "tbar":
                 add_cyl(bm, frame, r * 0.6 + grow, -1.0, L)
                 add_cyl(bm, frame, r * 0.75 + grow, L - r * 0.75 - grow, L + r * 0.75 + grow, axis='X')
             elif kind == "hinge":
-                add_box(bm, frame, d + 2 * grow, d * 1.6 + 2 * grow, -1.0, L + grow)
+                # pinned clevis-and-disc hinge: a flat tab ending in a round disc
+                add_box(bm, frame, d + 2 * grow, d * 1.6 + 2 * grow, -1.0, L * 0.6 + grow)
+                m = frame @ Matrix.Translation((0, 0, L * 0.6)) @ Matrix.Rotation(math.pi / 2, 4, 'Y')
+                bmesh.ops.create_cone(bm, cap_ends=True, segments=40, radius1=d * 0.8 + grow, radius2=d * 0.8 + grow,
+                                      depth=d + 2 * grow, matrix=m)
         return b
 
     pin = None
-    if kind == "hinge":
+    if kind in ("hinge", "swivelhinge"):
+        pin_z = L * 0.6 if kind == "hinge" else L * 0.55 + r * 0.2 + d * 0.4
+
         def pin(bm):
-            m = frame @ Matrix.Translation((0, 0, L * 0.6)) @ Matrix.Rotation(math.pi / 2, 4, 'Y')
+            m = frame @ Matrix.Translation((0, 0, pin_z)) @ Matrix.Rotation(math.pi / 2, 4, 'Y')
             bmesh.ops.create_cone(bm, cap_ends=True, segments=32, radius1=pin_d / 2, radius2=pin_d / 2,
                                   depth=d * 6, matrix=m)
     if kind == "tbar":
@@ -337,11 +347,18 @@ def op_hollow(job):
             "message": "Hollowed %d part(s) with %.1f mm walls and %.1f mm drain holes" % (done, wall, drain)}
 
 
-def op_joint(job):
-    reset_scene()
-    import_any(job["input"])
-    p = job["params"]
-    by_name = {o.name: o for o in mesh_objects()}
+def apply_transforms(objs):
+    """bpy transform_apply on every part so cuts and joints work in real millimetres."""
+    if not objs:
+        return
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+
+
+def build_joint(p, by_name):
     a = by_name.get(p["part_a"])
     b = by_name.get(p["part_b"])
     if a is None or b is None:
@@ -360,12 +377,137 @@ def op_joint(job):
         bpy.data.objects.remove(t_pin, do_unlink=True)
     bpy.data.objects.remove(t_pos, do_unlink=True)
     bpy.data.objects.remove(t_neg, do_unlink=True)
+    return a.name, b.name
+
+
+def op_joint(job):
+    reset_scene()
+    import_any(job["input"])
+    apply_transforms(mesh_objects())
+    p = job["params"]
+    a, b = build_joint(p, {o.name: o for o in mesh_objects()})
     objs = mesh_objects()
     report = manifold_report(objs)
     export_obj(job["output"])
     return {"ok": True, "output": job["output"], "manifold": report,
             "message": "%s joint built: %s gets the peg, %s gets a %.2f mm clearance socket" % (
-                p["kind"], a.name, b.name, float(p["clearance_mm"]))}
+                p["kind"], a, b, float(p["clearance_mm"]))}
+
+
+def op_joints(job):
+    """Build many joints in one Blender run (Apply All Suggested Cuts & Joints)."""
+    reset_scene()
+    import_any(job["input"])
+    apply_transforms(mesh_objects())
+    done, failed = 0, []
+    for p in job["params"]["joints"]:
+        try:
+            build_joint(p, {o.name: o for o in mesh_objects()})
+            done += 1
+        except Exception as e:
+            failed.append("%s: %s" % (p.get("label", p["part_b"]), e))
+    objs = mesh_objects()
+    report = manifold_report(objs)
+    export_obj(job["output"])
+    msg = "Built %d joint(s) in Blender" % done
+    if failed:
+        msg += "; %d failed (%s)" % (len(failed), "; ".join(failed[:3]))
+    return {"ok": True, "output": job["output"], "manifold": report, "message": msg, "failed": failed}
+
+
+def op_transform(job):
+    """Rotate (degrees, Blender axes), scale, then transform_apply and stand on Z = 0."""
+    reset_scene()
+    import_any(job["input"])
+    p = job.get("params") or {}
+    objs = mesh_objects()
+    rx, ry, rz = [math.radians(float(v)) for v in p.get("rotate_deg", [0, 0, 0])]
+    s = float(p.get("scale", 1.0))
+    lo, hi = bounds(objs)
+    centre = (lo + hi) / 2
+    m = (Matrix.Translation(centre) @ Matrix.Diagonal((s, s, s, 1.0))
+         @ Euler((rx, ry, rz), 'XYZ').to_matrix().to_4x4() @ Matrix.Translation(-centre))
+    for o in objs:
+        o.matrix_world = m @ o.matrix_world
+    apply_transforms(objs)
+    if p.get("height_mm"):
+        normalize(objs, float(p["height_mm"]))
+    elif p.get("ground", True):
+        lo, hi = bounds(objs)
+        t = Matrix.Translation((-(lo.x + hi.x) / 2, -(lo.y + hi.y) / 2, -lo.z))
+        for o in objs:
+            o.data.transform(t)
+    st = stats(objs)
+    export_obj(job["output"])
+    return {"ok": True, "output": job["output"], "stats": st,
+            "message": "Transforms applied in Blender: %.1f x %.1f x %.1f mm (W x D x H), standing on Z = 0" % tuple(st["size_mm"])}
+
+
+def op_anatomy(job):
+    """Pure-Blender cross-section scan: slice the figure with bisect planes and
+    measure the separate loops (torso, arms, legs) in every slice."""
+    reset_scene()
+    import_any(job["input"])
+    objs = mesh_objects()
+    lo, hi = bounds(objs)
+    H = hi.z - lo.z
+    N = 140
+    slices = []
+    for i in range(N):
+        z = lo.z + (i + 0.5) * H / N
+        pts = []
+        for ob in objs:
+            bm = bmesh.new()
+            bm.from_mesh(ob.data)
+            geom = bm.verts[:] + bm.edges[:] + bm.faces[:]
+            res = bmesh.ops.bisect_plane(bm, geom=geom, plane_co=(0, 0, z), plane_no=(0, 0, 1))
+            step = max(0.003 * H, 1e-3)
+            for e in res["geom_cut"]:
+                if isinstance(e, bmesh.types.BMEdge):
+                    a, b = e.verts[0].co, e.verts[1].co
+                    n = max(1, int((b - a).length / step))
+                    for k in range(n + 1):
+                        p = a.lerp(b, k / n)
+                        pts.append((p.x, p.y))
+                elif isinstance(e, bmesh.types.BMVert):
+                    pts.append((e.co.x, e.co.y))
+            bm.free()
+        pts.sort()
+        blobs, start = [], 0
+        gap = 0.008 * H
+        for k in range(len(pts) + 1):
+            if k == len(pts) or (k > start and pts[k][0] - pts[k - 1][0] > gap):
+                if k > start:
+                    seg = pts[start:k]
+                    blobs.append([seg[0][0], seg[-1][0], sum(q[1] for q in seg) / len(seg)])
+                start = k
+        slices.append({"z": z, "blobs": blobs})
+    return {"ok": True, "message": "Blender scanned %d cross-sections" % N, "height": H,
+            "slices": slices, "bounds": [list(lo), list(hi)]}
+
+
+def op_skeleton(job):
+    """Read joint positions (bone heads and tails) from a rig file, e.g. UniRig's FBX."""
+    reset_scene()
+    path = job["input"]
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".fbx":
+        bpy.ops.import_scene.fbx(filepath=path)
+    else:
+        bpy.ops.import_scene.gltf(filepath=path)
+    joints = []
+    for ob in bpy.context.scene.objects:
+        if ob.type != 'ARMATURE':
+            continue
+        for bone in ob.data.bones:
+            for p in (bone.head_local, bone.tail_local):
+                w = ob.matrix_world @ p
+                joints.append([w.x, w.y, w.z])
+    if not joints:
+        raise RuntimeError("No skeleton found in " + os.path.basename(path))
+    return {"ok": True, "message": "Read %d joint points from the AI skeleton" % len(joints), "joints": joints}
+
+
 
 
 def op_export(job):
@@ -385,7 +527,9 @@ def op_export(job):
 
 
 OPS = {"ping": op_ping, "import": op_import, "check": op_import, "remesh": op_remesh,
-       "hollow": op_hollow, "joint": op_joint, "export": op_export}
+       "hollow": op_hollow, "joint": op_joint, "joints": op_joints, "transform": op_transform,
+       "anatomy": op_anatomy, "skeleton": op_skeleton, "export": op_export}
+
 
 
 def main():

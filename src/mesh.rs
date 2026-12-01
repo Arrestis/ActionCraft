@@ -145,6 +145,24 @@ impl Part {
             .collect();
     }
 
+    /// Remove pairs of identical, opposite-facing triangles (two cut caps pressed
+    /// together), which re-joins pieces that were cut and then put back together.
+    pub fn remove_twin_faces(&mut self) {
+        let key = |t: &[u32; 3]| {
+            let mut k = *t;
+            k.sort_unstable();
+            k
+        };
+        let mut count: HashMap<[u32; 3], u32> = HashMap::new();
+        for t in &self.tris {
+            *count.entry(key(t)).or_insert(0) += 1;
+        }
+        if count.values().all(|&c| c < 2) {
+            return;
+        }
+        self.tris.retain(|t| count.get(&key(t)).copied().unwrap_or(0) < 2);
+    }
+
     /// Loop-free midpoint subdivision (each triangle becomes four).
     pub fn subdivide(&mut self) {
         let mut mids: HashMap<(u32, u32), u32> = HashMap::new();
@@ -430,14 +448,14 @@ pub fn test_figure() -> Model {
         parts.push(named(hand, &format!("Hand {side}"), skin, [sx * 23.0, 63.0, 0.0], Some(fa_i)));
     }
     for (side, sx) in [("L", 1.0f32), ("R", -1.0f32)] {
-        let th = make_cylinder([sx * 6.5, 70.0, 0.0], [sx * 6.0, 38.0, 0.0], 6.4, 4.8, 18);
+        let th = make_cylinder([sx * 7.2, 70.0, 0.0], [sx * 6.5, 38.0, 0.0], 6.2, 4.8, 18);
         let th_i = parts.len();
-        parts.push(named(th, &format!("Thigh {side}"), pants, [sx * 6.5, 70.0, 0.0], Some(0)));
-        let sh = make_cylinder([sx * 6.0, 38.0, 0.0], [sx * 6.0, 7.0, 0.0], 4.9, 3.6, 18);
+        parts.push(named(th, &format!("Thigh {side}"), pants, [sx * 7.2, 70.0, 0.0], Some(0)));
+        let sh = make_cylinder([sx * 6.5, 38.0, 0.0], [sx * 6.5, 7.0, 0.0], 4.9, 3.6, 18);
         let sh_i = parts.len();
-        parts.push(named(sh, &format!("Shin {side}"), boots, [sx * 6.0, 38.0, 0.0], Some(th_i)));
-        let foot = make_box([sx * 6.0, 3.5, 3.0], [8.0, 7.0, 19.0]);
-        parts.push(named(foot, &format!("Foot {side}"), boots, [sx * 6.0, 7.0, 0.0], Some(sh_i)));
+        parts.push(named(sh, &format!("Shin {side}"), boots, [sx * 6.5, 38.0, 0.0], Some(th_i)));
+        let foot = make_box([sx * 6.5, 3.5, 3.0], [8.0, 7.0, 19.0]);
+        parts.push(named(foot, &format!("Foot {side}"), boots, [sx * 6.5, 7.0, 0.0], Some(sh_i)));
     }
     Model { name: "Test Figure (140 mm / 5.5 in)".into(), parts }
 }

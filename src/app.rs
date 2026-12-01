@@ -56,6 +56,7 @@ pub enum BlenderState {
 
 pub struct Photo {
     pub tex: egui::TextureHandle,
+    pub path: PathBuf,
 }
 
 pub struct CutPreset {
@@ -111,7 +112,11 @@ pub struct App {
     pub photos: [Option<Photo>; 4],
     pub generator: Generator,
     pub vram: Option<String>,
-    pub vram_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    pub sys: Option<crate::brain::SystemInfo>,
+    pub sys_rx: Option<std::sync::mpsc::Receiver<crate::brain::SystemInfo>>,
+    pub brain_open: bool,
+    pub brain_task: Option<crate::brain::Task>,
+    pub brain_agent: &'static str,
     pub voxel_mm: f32,
     pub fix_on_import: bool,
     pub brush_on: bool,
@@ -140,6 +145,15 @@ pub struct App {
     pub calib_to: f32,
     pub shot: Option<Shot>,
     pub startup_check_pending: bool,
+    pub suggestions: Vec<crate::anatomy::Suggestion>,
+    pub sugg_sel: Option<usize>,
+    pub drag_sugg: Option<usize>,
+    pub scan_method: crate::scan_ui::ScanMethod,
+    pub scan_status: Option<String>,
+    pub scan_map: Option<(f32, f32, f32)>,
+    pub fine_rot: [f32; 3],
+    pub target_mm: f32,
+    pub use_inches: bool,
 }
 
 impl App {
@@ -148,7 +162,7 @@ impl App {
         let config = Config::load();
         let (vtx, vrx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = vtx.send(detect_vram());
+            let _ = vtx.send(crate::brain::detect_system());
         });
         let mut app = Self {
             model: None,
@@ -171,9 +185,13 @@ impl App {
             blender_note: None,
             log: Vec::new(),
             photos: [None, None, None, None],
-            generator: Generator::Hunyuan,
+            generator: Generator::Brain,
             vram: None,
-            vram_rx: Some(vrx),
+            sys: None,
+            sys_rx: Some(vrx),
+            brain_open: false,
+            brain_task: None,
+            brain_agent: "hunyuan2mini",
             voxel_mm: 0.35,
             fix_on_import: true,
             brush_on: false,
@@ -202,9 +220,25 @@ impl App {
             calib_to: 0.50,
             shot: screenshot.map(|path| Shot { path, frames: 0, requested: false, started: Instant::now() }),
             startup_check_pending: false,
+            suggestions: Vec::new(),
+            sugg_sel: None,
+            drag_sugg: None,
+            scan_method: crate::scan_ui::ScanMethod::Auto,
+            scan_status: None,
+            scan_map: None,
+            fine_rot: [0.0; 3],
+            target_mm: 140.0,
+            use_inches: false,
         };
+        app.brain_open = std::env::args().any(|a| a == "--ai-brain");
+        if let Some(a) = app.config.brain_agent.clone().and_then(|id| crate::brain::agent(&id)) {
+            app.brain_agent = a.id;
+        }
         app.load_model(mesh::test_figure(), "Test Figure ready (140 mm / 5.5 in, 16 parts)");
         app.connect_blender(None);
+        if std::env::args().any(|a| a == "--scan") {
+            app.start_scan();
+        }
         app
     }
 
@@ -319,6 +353,10 @@ impl App {
                 format!("Blender check: {open} open edges, {nm} non-manifold edges")
             }
         });
+        if r.tag == "anatomy" || r.tag == "skeleton" {
+            self.anatomy_blender_result(&r);
+            return;
+        }
         if r.tag == "export" {
             self.good(format!("{} ({:.1} s)", r.message, r.seconds));
             return;
@@ -510,7 +548,7 @@ impl App {
                 }
             }
             if let Some((ti, _)) = best {
-                if cut_into(&mut model, ti, pt, n, self.cut_reach) {
+                if cut_into(&mut model, ti, pt, n, self.cut_reach).is_some() {
                     made += 1;
                 }
             }
@@ -691,9 +729,9 @@ impl App {
 // ---------------------------------------------------------------- helpers
 
 /// Cut part `ti`; the side the normal points to becomes a new child part.
-fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> bool {
+pub fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> Option<usize> {
     let part = model.parts[ti].clone();
-    let Some((lower, upper)) = mesh::cut_part(&part, pt, n) else { return false };
+    let Some((lower, upper)) = mesh::cut_part(&part, pt, n) else { return None };
     // Pieces on the limb side that are far from the plane centre stay with the body.
     let mut child = Part::new(&part.name, part.color);
     let mut body = lower;
@@ -707,7 +745,7 @@ fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> bool {
         }
     }
     if child.tris.is_empty() {
-        return false;
+        return None;
     }
     let base_name = part.name.clone();
     body.name = base_name.clone();
@@ -728,9 +766,11 @@ fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> bool {
             p.parent = Some(child_i);
         }
     }
+    body.weld(1e-4);
+    body.remove_twin_faces();
     model.parts[ti] = body;
     model.parts.push(child);
-    true
+    Some(child_i)
 }
 
 fn components(part: &Part) -> Vec<Part> {

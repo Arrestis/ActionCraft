@@ -43,10 +43,10 @@ impl JointKind {
     pub const ALL: [JointKind; 5] = [JointKind::Peg, JointKind::Hinge, JointKind::SwivelHinge, JointKind::TBar, JointKind::Ball];
     pub fn label(self) -> &'static str {
         match self {
-            JointKind::Peg => "Universal Peg",
-            JointKind::Hinge => "Clevis Hinge",
-            JointKind::SwivelHinge => "Swivel-Hinge",
-            JointKind::TBar => "T-Bar Hip / Thigh",
+            JointKind::Peg => "Universal / Stepped Swivel Peg",
+            JointKind::Hinge => "Pinned Clevis-and-Disc Hinge",
+            JointKind::SwivelHinge => "Swivel-Hinge Shoulder",
+            JointKind::TBar => "T-Bar Hip & Thigh Swivel",
             JointKind::Ball => "Ball / Barbell",
         }
     }
@@ -63,7 +63,7 @@ impl JointKind {
         match self {
             JointKind::Peg => "peg",
             JointKind::Hinge => "hinge",
-            JointKind::SwivelHinge => "swivel",
+            JointKind::SwivelHinge => "swivelhinge",
             JointKind::TBar => "tbar",
             JointKind::Ball => "ball",
         }
@@ -99,8 +99,7 @@ pub enum Fit {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Generator {
-    Hunyuan,
-    Trellis,
+    Brain,
     Comfy,
     Meshy,
     Tripo,
@@ -108,23 +107,14 @@ pub enum Generator {
 }
 
 impl Generator {
-    pub const ALL: [Generator; 6] = [Generator::Hunyuan, Generator::Trellis, Generator::Comfy, Generator::Meshy, Generator::Tripo, Generator::Rodin];
+    pub const ALL: [Generator; 5] = [Generator::Brain, Generator::Comfy, Generator::Meshy, Generator::Tripo, Generator::Rodin];
     pub fn label(self) -> &'static str {
         match self {
-            Generator::Hunyuan => "Hunyuan3D 2.1 (local, shape only)",
-            Generator::Trellis => "TRELLIS.2 4B (local)",
+            Generator::Brain => "💡 AI Brain: free offline agent on this PC",
             Generator::Comfy => "Custom local endpoint (ComfyUI)",
             Generator::Meshy => "Meshy (cloud)",
             Generator::Tripo => "Tripo AI (cloud)",
             Generator::Rodin => "Rodin AI (cloud)",
-        }
-    }
-    /// Rough graphics-memory need in GB (estimate).
-    pub fn min_vram_gb(self) -> Option<f32> {
-        match self {
-            Generator::Hunyuan => Some(10.0),
-            Generator::Trellis => Some(16.0),
-            _ => None,
         }
     }
     pub fn cloud_slot(self) -> Option<usize> {
@@ -143,6 +133,12 @@ pub struct Config {
     pub comfy_url: String,
     pub cloud_tokens: [String; 3],
     pub material: Option<Material>,
+    #[serde(default)]
+    pub brain_dir: Option<String>,
+    #[serde(default)]
+    pub brain_agent: Option<String>,
+    #[serde(default)]
+    pub hf_token: String,
 }
 
 pub fn config_path() -> PathBuf {

@@ -37,7 +37,7 @@ impl App {
                                 let img = img.thumbnail(512, 512).to_rgba8();
                                 let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
                                 let tex = ui.ctx().load_texture(format!("photo{i}"), ci, egui::TextureOptions::LINEAR);
-                                self.photos[i] = Some(Photo { tex });
+                                self.photos[i] = Some(Photo { tex, path: path.clone() });
                                 self.good(format!("{} picture added: {}", names[i], path.display()));
                             }
                             Err(e) => self.warn(format!("Could not open picture: {e}")),
@@ -54,27 +54,46 @@ impl App {
             Some(v) => {
                 ui.label(format!("Graphics card: {v}"));
             }
-            None if self.vram_rx.is_some() => {
+            None if self.sys_rx.is_some() => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Checking graphics card…");
+                    ui.label("Checking this PC…");
                 });
             }
             None => {
-                ui.label(RichText::new("No NVIDIA graphics card found: a cloud generator is the easy choice.").color(WARN));
+                ui.label(RichText::new("No NVIDIA graphics card found: pick a light agent or a cloud generator.").color(WARN));
             }
         }
-        let gb = self.vram.as_deref().and_then(vram_gb);
         for g in Generator::ALL {
-            let mut text = RichText::new(g.label());
-            if let (Some(need), Some(have)) = (g.min_vram_gb(), gb) {
-                if have + 0.5 < need {
-                    text = text.color(Color32::from_gray(130));
-                }
-            }
-            ui.radio_value(&mut self.generator, g, text);
+            ui.radio_value(&mut self.generator, g, g.label());
         }
-        if self.generator == Generator::Comfy {
+        if self.generator == Generator::Brain {
+            let dir = self.brain_dir();
+            let spec = crate::brain::agent(self.brain_agent);
+            let name = spec.map(|a| a.name).unwrap_or("?");
+            let installed = crate::brain::is_installed(&dir, self.brain_agent);
+            ui.horizontal(|ui| {
+                ui.label("Agent:");
+                ui.label(RichText::new(name).strong());
+                if installed {
+                    ui.label(RichText::new("✔ ready").color(OK));
+                } else {
+                    ui.label(RichText::new("not yet").color(WARN));
+                }
+            });
+            if spec.map(|s| s.multiview).unwrap_or(false) {
+                ui.label(RichText::new("Uses your Front, Side and Back pictures together.").size(12.0).color(Color32::from_gray(160)));
+            }
+            if ui.add_sized([ui.available_width(), 26.0], egui::Button::new("💡 Open AI Brain (download free agents)")).clicked() {
+                self.brain_open = true;
+            }
+            if let Some(task) = &self.brain_task {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(task.step.2.clone()).color(WARN));
+                });
+            }
+        } else if self.generator == Generator::Comfy {
             ui.horizontal(|ui| {
                 ui.label("Endpoint");
                 if ui.add(egui::TextEdit::singleline(&mut self.config.comfy_url).hint_text("http://127.0.0.1:8188")).lost_focus() {
@@ -89,12 +108,14 @@ impl App {
                 }
             });
             ui.label(RichText::new("Saved on this computer only.").size(11.5).color(Color32::from_gray(140)));
-        } else if let Some(need) = self.generator.min_vram_gb() {
-            ui.label(RichText::new(format!("Needs roughly {need:.0} GB of graphics memory (estimate).")).size(12.0).color(Color32::from_gray(160)));
         }
         let has_photo = self.photos.iter().any(|p| p.is_some());
-        let make = ui.add_enabled(has_photo, egui::Button::new(RichText::new("✨ Make 3D model from pictures").strong()).min_size(egui::vec2(ui.available_width(), 30.0)));
+        let make = ui.add_enabled(has_photo && self.brain_task.is_none(), egui::Button::new(RichText::new("✨ Make 3D model from pictures").strong()).min_size(egui::vec2(ui.available_width(), 30.0)));
         if make.on_disabled_hover_text("Add at least one picture first").clicked() {
+            if self.generator == Generator::Brain {
+                self.make_from_pictures();
+                return;
+            }
             self.warn(format!("Sending pictures to {} isn't connected in this version yet. Run the generator, then use 'Import generated model' below.", self.generator.label()));
         }
         section(ui, "Clean up the generated model");
@@ -196,6 +217,8 @@ impl App {
     }
 
     pub fn tab_cut(&mut self, ui: &mut egui::Ui) {
+        self.suggestions_ui(ui);
+        ui.separator();
         section(ui, "3 · Cut into parts");
         ui.label("Pick where to cut. Arms and legs are cut on both sides at once. Pick a part in the list to cut only that part.");
         let mut changed = false;
@@ -273,6 +296,8 @@ impl App {
     }
 
     pub fn tab_joints(&mut self, ui: &mut egui::Ui) {
+        self.suggestions_ui(ui);
+        ui.separator();
         section(ui, "4 · Joint type");
         for k in JointKind::ALL {
             if ui.radio_value(&mut self.joint_kind, k, k.label()).changed() {

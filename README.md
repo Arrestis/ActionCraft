@@ -18,6 +18,15 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 ### Always available
 - **Real-time 3D viewport:** orbit, zoom and pan; Solid, Wireframe and X-Ray views; show or hide each part; explode view; a 140 mm scale bar.
+- **📐 Resize & Orient:** Rotate X/Y/Z buttons (±90°, 180°) and fine rotation, *Auto-align to ground & centre* (lowest point on Z = 0), height presets for **5.5" (140 mm)**, **6" (152 mm)** and **3.75" (95 mm)** or any size in mm or inches (aspect ratio locked), a live **W × D × H** ruler, and *Apply transforms in Blender* (`transform_apply`).
+- **🔍 AI Anatomy Scanner** (in *Cut* and *Add Joints*): finds the neck, shoulders, biceps, elbows, wrists, waist, hips, upper thighs, knees, boots and ankles, then suggests Character Options–style articulation:
+  - Neck / wrists / biceps / boots / waist / thighs → **Universal / Stepped Swivel Pegs**
+  - Elbows / knees / ankles → **Pinned Clevis-and-Disc Hinges**
+  - Shoulders → **Swivel-Hinge Shoulders**
+  - Hips / pelvis → **T-Bar Hip & Thigh Swivel**
+  - Colour-coded ghost cut planes and markers appear in the 3D view. Drag a marker to move it, switch spots on or off, change a joint type, then click **Apply All Suggested Cuts & Joints**. ActionCraft makes the cuts, and Blender builds every joint in one batch.
+  - Scanners: the built-in geometric cross-section scanner (instant, always available), the Blender cross-section scanner, and two optional AI scanners from the AI Brain: **UniRig** ([GitHub](https://github.com/VAST-AI-Research/UniRig), [Hugging Face](https://huggingface.co/VAST-AI/UniRig)), which predicts a 3D skeleton, and **Instance-Rig**-style keypoints ([GitHub](https://github.com/cansik/instance-rig)), which uses MediaPipe on a front picture and ray-casts into the mesh.
+- **💡 AI Brain:** checks your graphics card, Python and Git, recommends free offline agents (TripoSR, Hunyuan3D-2 mini / multi-view / 2.1, Stable Fast 3D, TRELLIS, UniRig, Instance-Rig), and downloads, installs, runs or removes them in one click.
 - **One-click samples:** the **Test Figure** (16-part 140 mm mannequin), a **Limb Block** (peg and socket at your current gap) and a **Tolerance Calibration Strip** (pegs and rings stepping through gaps in 0.05 mm steps).
 - **Resin / Filament toggle** in the top bar:
   - **Resin:** gaps 0.15–0.30 mm, ~0.20 mm swivel, 0.25 mm hinge, 1.5 mm pin holes, optional ~80/20 tough-flexible resin blend preset.
@@ -27,7 +36,7 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 ## Getting started
 
 1. Install [Blender](https://www.blender.org/download/) 4.2 or newer (tested with 5.3). ActionCraft finds it on its own in the usual install folders, on `PATH`, or through the `BLENDER_PATH` environment variable. If it doesn't, click **Find Blender…** in the top bar.
-2. Download a release, or build it yourself:
+2. Download a ready-made build from the [Releases page](https://github.com/Arrestis/ActionCraft/releases), or build it yourself:
 
 ```bash
 git clone https://github.com/Arrestis/ActionCraft.git
@@ -39,6 +48,8 @@ Building needs [Rust](https://rustup.rs/) 1.80 or newer. On Linux, also install 
 
 ### Command-line options
 - `--screenshot <file.png>`: start, draw about 120 frames (and wait for the Blender check), save a picture of the window and exit. Used for automated checks.
+- `--scan`: run the anatomy scan on start (handy with `--screenshot`).
+- `--ai-brain`: open the AI Brain window on start.
 
 ## How it works
 
@@ -47,7 +58,8 @@ ActionCraft (Rust + egui)                      Blender (background)
  ├─ viewport, sculpt brushes, plane cuts  ──►  blender --background --factory-startup
  ├─ samples, STL/OBJ read & write              --python actioncraft_bridge.py -- job.json
  └─ jobs: import / check / remesh /       ◄──  result.json + OBJ (Y-up, mm, one object per part)
-          hollow / joint / export
+          hollow / joints / transform /
+          anatomy / skeleton / export
 ```
 
 - `src/mesh.rs`: mesh data, sample generators, STL/OBJ, manifold check, 140 mm scaling, capped plane cuts, sculpt brushes
@@ -55,14 +67,16 @@ ActionCraft (Rust + egui)                      Blender (background)
 - `src/blender.rs` + `blender/actioncraft_bridge.py`: Blender detection and the background worker
 - `src/app.rs`, `src/ui.rs`, `src/tabs.rs`: app state, window layout and the five workflow tabs
 - `src/settings.rs`: print profiles, joint types, generator choices, saved settings
+- `src/anatomy.rs`, `src/scan_ui.rs`: anatomy scanner, joint suggestions, resize & orient
+- `src/brain.rs`, `src/brain_ui.rs`: the AI Brain (offline agents)
 
 Units are millimetres throughout. Exported STLs are Z-up, as slicers expect.
 
 ## Status
 
 This is an early version. In the current build:
-- Sending pictures straight to the AI generators is **not wired up yet**. Run your generator, then use *Import generated model* (the generator choices, endpoint and account-key fields are already there).
-- Background removal for reference pictures is planned.
+- Offline agents run through the AI Brain. Cloud generators (Meshy, Tripo, Rodin) and ComfyUI are not wired up yet.
+- The AI agents and scanners need Python 3.10 or 3.11 and Git. UniRig and TRELLIS are heavy installs; Linux works best for them.
 - The collision check during posing is an estimate, so print the Tolerance Strip once to confirm gaps for your printer and material.
 
 ## License
