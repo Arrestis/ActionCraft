@@ -58,12 +58,27 @@ impl Region {
     /// Character Options–style joint for each spot.
     pub fn joint(self) -> JointKind {
         match self {
-            Region::Neck | Region::Wrist | Region::Bicep | Region::Boot | Region::Waist | Region::Thigh => JointKind::Peg,
-            Region::Elbow | Region::Knee | Region::Ankle => JointKind::Hinge,
-            Region::Shoulder => JointKind::SwivelHinge,
+            Region::Bicep | Region::Boot | Region::Waist | Region::Thigh => JointKind::Peg,
+            Region::Neck => JointKind::Ball,
+            Region::Elbow | Region::Knee => JointKind::DoublePin,
+            Region::Ankle => JointKind::Hinge,
+            Region::Shoulder | Region::Wrist => JointKind::SwivelHinge,
             Region::Hip => JointKind::TBar,
         }
     }
+    /// Outer joint diameter range (mm) for a 5.5-inch (140 mm) figure, from Character Options-style
+    /// figures and printed articulated builds. Scaled by figure height for other sizes.
+    pub fn size_cap(self) -> (f32, f32) {
+        match self {
+            Region::Wrist | Region::Ankle => (3.0, 4.5),
+            Region::Elbow | Region::Knee => (4.5, 6.5),
+            Region::Bicep | Region::Thigh | Region::Boot => (4.0, 6.0),
+            Region::Shoulder | Region::Neck => (5.5, 8.0),
+            Region::Waist => (5.5, 8.0),
+            Region::Hip => (6.5, 9.0),
+        }
+    }
+
     pub fn order(self) -> usize {
         Region::ORDER.iter().position(|r| *r == self).unwrap_or(0)
     }
@@ -76,6 +91,7 @@ pub fn joint_color(kind: JointKind) -> Color32 {
         JointKind::SwivelHinge => Color32::from_rgb(180, 120, 255),
         JointKind::TBar => Color32::from_rgb(250, 220, 70),
         JointKind::Ball => Color32::from_rgb(255, 110, 170),
+        JointKind::DoublePin => Color32::from_rgb(255, 95, 70),
     }
 }
 
@@ -91,9 +107,116 @@ pub struct Suggestion {
     pub diameter: f32,
     pub enabled: bool,
     pub source: &'static str,
+    /// Kept as-is when the anatomy is scanned again or the print profile changes.
+    pub locked: bool,
+    /// Hinge (pin) axis spin around the joint direction, in degrees.
+    pub hinge_deg: f32,
+    /// Range of motion: bend angles about the hinge axis (degrees; for ball joints, the swing either way).
+    pub rom: [f32; 2],
+    /// Second range: twist about the joint direction (swivels, swivel hinges), side swing (ball joints)
+    /// or leg spread (barbell hips), in degrees. [0, 0] = not checked.
+    pub rom2: [f32; 2],
+    /// Manual cut-plane override: shift along the joint direction (mm).
+    pub cut_offset: f32,
+    /// Measured by 'Snap to limb centre': (limb diameter, wall left around the socket).
+    pub measured: Option<(f32, f32)>,
+    /// A custom joint from 'My Templates' (template id) used instead of the built-in shape.
+    pub template: Option<String>,
+    /// Custom template sizing: exact 1:1 mm instead of auto-fit to the limb.
+    pub template_exact: bool,
+    /// Linked Cut-and-Joint Sync: the cut plane follows the joint pivot (true) or is placed on its own.
+    pub linked: bool,
+    /// The independent cut plane (point, normal) used when not linked.
+    pub cut_free: Option<(V3, V3)>,
+    /// How far the cut reaches from its centre (mm); 0 = automatic.
+    pub cut_reach: f32,
+    /// Exact Diameter / Depth (as set by hand) instead of auto-sizing from the local limb width.
+    pub size_exact: bool,
+    /// Joint Scale Multiplier (0.5x - 1.5x) applied to the auto size.
+    pub scale_mult: f32,
+    /// Socket / peg depth in mm (0 = automatic).
+    pub depth: f32,
 }
 
 impl Suggestion {
+    pub fn new(region: Region, side: i8, point: V3, normal: V3, diameter: f32, source: &'static str) -> Self {
+        let mut s = Suggestion {
+            region,
+            side,
+            kind: region.joint(),
+            point,
+            normal: normalize(normal),
+            diameter,
+            enabled: true,
+            source,
+            locked: false,
+            hinge_deg: 0.0,
+            rom: [0.0, 0.0],
+            rom2: [0.0, 0.0],
+            cut_offset: 0.0,
+            measured: None,
+            template: None,
+            template_exact: false,
+            linked: true,
+            cut_free: None,
+            cut_reach: 0.0,
+            size_exact: false,
+            scale_mult: 1.0,
+            depth: 0.0,
+        };
+        s.rom = s.default_rom();
+        s.rom2 = s.default_rom2();
+        s
+    }
+
+    /// Typical twist / side-swing / spread range for this joint type and body area ([0, 0] = none).
+    pub fn default_rom2(&self) -> [f32; 2] {
+        match self.kind {
+            JointKind::Ball => [-30.0, 30.0],
+            JointKind::SwivelHinge => match self.region {
+                Region::Wrist => [-90.0, 90.0],
+                _ => [-180.0, 180.0],
+            },
+            // round flat-plane swivels (biceps, thighs, boots) turn freely by shape, so their twist is only
+            // checked when asked for; the waist twist is checked (chest armour, belts and coats catch there)
+            JointKind::Peg => match self.region {
+                Region::Waist => [-45.0, 45.0],
+                _ => [0.0, 0.0],
+            },
+            JointKind::TBar => [-10.0, 60.0],
+            JointKind::Hinge | JointKind::DoublePin => [0.0, 0.0],
+        }
+    }
+
+    /// What the second range means for this joint type (None = hinges, which only bend).
+    pub fn rom2_label(&self) -> Option<&'static str> {
+        match self.kind {
+            JointKind::Ball => Some("Side swing"),
+            JointKind::Peg | JointKind::SwivelHinge => Some("Twist"),
+            JointKind::TBar => Some("Spread"),
+            JointKind::Hinge | JointKind::DoublePin => None,
+        }
+    }
+
+    pub fn has_rom2(&self) -> bool {
+        self.rom2_label().is_some() && self.rom2[1] - self.rom2[0] > 0.5
+    }
+
+    /// The second range's turning axis and whether it is a twist about the joint's own direction.
+    pub fn rom2_axis(&self) -> (V3, bool) {
+        let n = normalize(self.normal);
+        match self.kind {
+            JointKind::Peg | JointKind::SwivelHinge => (n, true),
+            JointKind::TBar => {
+                // spread: positive swings the leg out, away from the body's centre line
+                let out = [if self.side < 0 { -1.0 } else { 1.0 }, 0.0, 0.0];
+                let out = sub(out, scale(n, dot(out, n)));
+                (normalize(cross(n, out)), false)
+            }
+            _ => (normalize(cross(n, self.hinge_axis())), false),
+        }
+    }
+
     pub fn name(&self) -> String {
         match self.side {
             1 => format!("{} L", self.region.label()),
@@ -101,7 +224,251 @@ impl Suggestion {
             _ => self.region.label().to_string(),
         }
     }
+
+    /// Typical action-figure ranges. Signs follow the right-hand rule about the hinge axis.
+    pub fn default_rom(&self) -> [f32; 2] {
+        let s = self.side as f32;
+        match self.region {
+            Region::Elbow => [-150.0, 5.0],
+            Region::Knee => [-5.0, 150.0],
+            Region::Ankle => [-30.0, 30.0],
+            Region::Shoulder => if s >= 0.0 { [-10.0, 90.0] } else { [-90.0, 10.0] },
+            Region::Wrist => [-60.0, 60.0],
+            Region::Neck => [-30.0, 30.0],
+            Region::Hip => [-90.0, 45.0],
+            _ => [0.0, 0.0], // swivels just turn
+        }
+    }
+
+    /// The pin / bend axis: perpendicular to the joint direction, spun by `hinge_deg`.
+    pub fn hinge_axis(&self) -> V3 {
+        let n = normalize(self.normal);
+        let base = if dot(n, [1.0, 0.0, 0.0]).abs() > 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+        let x = normalize(sub(base, scale(n, dot(base, n))));
+        rotate_axis(x, n, self.hinge_deg.to_radians())
+    }
+
+    /// Where the limb pivots: on the pin inside the parent for hinges, at the cut otherwise.
+    pub fn pivot(&self) -> V3 {
+        match self.kind {
+            JointKind::Hinge | JointKind::DoublePin => sub(self.point, scale(self.normal, self.diameter * 0.55)),
+            JointKind::SwivelHinge => add(self.point, scale(self.normal, self.diameter * 0.6)),
+            // ball centre: one radius below the end of the socket
+            JointKind::Ball => add(self.point, scale(normalize(self.normal), (self.effective_depth() - self.diameter / 2.0).max(0.0))),
+            _ => self.point,
+        }
+    }
+
+    pub fn has_rom(&self) -> bool {
+        self.kind != JointKind::Peg && self.rom[1] - self.rom[0] > 0.5
+    }
+
+    /// The cut plane point (joint point, optionally shifted by the manual override).
+    #[allow(dead_code)]
+    pub fn cut_point(&self) -> V3 {
+        self.cut_plane().0
+    }
+
+    /// The cut plane (point, normal): follows the joint when linked, otherwise its own placement.
+    pub fn cut_plane(&self) -> (V3, V3) {
+        match (self.linked, self.cut_free) {
+            (false, Some((p, n))) => (p, normalize(n)),
+            _ => (add(self.point, scale(normalize(self.normal), self.cut_offset)), normalize(self.normal)),
+        }
+    }
 }
+
+/// Fraction of the local limb width a joint aims for (inside the 50-65% band).
+pub const FIT_FRACTION: f32 = 0.575;
+
+/// Auto joint size: 50-65% of the local limb width (aiming for 57.5%), held inside the 5.5-inch cap for
+/// that body area (scaled to the figure's height), times the Joint Scale Multiplier, then shrunk if
+/// needed so the socket keeps the minimum wall. Returns (diameter, wall left, note).
+pub fn auto_diameter(region: Region, local_w: f32, mult: f32, min_wall: f32, clearance: f32, fig_scale: f32) -> (f32, f32, Option<String>) {
+    let (lo, hi) = region.size_cap();
+    let (lo, hi) = (lo * fig_scale, hi * fig_scale);
+    let mut d = (FIT_FRACTION * local_w).clamp(lo, hi) * mult.clamp(0.5, 1.5);
+    let mut note = None;
+    let max_by_wall = local_w - 2.0 * (min_wall + clearance);
+    if d > max_by_wall {
+        d = max_by_wall;
+        note = Some(format!("{:.1} mm limb: joint shrunk to {:.1} mm to keep {:.1} mm walls", local_w, d.max(2.0), min_wall));
+    }
+    let d = d.max(2.0);
+    if note.is_none() && d < lo * mult.clamp(0.5, 1.5) - 1e-3 {
+        note = Some(format!("below the usual {lo:.1}-{hi:.1} mm for this joint"));
+    }
+    (d, local_w / 2.0 - d / 2.0 - clearance, note)
+}
+
+/// The limb's outline where the joint plane slices it: every triangle crossing the plane gives a
+/// segment, the segments are chained into loops, and the biggest loop around the point is the limb
+/// (overlapping shells give several loops; the outer one wins). Returns (loop in the plane, plane basis).
+fn limb_outline(part: &Part, point: V3, normal: V3) -> Option<(Vec<[f32; 2]>, V3, V3)> {
+    let n = normalize(normal);
+    let u = perpendicular(n);
+    let v = cross(n, u);
+    let mut segs: Vec<(V3, V3)> = Vec::new();
+    for t in &part.tris {
+        let p = [part.positions[t[0] as usize], part.positions[t[1] as usize], part.positions[t[2] as usize]];
+        let d = p.map(|q| dot(sub(q, point), n));
+        let mut pts = Vec::with_capacity(2);
+        for k in 0..3 {
+            let (a, b) = (k, (k + 1) % 3);
+            if (d[a] < 0.0) != (d[b] < 0.0) {
+                // same edge, same answer from both triangles: interpolate from the lower index
+                let (i, j) = if t[a] < t[b] { (a, b) } else { (b, a) };
+                pts.push(lerp(p[i], p[j], d[i] / (d[i] - d[j])));
+            }
+        }
+        if pts.len() == 2 {
+            segs.push((pts[0], pts[1]));
+        }
+    }
+    if segs.len() < 3 {
+        return None;
+    }
+    let to2 = |q: V3| [dot(sub(q, point), u), dot(sub(q, point), v)];
+    let loops: Vec<Vec<[f32; 2]>> = chain_loops(&segs).into_iter().filter(|l| l.len() >= 3).map(|l| l.into_iter().map(to2).collect()).collect();
+    let area = |l: &Vec<[f32; 2]>| {
+        let mut a = 0.0;
+        for i in 0..l.len() {
+            let (p, q) = (l[i], l[(i + 1) % l.len()]);
+            a += p[0] * q[1] - q[0] * p[1];
+        }
+        (a * 0.5).abs()
+    };
+    let inside = |l: &Vec<[f32; 2]>| {
+        let mut c = false;
+        for i in 0..l.len() {
+            let (a, b) = (l[i], l[(i + 1) % l.len()]);
+            if (a[1] > 0.0) != (b[1] > 0.0) && 0.0 < a[0] + (0.0 - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) {
+                c = !c;
+            }
+        }
+        c
+    };
+    let around: Vec<&Vec<[f32; 2]>> = loops.iter().filter(|l| inside(l)).collect();
+    let best = if around.is_empty() {
+        loops.iter().min_by(|a, b| {
+            let da = a.iter().map(|p| p[0] * p[0] + p[1] * p[1]).fold(f32::MAX, f32::min);
+            let db = b.iter().map(|p| p[0] * p[0] + p[1] * p[1]).fold(f32::MAX, f32::min);
+            da.partial_cmp(&db).unwrap()
+        })?
+    } else {
+        *around.iter().max_by(|a, b| area(a).partial_cmp(&area(b)).unwrap())?
+    };
+    Some((best.clone(), u, v))
+}
+
+/// Area-weighted centre of a closed 2D loop.
+fn outline_centre(l: &[[f32; 2]]) -> [f32; 2] {
+    let (mut a, mut cx, mut cy) = (0.0f32, 0.0f32, 0.0f32);
+    for i in 0..l.len() {
+        let (p, q) = (l[i], l[(i + 1) % l.len()]);
+        let cr = p[0] * q[1] - q[0] * p[1];
+        a += cr;
+        cx += (p[0] + q[0]) * cr;
+        cy += (p[1] + q[1]) * cr;
+    }
+    if a.abs() < 1e-9 {
+        let n = l.len() as f32;
+        return [l.iter().map(|p| p[0]).sum::<f32>() / n, l.iter().map(|p| p[1]).sum::<f32>() / n];
+    }
+    [cx / (3.0 * a), cy / (3.0 * a)]
+}
+
+/// Widths of the outline through `c` in 12 directions: (narrowest, widest).
+fn outline_widths(l: &[[f32; 2]], c: [f32; 2]) -> (f32, f32) {
+    let mut narrow = f32::MAX;
+    let mut wide = 0.0f32;
+    for k in 0..12 {
+        let a = std::f32::consts::PI * k as f32 / 12.0;
+        let d = [a.cos(), a.sin()];
+        let (mut tmin, mut tmax) = (f32::MAX, f32::MIN);
+        for i in 0..l.len() {
+            let (p, q) = (l[i], l[(i + 1) % l.len()]);
+            let e = [q[0] - p[0], q[1] - p[1]];
+            let den = d[0] * e[1] - d[1] * e[0];
+            if den.abs() < 1e-9 {
+                continue;
+            }
+            let w = [p[0] - c[0], p[1] - c[1]];
+            let t = (w[0] * e[1] - w[1] * e[0]) / den;
+            let s = (w[0] * d[1] - w[1] * d[0]) / den;
+            if (0.0..=1.0).contains(&s) {
+                tmin = tmin.min(t);
+                tmax = tmax.max(t);
+            }
+        }
+        if tmax > tmin {
+            narrow = narrow.min(tmax - tmin);
+            wide = wide.max(tmax - tmin);
+        }
+    }
+    (narrow, wide)
+}
+
+/// Local limb width across the joint plane (perpendicular to the joint direction): (narrowest, widest),
+/// measured across the limb's own cross-section outline through its centre line.
+pub fn measure_width(part: &Part, point: V3, normal: V3, _guess_d: f32) -> Option<(f32, f32)> {
+    let (l, _, _) = limb_outline(part, point, normal)?;
+    let (n, w) = outline_widths(&l, outline_centre(&l));
+    (n < f32::MAX && n > 0.0).then_some((n, w))
+}
+
+/// Center in Limb: move the point to the centre of the limb's cross-section in the joint plane
+/// (the limb's centre line) and measure it there. Returns (centre, narrowest width, widest width).
+pub fn snap_to_center(part: &Part, point: V3, normal: V3, _guess_d: f32) -> Option<(V3, f32, f32)> {
+    let (l, u, v) = limb_outline(part, point, normal)?;
+    let c2 = outline_centre(&l);
+    let (n, w) = outline_widths(&l, c2);
+    if !(n < f32::MAX && n > 0.0) {
+        return None;
+    }
+    Some((add(point, add(scale(u, c2[0]), scale(v, c2[1]))), n, w))
+}
+
+impl Suggestion {
+    /// Socket / peg depth actually used (mm).
+    pub fn effective_depth(&self) -> f32 {
+        if self.depth > 0.0 {
+            self.depth
+        } else {
+            (self.diameter * 1.2).clamp(3.0, 10.0)
+        }
+    }
+
+    /// What Blender needs to size this joint the same way (caps scaled to the figure).
+    pub fn size_rule_json(&self, fig_scale: f32) -> serde_json::Value {
+        let (lo, hi) = self.region.size_cap();
+        serde_json::json!({
+            "exact": self.size_exact,
+            "fraction": FIT_FRACTION,
+            "cap": [lo * fig_scale, hi * fig_scale],
+            "mult": self.scale_mult.clamp(0.5, 1.5),
+        })
+    }
+
+    /// Re-size from the measured local width (unless the size was set exactly by hand).
+    /// Extra ring the socket needs around the joint on top of the clearance (a ball's flexing cup wall).
+    pub fn socket_extra(&self) -> f32 {
+        if self.kind == JointKind::Ball { 1.0 } else { 0.0 }
+    }
+
+    pub fn resize_from_width(&mut self, min_wall: f32, clearance: f32, fig_scale: f32) -> Option<String> {
+        let clearance = clearance + self.socket_extra();
+        let w = self.measured.map(|m| m.0)?;
+        let (d, wall, note) = auto_diameter(self.region, w, self.scale_mult, min_wall, clearance, fig_scale);
+        if !self.size_exact {
+            self.diameter = d;
+        }
+        let wall = if self.size_exact { w / 2.0 - self.diameter / 2.0 - clearance } else { wall };
+        self.measured = Some((w, wall));
+        note
+    }
+}
+
 
 #[derive(Clone, Copy, Debug)]
 struct Blob {
@@ -233,7 +600,8 @@ fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3]) -> Result<ScanResu
     let ankle_y = lo[1] + 0.055 * h;
     let boot_y = lo[1] + 0.17 * h;
     let knee_y = ankle_y + 0.48 * (hip_y - ankle_y);
-    let thigh_y = hip_y - 0.30 * (hip_y - knee_y);
+    // thigh swivel: a flat cut just below the hip
+    let thigh_y = hip_y - 0.20 * (hip_y - knee_y);
     let leg_at = |y: f32, side: f32| -> Blob {
         let i = band(y);
         for d in 0..6 {
@@ -270,10 +638,14 @@ fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3]) -> Result<ScanResu
     neck_i = (a + b) / 2;
     let neck_y = y_of(neck_i);
     let neck_blob = central(neck_i).unwrap();
+    // the head joint sits at the top of the neck (skull base) so the head tilts and turns there
+    let skull_base_y = y_of(b) - 0.005 * h;
+    let skull_blob = central(b).unwrap_or(neck_blob);
     let shoulder_y = neck_y - 0.06 * h;
     let chest_y = neck_y - 0.12 * h;
     let chest = central(band(chest_y)).ok_or("Couldn't find the chest.")?;
     let chest_half = (chest.x1 - cx).max(cx - chest.x0);
+    // shoulder cut at the torso edge; the disc-and-peg insert then sits recessed inside the deltoid cap
     let shoulder_x = chest_half + 0.025 * h;
     let shoulder_span = central(band(shoulder_y)).map(|b| b.width()).unwrap_or(0.0);
     let t_pose = shoulder_span > 0.62 * h || wide > 0.85 * h;
@@ -296,7 +668,7 @@ fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3]) -> Result<ScanResu
     let mut push = |region: Region, side: i8, point: V3, normal: V3, width: f32| {
         let (dflt, _) = region.joint().defaults();
         let d = (width * 0.45).clamp(2.5, dflt.max(3.0) * 1.3);
-        out.push(Suggestion { region, side, kind: region.joint(), point, normal: normalize(normal), diameter: d, enabled: true, source: "built-in" });
+        out.push(Suggestion::new(region, side, point, normal, d, "built-in"));
     };
     push(Region::Neck, 0, [neck_blob.xc, neck_y, neck_blob.zc], [0.0, 1.0, 0.0], neck_blob.width());
     push(Region::Waist, 0, [cx, waist_y, waist.zc], [0.0, -1.0, 0.0], waist.width());
@@ -320,7 +692,7 @@ fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3]) -> Result<ScanResu
             };
             let w = 0.06 * h;
             push(Region::Shoulder, s, shoulder, [side, 0.0, 0.0], w);
-            push(Region::Bicep, s, at(0.22), [side, 0.0, 0.0], w);
+            push(Region::Bicep, s, at(0.18), [side, 0.0, 0.0], w);
             push(Region::Elbow, s, at(0.47), [side, 0.0, 0.0], w * 0.9);
             push(Region::Wrist, s, at(0.83), [side, 0.0, 0.0], w * 0.7);
         } else {
@@ -336,7 +708,7 @@ fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3]) -> Result<ScanResu
                 }
             }
             let hand_bottom = bottom.map(y_of).unwrap_or(hip_y - 0.05 * h);
-            let wrist_y = hand_bottom + 0.075 * h;
+            let wrist_y = hand_bottom + 0.085 * h; // just above the hand, in the forearm
             let at = |y: f32| -> (V3, f32) {
                 let i = band(y);
                 for d in 0..5 {
@@ -350,10 +722,11 @@ fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3]) -> Result<ScanResu
             };
             let (wrist, ww) = at(wrist_y);
             let (elbow, ew) = at(shoulder_y - 0.45 * (shoulder_y - wrist_y));
-            let (bicep, bw) = at(shoulder_y - 0.22 * (shoulder_y - wrist_y));
+            // bicep swivel: a flat (horizontal) cut just below the deltoid
+            let (bicep, bw) = at(shoulder_y - 0.18 * (shoulder_y - wrist_y));
             let arm_dir = normalize(sub(wrist, shoulder));
             push(Region::Shoulder, s, shoulder, [side, 0.0, 0.0], bw * 1.1);
-            push(Region::Bicep, s, bicep, arm_dir, bw);
+            push(Region::Bicep, s, bicep, [0.0, -1.0, 0.0], bw);
             push(Region::Elbow, s, elbow, arm_dir, ew);
             push(Region::Wrist, s, wrist, arm_dir, ww);
         }
@@ -369,6 +742,17 @@ fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3]) -> Result<ScanResu
         let ab = leg_at(ankle_y + 0.02 * h, side);
         push(Region::Ankle, s, [ab.xc, ankle_y, ab.zc], [0.0, -1.0, 0.0], ab.width());
     }
+    // ankles are rocker hinges: the pin runs front-to-back so the foot rocks side to side;
+    // elbows and knees keep the left-right flexion axis
+    for s in out.iter_mut().filter(|s| s.region == Region::Ankle) {
+        s.hinge_deg = 90.0;
+    }
+    // the neck cut stays mid-neck (solid on both sides) and its socket runs up so the ball centre -
+    // the head's pivot - sits at the skull base
+    let _ = skull_blob;
+    for n in out.iter_mut().filter(|s| s.region == Region::Neck) {
+        n.depth = ((skull_base_y - neck_y) + 0.03 * h).clamp(3.0, 0.1 * h);
+    }
     out.sort_by_key(|s| (s.region.order(), -s.side));
     Ok(ScanResult { suggestions: out, pose: if t_pose { "T-pose (arms out)" } else { "arms down / A-pose" }, height: h })
 }
@@ -377,7 +761,7 @@ fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3]) -> Result<ScanResu
 /// `points` are (region hint or None, position). Returns how many were moved.
 pub fn refine(sugg: &mut [Suggestion], points: &[(Option<Region>, V3)], max_dist: f32, source: &'static str) -> usize {
     let mut moved = 0;
-    for s in sugg.iter_mut() {
+    for s in sugg.iter_mut().filter(|s| !s.locked) {
         let best = points
             .iter()
             .filter(|(r, _)| r.map(|r| r == s.region).unwrap_or(true))
@@ -487,7 +871,11 @@ mod tests {
         assert_eq!(r.suggestions.len(), 20);
         let get = |reg: Region, side: i8| r.suggestions.iter().find(|s| s.region == reg && s.side == side).unwrap().point;
         let near = |a: f32, b: f32, tol: f32| (a - b).abs() < tol;
+        // neck cut mid-neck (the neck runs 110-119 mm on the test figure)
         assert!(near(get(Region::Neck, 0)[1], 113.0, 6.0), "neck {:?}", get(Region::Neck, 0));
+        // ...with the socket running up so the ball centre (head pivot) is at the skull base (~119 mm)
+        let neck = r.suggestions.iter().find(|s| s.region == Region::Neck).unwrap();
+        assert!(near(neck.point[1] + neck.depth, 119.0 + 0.03 * 140.0, 3.0), "neck depth {}", neck.depth);
         assert!(near(get(Region::Elbow, 1)[1], 84.0, 6.0), "elbow {:?}", get(Region::Elbow, 1));
         assert!(near(get(Region::Elbow, 1)[0], 22.0, 4.0), "elbow x {:?}", get(Region::Elbow, 1));
         assert!(near(get(Region::Knee, -1)[1], 38.0, 6.0), "knee {:?}", get(Region::Knee, -1));

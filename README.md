@@ -6,24 +6,114 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 ![ActionCraft screenshot](docs/screenshot.png)
 
+> 📖 **New to ActionCraft? Read the [User Manual](USER_MANUAL.md).** It's a plain-language, step-by-step guide covering installing, connecting Blender, choosing Resin or Filament, every workflow step, troubleshooting and printing tips. The same manual is built into the app: click **?** in the top-right corner (or press **F1**) to read it offline, with search and diagrams.
+
+**Quick install:**
+- **Windows:** download the `.msi`, `-setup.exe` or portable `.zip`.
+- **macOS:** download the `.dmg`. The first time, right-click the app and choose **Open** (Gatekeeper).
+- **Linux:** download the `.AppImage`, `.deb`, `.rpm` or `.tar.gz`.
+
+All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). You also need [Blender](https://www.blender.org/download/) 4.2+; ActionCraft runs it headless in the background ([setup](#running-blender-headless)).
+
 ## The five steps
 
 | Step | What you do |
 |------|-------------|
 | **1. Pics to 3D** | Add Front / Side / Back / Head reference pictures. Pick an AI generator (Hunyuan3D 2.1, TRELLIS.2, a ComfyUI endpoint, or Meshy / Tripo / Rodin in the cloud), then import the generated model. Every import is cleaned up and scaled to 140 mm. |
-| **2. Sculpt & Fix** | Smooth, Push/Pull, Flatten and Crease brushes with radius and strength, X-axis symmetry, undo/redo, "add detail", Blender voxel remesh and *Fix manifold / close holes*. Round-trip through .obj / .stl / .blend. |
+| **2. Sculpt & Fix** | Smooth, Push/Pull (Inflate), Flatten/Trim and Crease/Sharpen brushes right in the 3D view, with radius, strength, invert, X-axis symmetry, evenly spaced dabs and 40-step undo/redo (Ctrl+Z / Ctrl+Y). *Add detail* subdivides and rounds curved areas while keeping sharp edges. Smooth shading in the view. Blender **Remesh / detail resolution** slider (voxel remesh that projects back onto the sculpted surface to keep detail) and *Fix manifold / close holes*. Round-trip through .obj / .stl / .blend with Nomad Sculpt or Blender. |
 | **3. Cut** | Anatomical cut presets (neck, shoulders, biceps, elbows, wrists, waist, hips, thighs, knees, ankles) or a custom plane. Paired limbs are cut on both sides, and cut faces are capped so every part stays solid. |
-| **4. Add Joints** | Universal Peg, Clevis Hinge, Swivel-Hinge, T-Bar Hip/Thigh and Ball/Barbell joints. Choose Tight / Smooth / Loose fits that follow the active print profile, or type a gap in mm. Blender adds the peg and cuts a clearance-sized socket. |
-| **5. Test & Export** | Pose every joint with sliders, and parts that bump into each other light up red. Resin hollowing with drain holes. Export STL (one file per part or one file), OBJ, .blend and .glb, and save or open `.acraft` projects. |
+| **4. Add Joints** | Six action-figure joint assemblies, recessed **inside** the limb (see below). Choose Tight / Smooth / Loose fits that follow the active print profile, or type a gap in mm. **X-ray / cutaway section view** for checking the gap, walls and pin line. |
+| **5. Test & Export** | Pose every joint with sliders, and parts that bump into each other light up red. Cutaway section view. Resin hollowing with drain holes. Export STL (one file per part or one file), OBJ, .blend and .glb, and save or open `.acraft` projects. |
+
+### Joint engine (Blender)
+Every joint is centred on the measured cut face: its centroid, normal and the limb width on each side. It is sized to **55–70% of the limb width**, shrunk where needed to keep **≥ 1.5 mm (resin) / ≥ 2.0 mm (filament)** of wall. The male part is unioned into the parent, and a clearance-offset cutter (resin 0.15–0.30 mm, filament 0.25–0.45 mm) with a **0.4 mm 45° entry funnel** is subtracted from the mating part.
+
+1. **Mushroom swivel peg + undercut socket** (biceps, thighs, boots, waist): narrow shaft, flared head with a 45° entry chamfer and a 45° retention taper; the socket has a snap lip and an undercut groove for 360° swivel.
+2. **Flex-petal ball socket** (neck/head, torso rocker): ball peg with a hollow centre bore; the cup has 4–6 relief slots and, where there's room, a flex gap so it spreads over the ball without splitting.
+3. **Disc-and-peg swivel hinge** (shoulders, disc wrists): U-slot and pin hole in the limb, a separate disc-and-peg insert, and a swivel socket in the torso or hand, plus a printable pin.
+4. **Single-pin clevis-and-disc hinge** (rocker ankles, simple elbows/knees): a deep U-pocket in the upper limb (cheeks ≥ 1.5 mm), a rounded tongue on the lower limb with 0.20–0.25 mm side clearance, and a 1.5 mm pin through all three layers (1.6 mm clearance in the tongue).
+5. **Double-pin knuckle hinge** (deep-bend elbows and knees): pockets in both limbs plus a separate double-disc knuckle with two pin holes and two pins, for bends past 135°.
+6. **Barbell pelvis** (hips): hollowed pelvis core, leg cut-outs, and an internal double-ball barbell that both thighs snap onto through slotted cups with a spread slot.
+
+**High-poly standard:** every round part and cutter (pegs, shafts, balls, cups, sockets, discs, pins and pin holes) uses **64 segments around** and **32 rings** on balls, cups and mushroom heads. Every chamfer, step and lip is rounded with a small multi-segment fillet (0.15 mm, 4 segments), so carved cavities and holes come out round rather than faceted. Nothing is decimated. Results are smooth-shaded. An optional *Smooth limbs first* setting voxel-remeshes coarse limbs (and projects them back onto their sculpted shape) before the cuts.
+
+Booleans use Blender's **Manifold** solver. Afterwards every part is triangulated, zero-area faces and loose bits are removed, normals are fixed, and each part is checked for watertightness and self-intersections. A part that isn't closed gets one more Manifold pass. The result is then **saved, reopened and checked again**, and any piece still open there is repaired, so the report describes the file you'll print. The full 19-joint test figure comes out watertight with no self-intersections.
+
+**Explode view** follows the anatomy: each limb piece slides out along its own joint axis, and inserts, knuckles and pins stay halfway between the two parts they join, so pegs line up with their sockets.
+
+### Custom joint templates ("My Templates")
+- **Import Custom Joint Template** (in *4. Add Joints*) accepts `.stl`, `.obj`, `.glb` or `.blend`:
+  - **Single mesh:** upload just the male part. Blender makes the matching socket cutter by growing it outward along its normals by the active profile clearance (Resin 0.15–0.30 mm, Filament 0.25–0.45 mm) and adding a smooth 0.4 mm 45° entry funnel. The cutter is rebuilt at the final size whenever the template is applied, so the clearance is always exact.
+  - **Paired:** upload a male part, a female socket / negative cutter and an optional centre insert / pin, or one `.blend` with objects named `Male`, `Cutter`, `Insert`. Their exact alignment and built-in tolerances are kept.
+- **Setup preview:** drag the white pivot dot (it sits on the cut plane), the yellow insertion / swivel axis and the cyan hinge axis. Quick buttons: *Set Pivot Center*, *Pivot to base*, *Flip Insertion Axis*, *Align Hinge Axis*, axis presets and number fields. Set the name, how it moves (swivel / hinge / ball, with a range for hinges and balls) and the default sizing.
+- **Library:** templates are saved to `%APPDATA%/ActionCraft/templates/joints/<name>/` (on Linux/macOS, the matching config folder). Each holds `male.obj`, `cutter.obj`, optional `insert.obj` and `template.blend` (all in template space: pivot at the origin, +Z = insertion, +X = hinge), plus `manifest.json` and an auto-rendered `thumb.png`.
+- **Sizing:** *Auto-fit* scales the template to 55–70% of the limb's local width while keeping the minimum wall (≥ 1.5 mm resin, ≥ 2.0 mm filament). *Exact 1:1 mm* keeps its real dimensions and pin holes, and warns if the wall gets too thin.
+- **Use:** templates appear under **My Templates** in the Add Joints tab and the joint-type picker (★). They work with the move/tilt handles, automatic cutting, Blender union and subtraction, the range-of-motion check and swing arcs. `.acraft` projects record which templates they use.
+
+### Selecting and transforming joints and cut planes (Cut / Add Joints)
+- **Click to select** any joint dot or cut plane in the 3D view. The selection gets a white outline and a label, and **Esc** deselects. Camera orbit is switched off while you drag a gizmo handle, so the view never fights your drag.
+- **Gizmo:** **Move (W)** arrows, **Rotate (E)** rings and **Scale (R)** handles (scale = joint size, or how far a cut plane reaches), in **World or Local space (L)**. Local follows the joint's own hinge / side / direction axes, so you can slide or tilt along an angled limb. Hold **Ctrl** while moving to snap to a 0.05 mm grid.
+- **X-ray ghosts:** joints and cut planes are depth-tested against the model. Parts hidden inside a limb show as hollow halo markers and dashed rims, so a pivot buried in the arm, or a slice through a part, stays visible.
+- **Precision Transform panel:** position X / Y / Z in mm (0.05 mm drag step), **±0.1 / ±0.5 mm** nudge buttons, arrow keys to nudge (0.1 mm; Shift 0.5 mm; Ctrl 0.05 mm; PageUp/PageDown for Z), rotation **Pitch / Yaw / Roll** (0.5° step) with **0° / 15° / 45° / 90°** snap buttons, and size.
+- **Linked Cut-and-Joint Sync:** on, the cut plane follows the joint pivot (moving the cut moves the pivot too). Off, place the cut and the socket independently; a dashed line shows the offset.
+- **Mirror Left ↔ Right** copies position, angle, size, range of motion and cut placement to the matching joint (or cut plane) on the other side.
+- **Non-destructive:** all of this only edits the preview list of joints and the *pending cut planes*. Nothing is cut and Blender isn't run until you click **Apply Cuts** or **Apply Joints**.
+
+### Joint sizes and placement for 5.5-inch figures
+- **Sized from the limb, not the figure:** each joint is measured across the limb's own cross-section, perpendicular to the limb. It aims for about 57% of that width (always inside 50-65%), keeping walls of at least 1.5 mm (Resin) or 2.0 mm (Filament). Joints never get as fat as the limb.
+- **5.5-inch caps** (scaled to your figure's height when it isn't 140 mm):
+
+  | Joint | Size range |
+  |---|---|
+  | Wrists / Ankles | 3.0 – 4.5 mm |
+  | Elbows / Knees | 4.5 – 6.5 mm, with a 1.5 mm pin |
+  | Bicep / Thigh swivels | 4.0 – 6.0 mm |
+  | Shoulders / Neck | 5.5 – 8.0 mm |
+  | Pelvis / Hips | 6.5 – 9.0 mm |
+
+  If a limb is too thin for the smallest size, the joint shrinks to keep the walls and the scan lists it under *Thin spots*.
+- **Your controls:** the **Joint Scale Multiplier** (0.5–1.5×) scales the automatic size. Switch Size to **Exact** for a fixed **Diameter**, and use the **Depth** slider to set how deep the peg or ball sits. Hand-set sizes, depths and positions survive a re-scan.
+- **Where each joint goes (like store-bought figures):**
+  - Neck: a ball sitting at the base of the skull.
+  - Shoulders: a disc-and-peg swivel hinge recessed inside the deltoid cap.
+  - Biceps and thighs: a flat, level swivel cut just below the shoulder or hip.
+  - Elbows and knees: pin hinges on the bend line, with relief cut at the back.
+  - Hips: a T-bar / barbell sitting in a hollowed pelvis.
+  - Wrists and ankles: a disc-and-peg or a rocker hinge.
+
+### Manual joint placement and range of motion
+- **Move joints by hand:** select any suggested joint, or add one with *Add joint at selected part*. In the 3D view, drag the red/green/blue arrows to move it along X/Y/Z, the centre dot to move it freely, the yellow handle to tilt its direction and the cyan handle to spin the hinge (pin) axis. Everything also has number boxes and angle sliders.
+- **🎯 Center in Limb** slices the limb with the joint plane and finds the outline of its cross-section. It moves the pivot to the outline's centre (the limb's centre line), re-sizes the joint and reports the local limb width and the wall left around the socket.
+- **Lock:** hand-placed joints are locked automatically (or use the lock button). A new anatomy scan or a change of print profile leaves locked joints exactly where you put them.
+- **Cut from the joint:** each joint's cut is worked out from its own pivot and direction, so you don't need to cut first. *Cut plane shift* gives a manual override, and *Cut & build just this joint* applies a single joint.
+- **Applying cuts and joints:** *Apply Joints* sends every finished or hand-adjusted joint to Blender, running in the background.
+  - The cut plane comes from the joint's pivot and direction, unless you moved it yourself.
+  - Blender slices the figure into closed (watertight) parts and recesses the hardware inside the limb. The pegs, balls, discs and pins are smooth 64-segment shapes.
+  - Every socket, cup and clevis pocket is opened by the tolerance gap for your material: 0.15–0.30 mm for Resin, 0.25–0.45 mm for Filament. A profile value outside that range is pulled back into it.
+- **Range of motion:** each joint has **Min / Max** limits for how it moves:
+  - Elbows, knees and ankles: **bend**.
+  - Shoulders and wrists: bend plus **twist** on their peg.
+  - Neck ball: bend plus **side swing**.
+  - Waist: **twist**.
+  - Hips: kick plus **spread**.
+  - Biceps, thighs and boots: round swivels turn freely, so their twist check is off unless you set one.
+
+  Bends show as an orange arc in the view, and twist / swing / spread as a cyan arc (*Show all swing arcs* for every joint).
+- **Anti-bind relief:** with *Clear range of motion* on, Blender swings each joint through all of its ranges in 10° steps. It looks for binding against the part the limb fits into, that part's own parent, and any loose part near the joint (armour, belts, accessories).
+  - Wherever the limb would cut in, Blender carves rounded relief in 2.5° steps. The cutter is the limb end grown by the joint's clearance, so a running gap is left.
+  - It repeats until the whole range is free (up to three passes). If a hinge still binds, it opens the clevis pocket in 0.05 mm steps, never past the material's largest gap.
+  - Every cut is checked for closed geometry and redone or skipped if it would remove too much. Before the parts come back to the viewport, each one is checked, saved, re-opened and re-checked.
+  - On the 19-joint test figure, all 14 moving joints swing freely through their full ranges and every part is watertight. A loose knee armour plate in the swing path got its own relief.
 
 ### Always available
 - **Real-time 3D viewport:** orbit, zoom and pan; Solid, Wireframe and X-Ray views; show or hide each part; explode view; a 140 mm scale bar.
 - **📐 Resize & Orient:** Rotate X/Y/Z buttons (±90°, 180°) and fine rotation, *Auto-align to ground & centre* (lowest point on Z = 0), height presets for **5.5" (140 mm)**, **6" (152 mm)** and **3.75" (95 mm)** or any size in mm or inches (aspect ratio locked), a live **W × D × H** ruler, and *Apply transforms in Blender* (`transform_apply`).
 - **🔍 AI Anatomy Scanner** (in *Cut* and *Add Joints*): finds the neck, shoulders, biceps, elbows, wrists, waist, hips, upper thighs, knees, boots and ankles, then suggests Character Options–style articulation:
-  - Neck / wrists / biceps / boots / waist / thighs → **Universal / Stepped Swivel Pegs**
-  - Elbows / knees / ankles → **Pinned Clevis-and-Disc Hinges**
-  - Shoulders → **Swivel-Hinge Shoulders**
-  - Hips / pelvis → **T-Bar Hip & Thigh Swivel**
+  - Biceps / thighs / boots / waist → **Mushroom Swivel Pegs**
+  - Neck / head → **Flex-Petal Ball Socket**
+  - Shoulders / wrists → **Disc-and-Peg Swivel Hinges**
+  - Elbows / knees → **Double-Pin Knuckle Hinges**; ankles → **Single-Pin Clevis Hinge**
+  - Hips / pelvis → **Barbell Pelvis**
   - Colour-coded ghost cut planes and markers appear in the 3D view. Drag a marker to move it, switch spots on or off, change a joint type, then click **Apply All Suggested Cuts & Joints**. ActionCraft makes the cuts, and Blender builds every joint in one batch.
   - Scanners: the built-in geometric cross-section scanner (instant, always available), the Blender cross-section scanner, and two optional AI scanners from the AI Brain: **UniRig** ([GitHub](https://github.com/VAST-AI-Research/UniRig), [Hugging Face](https://huggingface.co/VAST-AI/UniRig)), which predicts a 3D skeleton, and **Instance-Rig**-style keypoints ([GitHub](https://github.com/cansik/instance-rig)), which uses MediaPipe on a front picture and ray-casts into the mesh.
 - **💡 AI Brain:** checks your graphics card, Python and Git, recommends free offline agents (TripoSR, Hunyuan3D-2 mini / multi-view / 2.1, Stable Fast 3D, TRELLIS, UniRig, Instance-Rig), and downloads, installs, runs or removes them in one click.
@@ -35,21 +125,81 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 ## Getting started
 
-1. Install [Blender](https://www.blender.org/download/) 4.2 or newer (tested with 5.3). ActionCraft finds it on its own in the usual install folders, on `PATH`, or through the `BLENDER_PATH` environment variable. If it doesn't, click **Find Blender…** in the top bar.
-2. Download a ready-made build from the [Releases page](https://github.com/Arrestis/ActionCraft/releases), or build it yourself:
+### 1. Install Blender (the background engine)
+ActionCraft does **not** bundle Blender. It uses your own copy, running quietly in the background for importing, joints, remeshing and export.
+- Install [Blender](https://www.blender.org/download/) **4.2 or newer** (tested with 5.3). Any install method works: the installer, the Microsoft Store, the Mac App Store or `.dmg`, Steam, Snap, Flatpak, or a distro package.
+- ActionCraft looks in the usual install folders, on `PATH`, and in the `BLENDER_PATH` environment variable. If it can't find Blender, click **Find Blender…** in the top bar and pick `blender.exe` (Windows), `Blender.app` → `Contents/MacOS/Blender` (macOS) or the `blender` program (Linux). The choice is remembered.
+- The built-in tools (viewport, sculpting, cutting, anatomy scan, STL/OBJ import and export) work without Blender. Joints, remeshing, hollowing, `.glb`/`.blend` import and `.blend` export need it.
+
+#### Running Blender headless
+ActionCraft never opens Blender's window. Each job runs Blender in background mode with factory settings, so your own Blender preferences and add-ons are never touched:
+
+```
+blender --background --factory-startup --python actioncraft_bridge.py -- job.json
+```
+
+The bridge script is built into ActionCraft and written to a temporary folder when needed, so there's nothing to install inside Blender. To check that a Blender install works headless (for example on a Linux machine without a desktop session, or over SSH), run:
+
+```bash
+blender --background --factory-startup --python-expr "import bpy; print(bpy.app.version_string)"
+```
+
+- **Pick a specific Blender:** set `BLENDER_PATH` to the program, e.g. `export BLENDER_PATH=/opt/blender-4.2/blender` (Linux/macOS) or `setx BLENDER_PATH "C:\Program Files\Blender Foundation\Blender 4.2\blender.exe"` (Windows). A Blender picked with **Find Blender…** in the app takes priority over `BLENDER_PATH`.
+- **Linux without a package manager:** download the Linux `.tar.xz` from blender.org, unpack it (e.g. to `/opt/blender`) and point `BLENDER_PATH` at `/opt/blender/blender`. Headless runs don't need a display server.
+- **macOS:** the program is inside the app bundle: `/Applications/Blender.app/Contents/MacOS/Blender`.
+- Jobs run one or two at a time, and each one prints progress lines starting with `[ActionCraft]`. Building every joint with range-of-motion relief on a full figure takes several minutes.
+
+### 2. Install ActionCraft
+Download the file for your computer from the [Releases page](https://github.com/Arrestis/ActionCraft/releases):
+
+| System | Download | Notes |
+|---|---|---|
+| **Windows 10 / 11, 64-bit (most PCs)** | `…-windows-x64.msi` or `…-windows-x64-setup.exe` · `…-windows-x64-portable.zip` | The `.msi` / `-setup.exe` installs with a Start-menu shortcut. The portable `.zip` runs from any folder. |
+| **Windows 10 / 11, 32-bit** | `…-windows-x86.msi` / `-setup.exe` / `-portable.zip` | For older 32-bit Windows. |
+| **Windows 11 on ARM** (Snapdragon etc.) | `…-windows-arm64.msi` / `-setup.exe` / `-portable.zip` | Native ARM64 build. |
+| **macOS, any Mac** | `…-macos-universal.dmg` | One app for Apple Silicon and Intel. `…-macos-apple-silicon.dmg` and `…-macos-intel.dmg` are smaller. |
+| **Linux, any distro** | `…-linux-x86_64.AppImage` / `…-linux-aarch64.AppImage` | `chmod +x` it and run. Works on Ubuntu, Debian, Fedora, Arch, openSUSE, Mint, Zorin and others. |
+| **Debian / Ubuntu / Mint / Zorin** | `…-linux-<arch>.deb` | `sudo apt install ./ActionCraft-…deb` |
+| **Fedora / RHEL / openSUSE** | `…-linux-<arch>.rpm` | `sudo dnf install ./ActionCraft-…rpm` (or `zypper install`) |
+| **Arch / Manjaro** | `PKGBUILD` | `makepkg -si` in a folder with the PKGBUILD (builds from the tagged source). |
+| **Any Linux, no install** | `…-linux-<arch>.tar.gz` | Unpack and run `./actioncraft`. |
+
+`SHA256SUMS.txt` lists checksums for every file.
+
+**Windows notes:** the builds aren't code-signed yet, so SmartScreen may say *Windows protected your PC*. Click **More info → Run anyway**. The installers put ActionCraft in *Program Files* and add a Start-menu shortcut; uninstall it from *Settings → Apps*.
+
+**macOS Gatekeeper:** the app is ad-hoc signed but not notarised. The first time, **right-click ActionCraft.app → Open → Open** (or go to *System Settings → Privacy & Security → Open Anyway*). If macOS says the app is *damaged*, run `xattr -dr com.apple.quarantine /Applications/ActionCraft.app` once.
+
+**Linux AppImage / FUSE:** AppImages need FUSE 2. On Ubuntu 22.04+ install `libfuse2` (`sudo apt install libfuse2`, or `libfuse2t64` on 24.04+); on Fedora, `fuse-libs`. Without FUSE, run `./ActionCraft-….AppImage --appimage-extract-and-run`. ActionCraft also needs GTK 3 (for file dialogs) and a working OpenGL driver, which every desktop distro has.
+
+### 3. Build it yourself
+You need [Rust](https://rustup.rs/) (stable). On Linux you also need the windowing and GTK development packages: `sudo apt install libgtk-3-dev libxkbcommon-dev libwayland-dev` (Debian/Ubuntu) or `sudo dnf install gtk3-devel libxkbcommon-devel wayland-devel` (Fedora).
 
 ```bash
 git clone https://github.com/Arrestis/ActionCraft.git
 cd ActionCraft
-cargo run --release
+cargo run --release          # build and start
+cargo test                   # run the tests
 ```
 
-Building needs [Rust](https://rustup.rs/) 1.80 or newer. On Linux, also install the usual windowing development packages, for example `libxkbcommon-dev libgtk-3-dev libwayland-dev`.
+To make the installers on your own machine (output goes to `dist/`):
+
+| Platform | Command | Makes | Extra tools |
+|---|---|---|---|
+| Windows x64 | `pwsh scripts/build.ps1` | `.msi`, `-setup.exe`, `-portable.zip` | [WiX](https://wixtoolset.org/) (`dotnet tool install --global wix`) for `.msi`, [NSIS](https://nsis.sourceforge.io/) for `-setup.exe` |
+| Windows x86 / ARM64 | `pwsh scripts/build.ps1 -Target i686-pc-windows-msvc` · `-Target aarch64-pc-windows-msvc` | same | the Visual Studio C++ build tools for that CPU (*MSVC … ARM64 build tools* for ARM64) |
+| macOS | `scripts/build.sh aarch64-apple-darwin` · `x86_64-apple-darwin` · `universal-apple-darwin` | `.app` (zipped) + `.dmg` | Xcode command-line tools |
+| Linux (x64 or ARM64, built natively) | `scripts/build.sh` | `.AppImage`, `.deb`, `.rpm`, `.tar.gz`, `PKGBUILD` | `cargo install cargo-deb cargo-generate-rpm` (installed automatically if missing). `appimagetool` is downloaded automatically. |
+
+### Releases (GitHub Actions)
+- **`.github/workflows/ci.yml`** builds and tests on Windows, macOS and Linux for every pull request and push to `main`, and compile-checks Windows x86 / ARM64 and Intel macOS.
+- **`.github/workflows/release.yml`** runs when you push a version tag: `git tag -a v0.5.0 -m "ActionCraft v0.5.0"`, then push the tag to `origin`. It builds Windows x64 / x86 / ARM64 (`.msi`, `-setup.exe`, `.zip`), macOS Apple Silicon / Intel / Universal (`.dmg`, `.app`) and Linux x86_64 / ARM64 (`.AppImage`, `.deb`, `.rpm`, `.tar.gz` + `PKGBUILD`, on native ARM64 runners). It then attaches everything, with `SHA256SUMS.txt`, to a GitHub release. You can also start it by hand (Actions → Release → Run workflow) to test the packaging without publishing.
 
 ### Command-line options
 - `--screenshot <file.png>`: start, draw about 120 frames (and wait for the Blender check), save a picture of the window and exit. Used for automated checks.
 - `--scan`: run the anatomy scan on start (handy with `--screenshot`).
 - `--ai-brain`: open the AI Brain window on start.
+- `--manual [section] [search words]`: open the User Manual on start (e.g. `--manual 4 "drain hole"`).
 
 ## How it works
 
@@ -69,6 +219,7 @@ ActionCraft (Rust + egui)                      Blender (background)
 - `src/settings.rs`: print profiles, joint types, generator choices, saved settings
 - `src/anatomy.rs`, `src/scan_ui.rs`: anatomy scanner, joint suggestions, resize & orient
 - `src/brain.rs`, `src/brain_ui.rs`: the AI Brain (offline agents)
+- `src/manual.rs` + `USER_MANUAL.md`: the built-in User Manual (**?** button / F1), with search and diagrams
 
 Units are millimetres throughout. Exported STLs are Z-up, as slicers expect.
 

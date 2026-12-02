@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ActionCraft
+GenericName=Action Figure Maker
+Comment=Turn reference pictures into articulated, print-ready 5.5-inch action figures
+Exec=actioncraft %F
+Icon=actioncraft
+Terminal=false
+Categories=Graphics;3DGraphics;Engineering;
+Keywords=3D printing;action figure;resin;filament;Blender;STL;
+MimeType=model/stl;model/obj;model/gltf-binary;
+StartupWMClass=actioncraft

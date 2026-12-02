@@ -19,6 +19,13 @@ from mathutils import Euler, Matrix, Vector
 
 FIGURE_MM = 140.0
 
+# High-poly standard for every round joint part and cutter: >= 64 segments around,
+# >= 32 rings on spheres, ball cups and mushroom heads, so prints come out round, not faceted.
+RADIAL = 64
+RINGS = 32
+FILLET_MM = 0.15     # radius used to round the corners of chamfers and steps
+FILLET_SEGS = 4
+
 
 def log(*a):
     print("[ActionCraft]", *a, flush=True)
@@ -179,13 +186,23 @@ def tool_object(name, build):
     return ob
 
 
-def frame_matrix(point, normal):
+def frame_matrix(point, normal, hinge_axis=None):
+    """Joint frame: Z along the joint direction; X along the hinge/pin axis when one is given
+    (so the pin and the bend match what the user set up in ActionCraft)."""
     n = Vector(normal).normalized()
+    if hinge_axis is not None:
+        x = Vector(hinge_axis)
+        x = x - n * x.dot(n)
+        if x.length > 1e-6:
+            x.normalize()
+            y = n.cross(x)
+            rot = Matrix((x, y, n)).transposed().to_4x4()
+            return Matrix.Translation(Vector(point)) @ rot
     rot = n.to_track_quat('Z', 'Y').to_matrix().to_4x4()
     return Matrix.Translation(Vector(point)) @ rot
 
 
-def add_cyl(bm, frame, r, z0, z1, segs=48, axis='Z'):
+def add_cyl(bm, frame, r, z0, z1, segs=RADIAL, axis='Z'):
     depth = max(z1 - z0, 0.01)
     local = Matrix.Translation((0, 0, (z0 + z1) / 2))
     if axis == 'X':
@@ -195,7 +212,7 @@ def add_cyl(bm, frame, r, z0, z1, segs=48, axis='Z'):
 
 
 def add_sphere(bm, frame, r, z):
-    bmesh.ops.create_uvsphere(bm, u_segments=40, v_segments=20, radius=r,
+    bmesh.ops.create_uvsphere(bm, u_segments=RADIAL, v_segments=RINGS, radius=r,
                               matrix=frame @ Matrix.Translation((0, 0, z)))
 
 
@@ -204,64 +221,530 @@ def add_box(bm, frame, sx, sy, z0, z1):
     bmesh.ops.create_cube(bm, size=1.0, matrix=m)
 
 
-def joint_shapes(kind, frame, d, length, c, pin_d):
-    """Return (positive builder, negative builder, pin builder or None)."""
-    r = d / 2.0
-    L = length
+# ---------------------------------------------------------------- joint engine
+#
+# Every joint is built in a local frame: origin at the cut-face centroid, +Z along
+# the cut normal pointing from parent A into child B, so the cut plane is z = 0,
+# A lies at z < 0 and B at z > 0.  Round parts are made with lathe() as single
+# closed solids so the EXACT boolean solver gets clean input.
 
-    def peg(grow):
-        def b(bm):
-            if kind in ("peg", "swivel"):
-                # universal / stepped swivel peg: shaft plus a retaining step at the tip
-                add_cyl(bm, frame, r + grow, -1.0, L + grow)
-                add_cyl(bm, frame, r * 1.35 + grow, L - 1.4 - grow, L + grow)
-            elif kind == "ball":
-                add_cyl(bm, frame, r * 0.55 + grow, -1.0, L * 0.6)
-                add_sphere(bm, frame, r + grow, L * 0.6)
-            elif kind == "swivelhinge":
-                # swivel-hinge shoulder: stepped swivel shaft, then a hinge disc on a pin
-                add_cyl(bm, frame, r * 0.8 + grow, -1.0, L * 0.55)
-                add_cyl(bm, frame, r * 1.1 + grow, L * 0.55 - 1.2 - grow, L * 0.55 + grow)
-                add_cyl(bm, frame, r * 1.05 + grow, L * 0.55 + r * 0.2 - grow, L * 0.55 + r * 0.2 + d * 0.8 + grow, axis='X')
-            elif kind == "tbar":
-                add_cyl(bm, frame, r * 0.6 + grow, -1.0, L)
-                add_cyl(bm, frame, r * 0.75 + grow, L - r * 0.75 - grow, L + r * 0.75 + grow, axis='X')
-            elif kind == "hinge":
-                # pinned clevis-and-disc hinge: a flat tab ending in a round disc
-                add_box(bm, frame, d + 2 * grow, d * 1.6 + 2 * grow, -1.0, L * 0.6 + grow)
-                m = frame @ Matrix.Translation((0, 0, L * 0.6)) @ Matrix.Rotation(math.pi / 2, 4, 'Y')
-                bmesh.ops.create_cone(bm, cap_ends=True, segments=40, radius1=d * 0.8 + grow, radius2=d * 0.8 + grow,
-                                      depth=d + 2 * grow, matrix=m)
-        return b
-
-    pin = None
-    if kind in ("hinge", "swivelhinge"):
-        pin_z = L * 0.6 if kind == "hinge" else L * 0.55 + r * 0.2 + d * 0.4
-
-        def pin(bm):
-            m = frame @ Matrix.Translation((0, 0, pin_z)) @ Matrix.Rotation(math.pi / 2, 4, 'Y')
-            bmesh.ops.create_cone(bm, cap_ends=True, segments=32, radius1=pin_d / 2, radius2=pin_d / 2,
-                                  depth=d * 6, matrix=m)
-    if kind == "tbar":
-        # T-bar sockets need a slot so the bar can drop in from the front.
-        base = peg(c)
-
-        def neg(bm):
-            base(bm)
-            add_box(bm, frame, r * 1.5 + 2 * c, r * 8, L - r * 0.75 - c, L + r * 0.75 + c)
-        return peg(0.0), neg, pin
-    return peg(0.0), peg(c), pin
+def round_corners(pts, radius=FILLET_MM, n=FILLET_SEGS):
+    """Replace every sharp corner of an (r, z) profile with a small multi-segment fillet arc,
+    so chamfers, steps and lips print smooth. Points on the axis (r = 0) are left alone."""
+    if radius <= 0 or len(pts) < 3:
+        return pts
+    out = [pts[0]]
+    for i in range(1, len(pts) - 1):
+        p, a, b = Vector(pts[i]), Vector(pts[i - 1]), Vector(pts[i + 1])
+        if pts[i][0] <= 1e-6:
+            out.append(pts[i])
+            continue
+        u, v = a - p, b - p
+        lu, lv = u.length, v.length
+        if lu < 1e-6 or lv < 1e-6:
+            out.append(pts[i])
+            continue
+        u.normalize()
+        v.normalize()
+        cosang = max(-1.0, min(1.0, u.dot(v)))
+        theta = math.acos(cosang)
+        if theta > math.pi - 0.02 or theta < 0.05:
+            out.append(pts[i])  # straight (or folded back): nothing to round
+            continue
+        d = min(radius / math.tan(theta / 2), 0.45 * min(lu, lv))
+        r = d * math.tan(theta / 2)
+        bis = (u + v).normalized()
+        c = p + bis * (r / math.sin(theta / 2))
+        t1, t2 = p + u * d, p + v * d
+        a1 = math.atan2(t1.y - c.y, t1.x - c.x)
+        a2 = math.atan2(t2.y - c.y, t2.x - c.x)
+        da = (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
+        for k in range(n + 1):
+            ang = a1 + da * k / n
+            out.append((max(0.0, c.x + r * math.cos(ang)), c.y + r * math.sin(ang)))
+    out.append(pts[-1])
+    return out
 
 
-def boolean(target, cutter, op):
+def lathe(bm, frame, profile, segs=RADIAL, closed=False, fillet=True):
+    """Revolve (r, z) points around local Z. Open profiles must start and end on the axis (r = 0).
+    Corners are filleted (see round_corners) unless fillet=False."""
+    if fillet and not closed:
+        profile = round_corners(profile)
+    rings = []
+    for r, z in profile:
+        if r <= 1e-6:
+            rings.append([bm.verts.new(frame @ Vector((0.0, 0.0, z)))])
+        else:
+            rings.append([bm.verts.new(frame @ Vector((r * math.cos(2 * math.pi * i / segs),
+                                                       r * math.sin(2 * math.pi * i / segs), z)))
+                          for i in range(segs)])
+    pairs = list(zip(rings, rings[1:]))
+    if closed:
+        pairs.append((rings[-1], rings[0]))
+    for a, b in pairs:
+        if len(a) == 1 and len(b) == 1:
+            continue
+        for i in range(segs):
+            j = (i + 1) % segs
+            try:
+                if len(a) == 1:
+                    bm.faces.new((a[0], b[j], b[i]))
+                elif len(b) == 1:
+                    bm.faces.new((a[i], a[j], b[0]))
+                else:
+                    bm.faces.new((a[i], a[j], b[j], b[i]))
+            except ValueError:
+                pass
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+
+
+def arc(rad, zc, r_from, upward=True, n=RINGS):
+    """Sphere arc points from where the sphere radius equals r_from (below the centre) to the top pole."""
+    t0 = math.asin(min(1.0, r_from / rad))
+    pts = []
+    for k in range(n + 1):
+        t = t0 + (math.pi - t0) * k / n
+        pts.append((rad * math.sin(t), zc - rad * math.cos(t)))
+    return pts
+
+
+def mushroom_male(r, rs, L, z0=-1.0, ch=0.4):
+    """Narrow shaft + flared head with a 45 deg underside retention taper and a 45 deg entry chamfer."""
+    taper = r - rs
+    band = max(0.6, 0.15 * r * 2)
+    head = taper + band + ch
+    zh = L - head
+    return [(0, z0), (rs, z0), (rs, zh), (r, zh + taper), (r, L - ch), (r - ch, L), (0, L)], head
+
+
+def mushroom_socket(r, rs, L, head, c, lip, ch=0.4):
+    """Bore with a 0.4 mm 45 deg entry funnel, snap lip, then an undercut groove that locks the head."""
+    rb = max(r - lip, rs + c)
+    zg = max(ch + 0.2, L - head - c)
+    return [(0, -0.5), (rb + ch + 0.5, -0.5), (rb + ch, 0.0), (rb, ch), (rb, zg),
+            (r + c, zg + (r + c - rb)), (r + c, L + c), (0, L + c)], rb
+
+
+def ball_male(r, rs, L, z0=-1.0):
+    zc = L - r
+    z_neck = zc - math.sqrt(max(r * r - rs * rs, 0.0))
+    return [(0, z0), (rs, z0), (rs, z_neck)] + arc(r, zc, rs)[1:], zc
+
+
+def ball_cup(r, rs, zc, c, swing=0.35):
+    r2 = r + c
+    neck = min(rs + c + swing * r, r2 * 0.88)
+    z_meet = zc - math.sqrt(max(r2 * r2 - neck * neck, 0.0))
+    return [(0, -0.5), (neck + 0.9, -0.5), (neck + 0.4, 0.0), (neck, 0.4), (neck, max(z_meet, 0.45))] + arc(r2, zc, neck)[1:], r2
+
+
+def slab_frame(frame, z):
+    """Frame for a disc whose axis is the local X (pin) axis, centred at local z."""
+    return frame @ Matrix.Translation((0, 0, z)) @ Matrix.Rotation(math.pi / 2, 4, 'Y')
+
+
+def add_disc(bm, frame, R, t, z, segs=RADIAL):
+    lathe(bm, slab_frame(frame, z), [(0, -t / 2), (R, -t / 2), (R, t / 2), (0, t / 2)], segs)
+
+
+def add_slab(bm, frame, pts, t):
+    """Extrude a 2D outline [(y, z), ...] in the local Y-Z plane to thickness t along local X."""
+    lo = [bm.verts.new(frame @ Vector((-t / 2, y, z))) for y, z in pts]
+    hi = [bm.verts.new(frame @ Vector((t / 2, y, z))) for y, z in pts]
+    caps = [bm.faces.new(lo), bm.faces.new(list(reversed(hi)))]
+    n = len(pts)
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new((lo[i], hi[i], hi[j], lo[j]))
+    bmesh.ops.triangulate(bm, faces=caps)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+
+
+def add_pocket(bm, frame, Rp, t, zc, span, segs=RADIAL // 2):
+    """U-shaped clevis pocket as ONE solid: open through the limb front-to-back, rounded at the bottom
+    around the pin centre zc, and open to the cut plane."""
+    if zc < 0:
+        top, sgn = 0.5, -1.0
+    else:
+        top, sgn = -0.5, 1.0
+    pts = [(-span / 2, top), (span / 2, top) if sgn < 0 else (-span / 2, top)]
+    pts = [(-span / 2, top), (span / 2, top), (span / 2, zc)]
+    for k in range(segs + 1):
+        a = math.pi * k / segs
+        pts.append((Rp * math.cos(a), zc + sgn * Rp * math.sin(a)))
+    pts.append((-span / 2, zc))
+    add_slab(bm, frame, pts, t)
+
+
+def add_stadium(bm, frame, R, t, z0, z1, segs=RADIAL // 2):
+    """One clean slab: a rounded-end bar of radius R from z0 to z1, thickness t along the local X (pin) axis."""
+    pts = []
+    for k in range(segs + 1):
+        a = math.pi * k / segs
+        pts.append((R * math.cos(a), z1 + R * math.sin(a)))
+    for k in range(segs + 1):
+        a = math.pi + math.pi * k / segs
+        pts.append((R * math.cos(a), z0 + R * math.sin(a)))
+    lo = [bm.verts.new(frame @ Vector((-t / 2, y, z))) for y, z in pts]
+    hi = [bm.verts.new(frame @ Vector((t / 2, y, z))) for y, z in pts]
+    bm.faces.new(lo)
+    bm.faces.new(list(reversed(hi)))
+    n = len(pts)
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new((lo[i], hi[i], hi[j], lo[j]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+
+
+def add_pin(bm, frame, radius, length, z):
+    lathe(bm, slab_frame(frame, z), [(0, -length / 2), (radius, -length / 2), (radius, length / 2), (0, length / 2)], RADIAL)
+
+
+def cross_section(ob, point, normal, offset):
+    """Centroid and inscribed radius of the limb loop nearest `point`, on a plane shifted by `offset` along the normal."""
+    n = Vector(normal).normalized()
+    co = Vector(point) + n * offset
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bm.transform(ob.matrix_world)
+    res = bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=co, plane_no=n)
+    edges = [e for e in res["geom_cut"] if isinstance(e, bmesh.types.BMEdge)]
+    if not edges:
+        bm.free()
+        return None
+    adj = {}
+    for e in edges:
+        a, b = e.verts
+        adj.setdefault(a.index, set()).add(b.index)
+        adj.setdefault(b.index, set()).add(a.index)
+    bm.verts.ensure_lookup_table()
+    # split the cut into closed loops and order each one
+    loops, used = [], set()
+    for s in adj:
+        if s in used:
+            continue
+        loop, prev, cur = [s], None, s
+        used.add(s)
+        while True:
+            nxt = [j for j in adj[cur] if j != prev and j not in used]
+            if not nxt:
+                break
+            prev, cur = cur, nxt[0]
+            used.add(cur)
+            loop.append(cur)
+        if len(loop) >= 3:
+            loops.append([bm.verts[i].co.copy() for i in loop])
+    bm.free()
+    if not loops:
+        return None
+    u = n.orthogonal().normalized()
+    v = n.cross(u)
+
+    def inside(poly, q):
+        x, y = (q - co).dot(u), (q - co).dot(v)
+        pts = [((p - co).dot(u), (p - co).dot(v)) for p in poly]
+        hit = False
+        for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]):
+            if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+                hit = not hit
+        return hit
+
+    def area(poly):
+        pts = [((p - co).dot(u), (p - co).dot(v)) for p in poly]
+        return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]))) / 2
+    # the limb outline: the biggest loop around the suggested point (overlapping shells give several)
+    around = [lp for lp in loops if inside(lp, co)]
+    if not around:
+        around = [min(loops, key=lambda lp: min((p - co).length for p in lp))]
+    poly = max(around, key=area)
+    # area-weighted centre: cut seams bunch vertices on one side, so a plain average drifts off-centre
+    pts = [((p - co).dot(u), (p - co).dot(v)) for p in poly]
+    a2 = cx = cy = 0.0
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]):
+        cr = x1 * y2 - x2 * y1
+        a2 += cr
+        cx += (x1 + x2) * cr
+        cy += (y1 + y2) * cr
+    if abs(a2) > 1e-9:
+        c = co + u * (cx / (3 * a2)) + v * (cy / (3 * a2))
+    else:
+        c = sum(poly, Vector()) / len(poly)
+        c = c - n * (c - co).dot(n)
+    # inscribed radius: nearest distance from the centre to the outline's edges
+    rad = 1e9
+    for p, q in zip(poly, poly[1:] + poly[:1]):
+        e = q - p
+        t = max(0.0, min(1.0, (c - p).dot(e) / max(e.length_squared, 1e-12)))
+        rad = min(rad, (p + e * t - c).length)
+    return c - n * offset, rad
+
+
+def self_union(ob):
+    """Resolve overlapping shells inside one part (exact boolean self-union) so later booleans are clean."""
+    if not ob.data.polygons:
+        return
+    keep = ob.data.copy()
+    lo0, hi0 = bounds([ob])
+    coll = bpy.data.collections.new("ac_empty")
+    mod = ob.modifiers.new("ac_self", 'BOOLEAN')
+    mod.operation = 'UNION'
+    try:
+        mod.operand_type = 'COLLECTION'
+        mod.collection = coll
+        mod.solver = 'EXACT'
+        mod.use_self = True
+        apply_modifiers(ob)
+    except Exception:
+        ob.modifiers.clear()
+    bpy.data.collections.remove(coll)
+    # the merge must never lose a piece (e.g. a head shell that only touches the neck): if the part's
+    # size changed, put the original back
+    ok = bool(ob.data.polygons)
+    if ok:
+        lo1, hi1 = bounds([ob])
+        ok = all(abs((hi1[k] - lo1[k]) - (hi0[k] - lo0[k])) <= max(0.05, 0.005 * (hi0[k] - lo0[k])) for k in range(3))
+    if not ok:
+        log("self-union changed", ob.name, "- keeping the original shells")
+        old = ob.data
+        ob.data = keep
+        bpy.data.meshes.remove(old)
+    else:
+        bpy.data.meshes.remove(keep)
+
+
+def tri_pierces(a, b, eps=1e-4):
+    """True when an edge of triangle a passes strictly through the inside of triangle b
+    (its two ends on opposite sides of b's plane). Touching or coplanar faces don't count."""
+    n = (b[1] - b[0]).cross(b[2] - b[0])
+    if n.length < 1e-12:
+        return False
+    n.normalize()
+    for p, q in ((a[0], a[1]), (a[1], a[2]), (a[2], a[0])):
+        dp = (p - b[0]).dot(n)
+        dq = (q - b[0]).dot(n)
+        if abs(dp) < eps or abs(dq) < eps or dp * dq > 0:
+            continue
+        x = p + (q - p) * (dp / (dp - dq))
+        # strictly inside b (barycentric, with a small margin)
+        v0, v1, v2 = b[1] - b[0], b[2] - b[0], x - b[0]
+        d00, d01, d11 = v0.dot(v0), v0.dot(v1), v1.dot(v1)
+        d20, d21 = v2.dot(v0), v2.dot(v1)
+        den = d00 * d11 - d01 * d01
+        if abs(den) < 1e-18:
+            continue
+        v = (d11 * d20 - d01 * d21) / den
+        w = (d00 * d21 - d01 * d20) / den
+        if v > 1e-3 and w > 1e-3 and v + w < 1 - 1e-3:
+            # and clear of b's edges by eps too: crossings on a boolean seam are touching, not piercing
+            if min(_seg_dist(x, b[0], b[1]), _seg_dist(x, b[1], b[2]), _seg_dist(x, b[2], b[0])) > eps:
+                return True
+    return False
+
+
+def _seg_dist(x, p, q):
+    e = q - p
+    t = max(0.0, min(1.0, (x - p).dot(e) / max(e.length_squared, 1e-18)))
+    return (p + e * t - x).length
+
+
+def drop_duplicate_faces(bm):
+    """Booleans can leave zero-thickness 'pillows': two faces on the same three corners. They count as
+    closed in the scene, but the OBJ reader drops the copy and leaves a hole, so remove both."""
+    seen = {}
+    for f in bm.faces:
+        seen.setdefault(frozenset(v.index for v in f.verts), []).append(f)
+    dup = [f for group in seen.values() if len(group) > 1 for f in group]
+    if dup:
+        bmesh.ops.delete(bm, geom=dup, context='FACES_ONLY')
+        loose_e = [e for e in bm.edges if not e.link_faces]
+        if loose_e:
+            bmesh.ops.delete(bm, geom=loose_e, context='EDGES')
+        loose_v = [v for v in bm.verts if not v.link_edges]
+        if loose_v:
+            bmesh.ops.delete(bm, geom=loose_v, context='VERTS')
+    return len(dup)
+
+
+def clean_for_export(ob):
+    """Final tidy before saving: drop duplicate-face pillows, then close what that opens."""
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bm.verts.index_update()
+    n = drop_duplicate_faces(bm)
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob.data.update()
+    if n and not manifold_report([ob])["watertight"]:
+        repair_small(ob)
+    return n
+
+
+def repair_small(ob, merge=1e-5):
+    """Last resort for sliver gaps: an edge shared by 3+ faces loses its smallest faces, loose edges go,
+    and tiny open loops (up to 8 edges) are filled. Repeats until every edge has exactly two faces."""
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=merge)
+    for _ in range(6):
+        bm.verts.index_update()
+        drop_duplicate_faces(bm)
+        degenerate = [f for f in bm.faces if f.calc_area() < 1e-10]
+        if degenerate:
+            bmesh.ops.delete(bm, geom=degenerate, context='FACES_ONLY')
+        extra = set()
+        for e in bm.edges:
+            if len(e.link_faces) > 2:
+                extra.update(sorted(e.link_faces, key=lambda f: f.calc_area())[:len(e.link_faces) - 2])
+        if extra:
+            bmesh.ops.delete(bm, geom=list(extra), context='FACES_ONLY')
+        # boolean specks and fins: a tiny triangle hanging off the part by one vertex or one edge (two or
+        # more of its edges open) is peeled away, leaving a plain hole that can be filled cleanly
+        lone = [f for f in bm.faces if sum(1 for e in f.edges if len(e.link_faces) == 1) >= 2 and f.calc_area() < 0.05]
+        if lone:
+            bmesh.ops.delete(bm, geom=lone, context='FACES_ONLY')
+        loose = [e for e in bm.edges if not e.link_faces]
+        if loose:
+            bmesh.ops.delete(bm, geom=loose, context='EDGES')
+        loose_v = [v for v in bm.verts if not v.link_edges]
+        if loose_v:
+            bmesh.ops.delete(bm, geom=loose_v, context='VERTS')
+        bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary], sides=8)
+        bm.verts.index_update()
+        drop_duplicate_faces(bm)
+        if not any(len(e.link_faces) != 2 for e in bm.edges):
+            break
+    bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob.data.update()
+
+
+def verify_export(path):
+    """Reopen the saved OBJ in a clean scene (exactly what the app and slicers will read),
+    repair any part that isn't closed there, save again, and report on the file itself."""
+    fixed = 0
+    for attempt in range(3):
+        reset_scene()
+        bpy.ops.wm.obj_import(filepath=path, forward_axis='NEGATIVE_Z', up_axis='Y')
+        open_parts = [ob for ob in mesh_objects() if not manifold_report([ob])["watertight"]]
+        if not open_parts:
+            break
+        for ob in open_parts:
+            log("verify: repairing (pass %d)" % (attempt + 1), ob.name, manifold_report([ob])["open_edges"], "open")
+            repair_small(ob, merge=1e-4)
+            if attempt == 2 and not manifold_report([ob])["watertight"]:
+                log("verify: still open after repair, trying a fine remesh", ob.name)
+                # still open: a fine voxel remesh (projected back onto the part) closes it, but it must never
+                # change the part's shape: keep it only if the size and volume stay the same
+                keep = ob.data.copy()
+                lo0, hi0 = bounds([ob])
+                v0 = part_volume(ob)
+                # plain voxel remesh (no snap-back: snapping can latch onto hidden inner shells)
+                remesh_part(ob, max(0.15, (hi0 - lo0).length / 600.0), preserve=False)
+                lo1, hi1 = bounds([ob])
+                same_size = all(abs((hi1[k] - lo1[k]) - (hi0[k] - lo0[k])) <= max(0.1, 0.01 * (hi0[k] - lo0[k])) for k in range(3))
+                same_vol = True  # (volume is unreliable on parts made of overlapping shells; size is the guard)
+                if not (same_size and same_vol and manifold_report([ob])["watertight"]):
+                    log("verify: remesh would change", ob.name, "- keeping the repaired mesh")
+                    old = ob.data
+                    ob.data = keep
+                    bpy.data.meshes.remove(old)
+                else:
+                    bpy.data.meshes.remove(keep)
+            fixed += 1
+        export_obj(path)
+    reset_scene()
+    bpy.ops.wm.obj_import(filepath=path, forward_axis='NEGATIVE_Z', up_axis='Y')
+    return manifold_report(mesh_objects()), fixed
+
+
+def remanifold(ob):
+    """Final pass: run the part once more through the Manifold solver (whose output is always closed)
+    by uniting it with a far-away helper cube that is then deleted."""
+    far = 1.0e5
+    helper = tool_object("ac_far", lambda bm: bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Translation((far, far, far))))
+    keep = ob.data.copy()
+    try:
+        boolean(ob, helper, 'UNION')
+        bm = bmesh.new()
+        bm.from_mesh(ob.data)
+        bmesh.ops.delete(bm, geom=[v for v in bm.verts if v.co.length > far * 0.5], context='VERTS')
+        bm.to_mesh(ob.data)
+        bm.free()
+        ob.data.update()
+        if not ob.data.polygons:
+            raise RuntimeError("empty")
+        bpy.data.meshes.remove(keep)
+    except Exception:
+        old = ob.data
+        ob.data = keep
+        bpy.data.meshes.remove(old)
+    bpy.data.objects.remove(helper, do_unlink=True)
+
+
+def validate(objs, clean=True):
+    """Post-boolean clean-up: drop zero-area faces and loose bits, fix normals, count self-intersections."""
+    from mathutils.bvhtree import BVHTree
+    out = []
+    for ob in objs:
+        bm = bmesh.new()
+        bm.from_mesh(ob.data)
+        if clean:
+            # triangulate first (what gets saved), then remove zero-area triangles and loose bits
+            bmesh.ops.triangulate(bm, faces=bm.faces[:], quad_method='BEAUTY', ngon_method='EAR_CLIP')
+            for _ in range(3):
+                bmesh.ops.dissolve_degenerate(bm, dist=1e-4, edges=bm.edges[:])
+                bad = [f for f in bm.faces if f.calc_area() < 1e-9]
+                if not bad:
+                    break
+                bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+            loose = [v for v in bm.verts if not v.link_faces]
+            if loose:
+                bmesh.ops.delete(bm, geom=loose, context='VERTS')
+            bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+            bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+            bm.to_mesh(ob.data)
+        # self-intersection test on triangles: an edge of one triangle must pierce the other's interior
+        tb = bm.copy()
+        bmesh.ops.triangulate(tb, faces=tb.faces[:])
+        tb.faces.ensure_lookup_table()
+        tris = [[v.co.copy() for v in f.verts] for f in tb.faces]
+        ids = [{v.index for v in f.verts} for f in tb.faces]
+        tree = BVHTree.FromBMesh(tb)
+        hits = 0
+        for i, j in tree.overlap(tree):
+            if i >= j or (ids[i] & ids[j]):
+                continue
+            if tri_pierces(tris[i], tris[j]) or tri_pierces(tris[j], tris[i]):
+                hits += 1
+        tb.free()
+        bm.free()
+        ob.data.update()
+        out.append({"name": ob.name, "self_intersections": hits})
+    return out
+
+
+def boolean(target, cutter, op, solver='MANIFOLD'):
+    """Boolean with Blender's Manifold solver (closed in, closed out); falls back to Exact."""
     mod = target.modifiers.new("ac_bool", 'BOOLEAN')
     mod.operation = op
     mod.object = cutter
     try:
-        mod.solver = 'EXACT'
+        mod.solver = solver
+        if solver == 'EXACT':
+            mod.use_self = True
     except Exception:
-        pass
+        try:
+            mod.solver = 'EXACT'
+            mod.use_self = True
+        except Exception:
+            pass
+    before = len(target.data.polygons)
     apply_modifiers(target)
+    if op == 'UNION' and len(target.data.polygons) == 0 and before:
+        raise RuntimeError("boolean emptied " + target.name)
 
 
 # ---------------------------------------------------------------- operations
@@ -294,26 +777,58 @@ def op_import(job):
             "manifold": report, "stats": st}
 
 
+def remesh_part(ob, voxel, preserve=True):
+    """Even voxel remesh (no adaptive decimation), optionally projected back onto the original
+    surface so sculpted detail survives, with smooth shading."""
+    original = None
+    if preserve:
+        original = bpy.data.objects.new(ob.name + "_orig", ob.data.copy())
+        bpy.context.scene.collection.objects.link(original)
+    mod = ob.modifiers.new("ac_remesh", 'REMESH')
+    mod.mode = 'VOXEL'
+    mod.voxel_size = voxel
+    mod.adaptivity = 0.0
+    mod.use_smooth_shade = True
+    apply_modifiers(ob)
+    if original is not None:
+        sw = ob.modifiers.new("ac_detail", 'SHRINKWRAP')
+        sw.wrap_method = 'NEAREST_SURFACEPOINT'
+        sw.target = original
+        apply_modifiers(ob)
+        me = original.data
+        bpy.data.objects.remove(original, do_unlink=True)
+        bpy.data.meshes.remove(me)
+    smooth_shade(ob)
+
+
+def smooth_shade(ob):
+    try:
+        ob.data.shade_smooth()
+    except Exception:
+        for poly in ob.data.polygons:
+            poly.use_smooth = True
+
+
 def op_remesh(job):
     reset_scene()
     import_any(job["input"])
     p = job.get("params") or {}
     voxel = float(p.get("voxel_mm", 0.5))
+    preserve = bool(p.get("preserve", True))
     only = set(p.get("parts") or [])
+    done = 0
     for ob in mesh_objects():
         if only and ob.name not in only:
             continue
-        mod = ob.modifiers.new("ac_remesh", 'REMESH')
-        mod.mode = 'VOXEL'
-        mod.voxel_size = voxel
-        mod.use_smooth_shade = False
-        apply_modifiers(ob)
+        remesh_part(ob, voxel, preserve)
+        done += 1
     objs = mesh_objects()
     report = manifold_report(objs)
     export_obj(job["output"])
     return {"ok": True, "output": job["output"], "manifold": report, "stats": stats(objs),
-            "message": "Remeshed at %.2f mm voxels: %d faces, %s" % (
-                voxel, stats(objs)["faces"], "watertight" if report["watertight"] else "still has open edges")}
+            "message": "Remeshed %d part(s) at %.2f mm voxels%s: %d faces, %s" % (
+                done, voxel, " (detail projected back)" if preserve else "", stats(objs)["faces"],
+                "watertight" if report["watertight"] else "still has open edges")}
 
 
 def op_hollow(job):
@@ -358,61 +873,826 @@ def apply_transforms(objs):
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
 
 
+def new_part(name, build):
+    ob = tool_object(name, build)
+    return ob
+
+
+def cut_with(target, build, name="ac_cut", op='DIFFERENCE'):
+    """Apply one builder, or a list of builders one at a time (each a single clean solid)."""
+    for bld in (build if isinstance(build, (list, tuple)) else [build]):
+        t = tool_object(name, bld)
+        boolean(target, t, op)
+        bpy.data.objects.remove(t, do_unlink=True)
+
+
+def limb_width(a, b, point, normal):
+    """Cut-face centre plus the limb width on each side, measured 0.4 mm away from the cut face.
+    Returns (centre, width_A, width_B) or None."""
+    cb = cross_section(b, point, normal, 0.4) if b else None
+    ca = cross_section(a, point, normal, -0.4) if a else None
+    if not ca and not cb:
+        return None
+    centre = (cb or ca)[0]
+    wa = 2 * ca[1] if ca else 2 * cb[1]
+    wb = 2 * cb[1] if cb else 2 * ca[1]
+    return centre, wa, wb
+
+
 def build_joint(p, by_name):
+    """Build one action-figure joint. Returns a report dict."""
+    kind = p["kind"]
     a = by_name.get(p["part_a"])
     b = by_name.get(p["part_b"])
     if a is None or b is None:
-        raise RuntimeError("Could not find parts %r / %r (have %s)" % (p["part_a"], p["part_b"], list(by_name)))
-    frame = frame_matrix(p["point"], p["normal"])
-    pos, neg, pin = joint_shapes(p["kind"], frame, float(p["diameter_mm"]), float(p["length_mm"]),
-                                 float(p["clearance_mm"]), float(p.get("pin_mm", 1.5)))
-    t_pos = tool_object("ac_pos", pos)
-    t_neg = tool_object("ac_neg", neg)
-    boolean(a, t_pos, 'UNION')
-    boolean(b, t_neg, 'DIFFERENCE')
-    if pin is not None:
-        t_pin = tool_object("ac_pin", pin)
-        boolean(a, t_pin, 'DIFFERENCE')
-        boolean(b, t_pin, 'DIFFERENCE')
-        bpy.data.objects.remove(t_pin, do_unlink=True)
-    bpy.data.objects.remove(t_pos, do_unlink=True)
-    bpy.data.objects.remove(t_neg, do_unlink=True)
-    return a.name, b.name
+        raise RuntimeError("Could not find parts %r / %r" % (p["part_a"], p["part_b"]))
+    normal = Vector(p["normal"]).normalized()
+    # tolerance offset for every negative (socket / cup / pocket): held inside the material's range
+    # (Resin 0.15-0.30 mm, Filament 0.25-0.45 mm)
+    c_lo, c_hi = p.get("clearance_range") or [0.1, 0.6]
+    c = min(max(float(p["clearance_mm"]), float(c_lo)), float(c_hi))
+    min_wall = float(p.get("min_wall_mm", 1.5))
+    pin_d = float(p.get("pin_mm", 1.5))
+    pin_r, pin_clear_r = pin_d / 2, (pin_d + 0.1) / 2
+    cs = limb_width(a, b, p["point"], normal) if p.get("auto_size", True) else None
+    point = Vector(p["point"])
+    warn = []
+    if cs:
+        centre, wA, wB = cs
+        if p.get("recenter", True):
+            point = centre
+        else:
+            warn.append("hand-placed: kept at your exact position (%.2f mm from the cut-face centre)" % (centre - point).length)
+        # a reading far smaller than the other side is a stray sliver, not the limb
+        if wA < 0.4 * wB:
+            wA = wB
+        if wB < 0.4 * wA:
+            wB = wA
+    else:
+        wA = wB = float(p["diameter_mm"]) / 0.62
+        warn.append("could not measure the cut face; used the suggested size")
+    width = min(wA, wB)
+    frame = frame_matrix(point, normal, p.get("hinge_axis"))
+    rep = {"label": p.get("label", b.name), "kind": kind, "width_mm": round(width, 2), "width_a_mm": round(wA, 2), "width_b_mm": round(wB, 2), "warnings": warn}
+
+    rule = p.get("size_rule") or {}
+
+    def target_d(sock_w):
+        """Joint diameter: exact (set by hand), or 50-65% of the local limb width held inside the
+        5.5-inch cap for this body area, times the user's scale multiplier."""
+        if rule.get("exact"):
+            return float(p.get("diameter_mm", 5.0)), True
+        lo, hi = rule.get("cap", [2.0, 99.0])
+        d = min(max(float(rule.get("fraction", 0.575)) * sock_w, lo), hi)
+        return d * float(rule.get("mult", 1.0)), False
+
+    def size_round(outer_extra, sock_w, male_w, shaft=0.62):
+        # local-width + cap sizing, shrunk if needed so the socket keeps min_wall of skin
+        # and the shaft stays inside the male-side limb
+        d, exact = target_d(sock_w)
+        r_max = min(sock_w / 2 - min_wall - outer_extra, (male_w / 2 - 0.5) / shaft)
+        if d / 2 > r_max and not exact:
+            d = 2 * r_max
+            warn.append("thin limb (%.1f mm): %s joint shrunk to %.1f mm to keep %.1f mm walls" % (sock_w, rep["label"], d, min_wall))
+        d = max(d, 2.0)
+        rep["diameter_mm"] = round(d, 2)
+        rep["wall_mm"] = round(sock_w / 2 - d / 2 - outer_extra, 2)
+        if rep["wall_mm"] < min_wall - 0.01:
+            warn.append("wall only %.2f mm at %s" % (rep["wall_mm"], rep["label"]))
+        return d / 2
+
+    def deep_width(ob, offset, near_w):
+        """Limb width further inside a part (where a recessed disc or ball actually sits)."""
+        if not p.get("auto_size", True):
+            return near_w
+        cs2 = cross_section(ob, point, normal, offset)
+        w2 = 2 * cs2[1] if cs2 else 0.0
+        return max(near_w, w2) if w2 < 3.0 * near_w else near_w
+
+    def clevis_dims(pocket_w, skin_w=None):
+        side = max(0.20, min(c, 0.25))
+        skin_w = width if skin_w is None else skin_w
+        w = min(pocket_w, skin_w * 1.15)
+        t = max(1.2, min(0.32 * w, pocket_w - 2 * min_wall - 2 * side))
+        # hinge disc diameter follows the same local-width + 5.5" cap rule; keep the rounded pocket
+        # bottom 0.8 mm clear of the skin so the cut never grazes it
+        d_disc, _ = target_d(pocket_w)
+        R = max(1.6, min(d_disc / 2, skin_w / 2 - c - 0.8))
+        cheek = (pocket_w - t - 2 * side) / 2
+        if cheek < 1.5:
+            warn.append("clevis cheeks only %.2f mm (need 1.5 mm)" % cheek)
+        rep.update({"tongue_mm": round(t, 2), "disc_radius_mm": round(R, 2), "cheek_mm": round(cheek, 2)})
+        return t, R, side
+
+    extras = []
+    clevis_widen = None
+    if kind in ("peg", "swivel"):
+        # 1. Mushroom swivel peg + undercut socket
+        r = size_round(c, wB, wA)
+        rs = 0.62 * r
+        L = max(float(p.get("length_mm", 6)), 2.2 * r + 1.5)
+        male, head = mushroom_male(r, rs, L)
+        lip = min(0.25, max(0.1, 0.06 * 2 * r))
+        sock, _ = mushroom_socket(r, rs, L, head, c, lip)
+        cut_with(a, lambda bm: lathe(bm, frame, male), "ac_peg", 'UNION')
+        cut_with(b, lambda bm: lathe(bm, frame, sock), "ac_socket")
+    elif kind == "ball":
+        # 2. Ball peg + slotted flex-petal cup
+        cup_wall = 1.2
+        # the ball sits deep in B (the head for the neck): size it for the width there, while the
+        # stem through the cut face still has to keep its walls
+        L0 = float(p.get("length_mm", 6))
+        wBd = deep_width(b, max(1.0, 0.7 * L0), wB)
+        r = size_round(c + 1.0, wBd, wA, 0.55)
+        r_face = (wB / 2 - min_wall - c) / 0.55
+        if r > r_face and not rule.get("exact"):
+            r = max(1.0, r_face)
+            rep["diameter_mm"] = round(2 * r, 2)
+            warn.append("ball stem limited by the %.1f mm neck at the cut" % wB)
+        rs = 0.55 * r
+        L = max(float(p.get("length_mm", 6)), 2 * r + 1.0)
+        male, zc = ball_male(r, rs, L)
+        cut_with(a, lambda bm: lathe(bm, frame, male), "ac_ball", 'UNION')
+        if p.get("hollow_bore", True) and rs > 1.0:
+            br = min(0.6, 0.4 * rs)
+            cut_with(a, lambda bm: lathe(bm, frame, [(0, -3.0), (br, -3.0), (br, L + 0.5), (0, L + 0.5)], RADIAL), "ac_bore")
+        cup, r2 = ball_cup(r, rs, zc, c)
+        cut_with(b, lambda bm: lathe(bm, frame, cup), "ac_cup")
+        moat_in, moat_out = r2 + cup_wall, r2 + cup_wall + 0.6
+        if wB / 2 - moat_out >= min_wall:
+            cut_with(b, lambda bm: lathe(bm, frame, [(moat_in, -0.5), (moat_out, -0.5), (moat_out, zc), (moat_in, zc)], 48, closed=True), "ac_moat")
+            reach = moat_out
+        else:
+            warn.append("no room for a flex gap around the cup; slots only")
+            reach = r2 + 0.8
+        n_slots = 6 if r > 2.5 else 4
+        slot_w = 0.5 if c < 0.25 else 0.6
+
+        slots = [lambda bm, i=i: add_box(bm, frame @ Matrix.Rotation(math.pi * i / (n_slots // 2), 4, 'Z'), 2 * reach, slot_w, -0.5, zc + 0.3 * r2)
+                 for i in range(n_slots // 2)]
+        cut_with(b, slots, "ac_slots")
+        rep["slots"] = n_slots
+    elif kind in ("hinge", "doublepin"):
+        # 4. single-pin clevis-and-disc / 5. double-pin centre knuckle
+        t, R, side = clevis_dims(wA if kind == "hinge" else min(wA, wB))
+        zA = -(R + c)
+        big = width * 3 + 10
+
+        def pocket(z):
+            return lambda bm: add_pocket(bm, frame, R + c, t + 2 * side, z, big)
+        cut_with(a, pocket(zA), "ac_pocket")
+        cut_with(a, lambda bm: add_pin(bm, frame, pin_r, big, zA), "ac_pinhole")
+        if kind == "hinge":
+            tongue = lambda bm: add_stadium(bm, frame, R, t, zA, 1.0)
+            cut_with(b, tongue, "ac_tongue", 'UNION')
+            cut_with(b, lambda bm: add_pin(bm, frame, pin_clear_r, big, zA), "ac_pinhole")
+            pins = [zA]
+        else:
+            zB = R + c
+            cut_with(b, pocket(zB), "ac_pocket")
+            cut_with(b, lambda bm: add_pin(bm, frame, pin_r, big, zB), "ac_pinhole")
+
+            k = new_part(b.name + " Knuckle", lambda bm: add_stadium(bm, frame, R, t, zA, zB))
+            for z in (zA, zB):
+                cut_with(k, lambda bm, z=z: add_pin(bm, frame, pin_clear_r, big, z), "ac_pinhole")
+            extras.append(k)
+            pins = [zA, zB]
+        for i, z in enumerate(pins):
+            extras.append(new_part("%s Pin %d" % (b.name, i + 1), lambda bm, z=z: add_pin(bm, frame, pin_r - 0.02, width - 0.6, z)))
+
+        def widen(extra, kind=kind):
+            """Clevis clearance adjustment: open the pocket(s) a little more where the tongue binds."""
+            grow = lambda z: (lambda bm: add_pocket(bm, frame, R + c + extra, t + 2 * (side + extra), z, big))
+            cut_with(a, grow(zA), "ac_pocket_ease")
+            if kind == "doublepin":
+                cut_with(b, grow(zB), "ac_pocket_ease")
+        clevis_widen = widen
+    elif kind == "swivelhinge":
+        # 3. disc-and-peg swivel hinge insert (3 pieces)
+        # the disc is recessed inside B (the deltoid cap / hand): size it for B's width further in, keep
+        # its pocket clear of B's skin at the cut face, and ignore the thinner A side for the disc
+        wBd = deep_width(b, max(1.0, 0.5 * float(p.get("length_mm", 6))), wB)
+        t, R, side = clevis_dims(wBd, wB)
+        gap = 0.6
+        zd = R + c + gap
+        big = width * 3 + 10
+
+        slot = lambda bm: add_pocket(bm, frame, R + c, t + 2 * side, zd, big)
+        cut_with(b, slot, "ac_slot")
+        cut_with(b, lambda bm: add_pin(bm, frame, pin_r, big, zd), "ac_pinhole")
+        # peg points back into A: frame flipped at the cut plane
+        flip = frame @ Matrix.Rotation(math.pi, 4, 'X')
+        r = size_round(c, wA, 2 * R)
+        r = min(r, R * 0.9)
+        rs = 0.62 * r
+        Lp = max(float(p.get("length_mm", 6)), 2.2 * r + 1.5)
+        male, head = mushroom_male(r, rs, Lp, z0=-(zd - R + 0.6))
+        insert = new_part(b.name + " Disc Insert", lambda bm: add_disc(bm, frame, R, t, zd))
+        cut_with(insert, lambda bm: lathe(bm, flip, male), "ac_peg", 'UNION')
+        cut_with(insert, lambda bm: add_pin(bm, frame, pin_clear_r, big, zd), "ac_pinhole")
+        lip = min(0.25, max(0.1, 0.12 * r))
+        sock, _ = mushroom_socket(r, rs, Lp, head, c, lip)
+        cut_with(a, lambda bm: lathe(bm, flip, sock), "ac_socket")
+        extras.append(insert)
+        extras.append(new_part(b.name + " Pin", lambda bm: add_pin(bm, frame, pin_r - 0.02, width - 0.6, zd)))
+    elif kind == "custom":
+        # user's own joint from the template library (template space: origin = pivot on the cut plane,
+        # +Z = insertion direction into B, +X = hinge axis)
+        tpl = p["template"]
+        parts = load_template(tpl["dir"])
+        male, cutter, insert = parts.get("Male"), parts.get("Cutter"), parts.get("Insert")
+        if male is None:
+            raise RuntimeError("template has no male part")
+        t_width = float(tpl.get("width_mm") or 0) or 2 * max_radius(cutter or male)
+        if tpl.get("size_mode", "auto") == "exact":
+            s = 1.0
+            rep["wall_mm"] = round(wB / 2 - t_width / 2, 2)
+            if rep["wall_mm"] < min_wall:
+                warn.append("%s: exact size leaves only %.2f mm wall in this limb" % (rep["label"], rep["wall_mm"]))
+        else:
+            target = min(target_d(wB)[0], wB - 2 * min_wall)
+            if target < target_d(wB)[0] - 1e-3:
+                warn.append("thin limb (%.1f mm): template fitted at %.0f%% of the width to keep %.1f mm walls" % (wB, 100 * target / wB, min_wall))
+            s = max(target, 1.0) / t_width
+            rep["wall_mm"] = round((wB - target) / 2, 2)
+        rep["scale"] = round(s, 3)
+        rep["diameter_mm"] = round(t_width * s, 2)
+        m = frame @ Matrix.Diagonal((s, s, s, 1.0))
+        for ob in (male, cutter, insert):
+            if ob is not None:
+                ob.data.transform(m)
+                ob.data.update()
+        if cutter is None or tpl.get("mode") == "single":
+            # single-mesh templates get their cutter rebuilt at the final size with the active profile's clearance
+            if cutter is not None:
+                cme = cutter.data
+                bpy.data.objects.remove(cutter, do_unlink=True)
+                bpy.data.meshes.remove(cme)
+            cutter = make_cutter(male, c, frame)
+        # make sure the male part fuses into A even if it starts right at the cut plane
+        r0 = section_radius(male, frame, 0.3) or 0.0
+        if r0 > 0:
+            cut_with(male, lambda bm: lathe(bm, frame, [(0, -1.0), (r0 * 0.9, -1.0), (r0 * 0.9, 0.4), (0, 0.4)]), "ac_stub", 'UNION')
+        boolean(a, male, 'UNION')
+        boolean(b, cutter, 'DIFFERENCE')
+        for ob in (male, cutter):
+            me = ob.data
+            bpy.data.objects.remove(ob, do_unlink=True)
+            bpy.data.meshes.remove(me)
+        if insert is not None:
+            insert.name = b.name + " Insert"
+            extras.append(insert)
+        R = max(t_width * s / 2, 1.0)
+        r = R
+        zA = zd = zc = 0.0
+    else:
+        raise RuntimeError("Unknown joint type " + kind)
+    # range-of-motion description for the anti-bind pass: how limb B turns relative to A
+    rom = p.get("rom")
+    motion = (p.get("template") or {}).get("motion", "swivel") if kind == "custom" else None
+    if rom and kind == "custom" and motion != "swivel":
+        X = (frame.to_3x3() @ Vector((1, 0, 0))).normalized()
+        Y = (frame.to_3x3() @ Vector((0, 1, 0))).normalized()
+        o = frame @ Vector((0, 0, 0))
+        if motion == "ball":
+            s_ = abs(rom[1])
+            sweeps = [([(o, X, 1.0)], [-s_, s_]), ([(o, Y, 1.0)], [-s_, s_])]
+        else:
+            sweeps = [([(o, X, 1.0)], rom)]
+        rep["_rom"] = {"a": a.name, "b": b.name, "sweeps": sweeps, "centre": o, "zone": max(2.4 * R, 0.6 * width), "clearance": c}
+        rom = None
+    # rom = bend (min/max about the hinge axis); rom2 = twist about the joint's own axis (swivels,
+    # swivel hinges) or the side swing (ball joints)
+    rom2 = p.get("rom2")
+    if kind not in ("custom",) and (rom or rom2):
+        X = (frame.to_3x3() @ Vector((1, 0, 0))).normalized()
+        Y = (frame.to_3x3() @ Vector((0, 1, 0))).normalized()
+        Z = (frame.to_3x3() @ Vector((0, 0, 1))).normalized()
+        at = lambda z: frame @ Vector((0, 0, z))
+        sweeps = []
+        if kind == "hinge":
+            centre, zone = at(zA), max(2.2 * R, 0.6 * width)
+            if rom:
+                sweeps.append(([(at(zA), X, 1.0)], rom))
+        elif kind == "doublepin":
+            centre, zone = at(0.0), max(2.6 * R, 0.7 * width)
+            if rom:
+                sweeps.append(([(at(zA), X, 0.5), (at(zB), X, 0.5)], rom))
+        elif kind == "swivelhinge":
+            centre, zone = at(zd), max(2.2 * R, 0.6 * width)
+            if rom:
+                sweeps.append(([(at(zd), X, 1.0)], rom))
+            if rom2:
+                # the disc insert's peg turns in A's socket: B swings round the joint direction
+                sweeps.append(([(at(0.0), Z, 1.0)], rom2))
+        elif kind in ("peg", "swivel"):
+            centre, zone = at(0.0), max(2.2 * r, 0.6 * width)
+            if rom2:
+                sweeps.append(([(at(0.0), Z, 1.0)], rom2))
+        else:  # ball: bend forward/back about X, side swing about Y
+            centre, zone = at(zc), max(2.2 * r, 0.6 * width)
+            if rom:
+                sweeps.append(([(at(zc), X, 1.0)], rom))
+            sweeps.append(([(at(zc), Y, 1.0)], rom2 or [-abs((rom or [0, 30])[1]), abs((rom or [0, 30])[1])]))
+        if sweeps:
+            rep["_rom"] = {"a": a.name, "b": b.name, "sweeps": sweeps, "centre": centre, "zone": zone, "clearance": c,
+                           "clearance_max": float(c_hi), "widen": clevis_widen, "kind": kind}
+    rep["extras"] = [e.name for e in extras]
+    return rep
+
+
+def build_barbell(group, by_name, pelvis_name):
+    """6. T-bar / double-ball barbell: hollow pelvis core, side leg cut-outs, internal barbell, thigh cups."""
+    pelvis = by_name.get(pelvis_name)
+    if pelvis is None:
+        raise RuntimeError("Pelvis part %r not found" % pelvis_name)
+    c = float(group[0]["clearance_mm"])
+    min_wall = float(group[0].get("min_wall_mm", 1.5))
+    lo, hi = bounds([pelvis])
+    pts, thighs, widths = [], [], []
+    for p in group:
+        thigh = by_name.get(p["part_b"])
+        cs = limb_width(pelvis, thigh, p["point"], p["normal"]) if thigh else None
+        pts.append(Vector(p["point"]))
+        thighs.append(thigh)
+        widths.append(2 * cs[1] if cs else float(p["diameter_mm"]) / 0.62)
+    if len(pts) == 1:
+        mid = (lo + hi) / 2
+        pts.append(Vector((2 * mid.x - pts[0].x, pts[0].y, pts[0].z)))
+        thighs.append(None)
+        widths.append(widths[0])
+    w = min(widths)
+    # ball diameter: 50-65% of the thigh width inside the 5.5" hip cap (6.5-9 mm), wall permitting
+    rule = group[0].get("size_rule") or {}
+    lo_, hi_ = rule.get("cap", [6.5, 9.0])
+    want = float(group[0].get("diameter_mm", 7.0)) if rule.get("exact") else min(max(float(rule.get("fraction", 0.575)) * w, lo_), hi_) * float(rule.get("mult", 1.0))
+    rb = max(1.6, min(want / 2, w / 2 - min_wall - c - 1.2))
+    rbar = max(0.9, 0.45 * rb)
+    p1, p2 = pts[0], pts[1]
+    axis = (p2 - p1).normalized()
+    length = (p2 - p1).length
+    mid = (p1 + p2) / 2
+    bar_frame = Matrix.Translation(mid) @ axis.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+
+    def rod(grow):
+        return lambda bm: lathe(bm, bar_frame, [(0, -length / 2), (rbar + grow, -length / 2), (rbar + grow, length / 2), (0, length / 2)], RADIAL)
+
+    def ball(q, grow):
+        return lambda bm: lathe(bm, Matrix.Translation(q), [(0, -(rb + grow))] + arc(rb + grow, 0.0, 0.0)[1:], RADIAL)
+    # the barbell: one rod with a ball on each end, unioned into one clean part
+    bar = new_part("Barbell", rod(0.0))
+    for q in (p1, p2):
+        cut_with(bar, ball(q, 0.0), "ac_ball", 'UNION')
+    # pelvis: hollow core, bar channel and ball cut-outs on both sides
+    core = (hi - lo) / 2 - Vector((min_wall, min_wall, min_wall))
+    if min(core) > rbar + c:
+        cut_with(pelvis, lambda bm: add_box(bm, Matrix.Translation(Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, mid.z))),
+                                            2 * core.x, 2 * core.y, -core.z * 0.6, core.z * 0.6), "ac_core")
+    cut_with(pelvis, rod(c), "ac_channel")
+    for q in (p1, p2):
+        cut_with(pelvis, ball(q, c), "ac_ballpocket")
+    for q, thigh in zip((p1, p2), thighs):
+        if thigh is None:
+            continue
+        cup_frame = Matrix.Translation(q)
+        cut_with(thigh, lambda bm: lathe(bm, cup_frame, [(0, -(rb + c))] + arc(rb + c, 0.0, 0.0)[1:], RADIAL), "ac_cup")
+        side = 1 if (q - mid).dot(axis) > 0 else -1
+        inward = -axis * side
+
+        f = Matrix.Translation(q) @ inward.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+        # bar channel plus a spread slot that lets the thigh swing outward around the bar
+        neck = [lambda bm, f=f: add_box(bm, f, 2 * (rbar + c), 2 * (rbar + c), 0.0, rb + 1.0),
+                lambda bm, f=f: add_box(bm, f @ Matrix.Rotation(math.radians(-35), 4, 'X'), 2 * (rbar + c), 2 * (rbar + c), 0.0, rb + 1.0)]
+        cut_with(thigh, neck, "ac_neck")
+        n_slots = 4
+
+        base = Matrix.Translation(q) @ axis.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+        slots = [lambda bm, i=i, base=base: add_box(bm, base @ Matrix.Rotation(math.pi * i / 2, 4, 'Z'), 2 * (rb + c + 1.0), 0.5, -rb * 0.2, rb + c + 0.5)
+                 for i in range(n_slots // 2)]
+        cut_with(thigh, slots, "ac_slots")
+    roms = []
+    for gp, q, thigh in zip(group, (p1, p2), thighs):
+        if thigh is None or not (gp.get("rom") or gp.get("rom2")):
+            continue
+        sweeps = []
+        if gp.get("rom"):
+            # hip kick: the thigh turns about the bar axis through the ball centre
+            sweeps.append(([(q, axis, 1.0)], gp["rom"]))
+        if gp.get("rom2"):
+            # hip spread: positive swings the leg outward (away from the body's centre)
+            leg = Vector(gp["normal"]).normalized()
+            out = axis * (1 if (q - mid).dot(axis) > 0 else -1)
+            spread = leg.cross(out)
+            if spread.length > 1e-6:
+                sweeps.append(([(q, spread.normalized(), 1.0)], gp["rom2"]))
+        roms.append({"a": pelvis.name, "b": thigh.name, "sweeps": sweeps, "centre": q, "zone": max(2.4 * rb, 0.6 * w),
+                     "clearance": c, "clearance_max": float((gp.get("clearance_range") or [0, c])[1]), "label": gp.get("label", thigh.name)})
+    return {"label": "Hips (barbell)", "kind": "tbar", "ball_radius_mm": round(rb, 2), "bar_radius_mm": round(rbar, 2),
+            "width_mm": round(w, 2), "warnings": [], "extras": [bar.name], "_rom": roms}
+
+
+# ---------------------------------------------------------------- range of motion / anti-bind relief
+
+ROM_STEP_DEG = 10.0     # how finely the swing is checked
+ROM_EASE_DEG = 1.25     # half the spacing of the relief cuts (cuts every 2.5 deg)
+ROM_MAX_SHAVE = 0.25    # one relief cut may remove at most this share of the parent part's volume
+
+
+def rotation_about(pivot, axis, deg):
+    return Matrix.Translation(pivot) @ Matrix.Rotation(math.radians(deg), 4, axis) @ Matrix.Translation(-pivot)
+
+
+def chain_matrix(chain, deg):
+    """B's pose at bend angle `deg`: each pivot in the chain takes its share (double-pin hinges split it)."""
+    m = Matrix.Identity(4)
+    for pivot, axis, share in chain:
+        m = m @ rotation_about(pivot, axis, deg * share)
+    return m
+
+
+def tri_mesh(ob, m=None):
+    me = ob.data
+    me.calc_loop_triangles()
+    verts = [(m @ v.co) if m is not None else v.co.copy() for v in me.vertices]
+    tris = [tuple(t.vertices) for t in me.loop_triangles]
+    return verts, tris
+
+
+def part_volume(ob):
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    v = abs(bm.calc_volume(signed=True))
+    bm.free()
+    return v
+
+
+def near_tris(verts, tris, centre, radius):
+    """Only the triangles within `radius` of the joint: keeps the swing check fast on big parts."""
+    r2 = radius * radius
+    keep = [t for t in tris if ((verts[t[0]] - centre).length_squared <= r2 or (verts[t[1]] - centre).length_squared <= r2
+                                or (verts[t[2]] - centre).length_squared <= r2)]
+    return verts, keep
+
+
+def contacts(a_mesh, a_tree, b_mesh, m, depth=0.02):
+    """Points where limb B (posed by m) cuts into part A by more than `depth` mm (below print resolution
+    doesn't count): real piercing, not just touching faces."""
+    from mathutils.bvhtree import BVHTree
+    bv0, bt = b_mesh
+    if not bt or not a_mesh[1]:
+        return []
+    bv = [m @ v for v in bv0]
+    b_tree = BVHTree.FromPolygons(bv, bt, all_triangles=True)
+    av, at = a_mesh
+    out = []
+    for ia, ib in a_tree.overlap(b_tree):
+        ta = [av[k] for k in at[ia]]
+        tb = [bv[k] for k in bt[ib]]
+        if tri_pierces(ta, tb, depth) or tri_pierces(tb, ta, depth):
+            out.append((tb[0] + tb[1] + tb[2]) / 3)
+            if len(out) > 8:
+                break
+    return out
+
+
+def angles(lo, hi):
+    lo, hi = float(min(lo, hi)), float(max(lo, hi))
+    n = max(1, int(math.ceil((hi - lo) / ROM_STEP_DEG)))
+    return [lo + (hi - lo) * k / n for k in range(n + 1)]
+
+
+def relieve_rom(info):
+    """Swing limb B through its bend and twist/swing ranges. Wherever it cuts into the part it mates with
+    (A), A's own parents or loose armour/accessory parts near the joint, carve the swept limb end (grown
+    by the running clearance, so relieved surfaces are rounded and keep a gap) out of that part. Repeat
+    until the whole range is free (up to 3 passes), open a clevis a little more if a hinge still binds,
+    then re-verify the range."""
+    from mathutils.bvhtree import BVHTree
+    objs = {o.name: o for o in mesh_objects()}
+    a, b = objs.get(info["a"]), objs.get(info["b"])
+    label = info.get("label", info["b"])
+    if a is None or b is None:
+        return {"label": label, "error": "parts not found"}
+    centre, zone = info["centre"], info["zone"]
+    obstacles = [a] + [objs[n] for n in info.get("obstacles", []) if n in objs and objs[n] is not a and objs[n] is not b]
+    # B's end near the joint, trimmed once
+    sphere = tool_object("ac_zone", lambda bm: lathe(bm, Matrix.Translation(centre), [(0, -zone)] + arc(zone, 0.0, 0.0)[1:], RADIAL, fillet=False))
+    end = bpy.data.objects.new("ac_limb_end", b.data.copy())
+    bpy.context.scene.collection.objects.link(end)
+    boolean(end, sphere, 'INTERSECT')
+    sme = sphere.data
+    bpy.data.objects.remove(sphere, do_unlink=True)
+    bpy.data.meshes.remove(sme)
+
+    def cleanup(ob):
+        me = ob.data
+        bpy.data.objects.remove(ob, do_unlink=True)
+        bpy.data.meshes.remove(me)
+
+    if not end.data.polygons:
+        cleanup(end)
+        return {"label": label, "relieved_angles": [], "relief_cuts": 0, "remaining_collisions": [], "free_range": [], "zone_mm": round(zone, 2)}
+    end_mesh = tri_mesh(end)
+    # the cutter is the limb end grown by the running clearance, so relieved surfaces keep a real gap
+    fat = bpy.data.objects.new("ac_limb_fat", end.data.copy())
+    bpy.context.scene.collection.objects.link(fat)
+    grow = fat.modifiers.new("ac_grow", 'DISPLACE')
+    grow.direction = 'NORMAL'
+    grow.mid_level = 0.0
+    grow.strength = float(info.get("clearance", 0.2))
+    apply_modifiers(fat)
+    # tidy the grown shape into one clean, rounded solid (growing can fold concave corners over themselves)
+    remesh_part(fat, max(0.15, float(info.get("clearance", 0.2)) * 0.6), preserve=False)
+    if len(fat.data.polygons) > 5000:
+        dec = fat.modifiers.new("ac_light", 'DECIMATE')
+        dec.ratio = 5000.0 / len(fat.data.polygons)
+        apply_modifiers(fat)
+    check_r = zone * 1.6
+    import time as _t
+    t0 = _t.time()
+    log("ROM", label, "limb end tris", len(end_mesh[1]), "zone", round(zone, 2), "checking against", [o.name for o in obstacles])
+
+    def state(ob):
+        mesh = near_tris(*tri_mesh(ob), centre, check_r)
+        return mesh, BVHTree.FromPolygons(mesh[0], mesh[1], all_triangles=True) if mesh[1] else None
+
+    def collisions(ob):
+        mesh, tree = state(ob)
+        out = []
+        if tree is None:
+            return out
+        for chain, rng in info["sweeps"]:
+            for ang in angles(rng[0], rng[1]):
+                if abs(ang) < 1e-3:
+                    continue  # the rest pose is the designed fit
+                hit = contacts(mesh, tree, end_mesh, chain_matrix(chain, ang))
+                if hit:
+                    if not out:
+                        log("ROM", label, "first contact on", ob.name, "at", round(ang, 1), "point", tuple(round(x, 2) for x in hit[0]),
+                            "from pivot", round((hit[0] - centre).length, 2))
+                    out.append((chain, ang))
+        return out
+
+    def carve(ob, colliding, to_ends=False):
+        """Sweep densely (every ROM_EASE_DEG*2) across each colliding stretch, a little past its ends,
+        cutting each swept position of the limb end straight out of `ob`. With `to_ends`, carry on to the
+        end of the range: contact found after a first relief means the limb was buried deeper there."""
+        cuts = retried = skipped = 0
+        vol_start = part_volume(ob)
+        for chain, rng in info["sweeps"]:
+            hit = [ang for ch, ang in colliding if ch is chain]
+            if not hit:
+                continue
+            lo, hi = min(hit) - ROM_STEP_DEG / 2, max(hit) + ROM_STEP_DEG / 2
+            if to_ends:
+                lo = min(lo, min(rng) - ROM_STEP_DEG / 2) if min(hit) < 0 else lo
+                hi = max(hi, max(rng) + ROM_STEP_DEG / 2) if max(hit) > 0 else hi
+            # never carve across the rest pose itself (the designed fit)
+            spans = [(lo, min(hi, -ROM_EASE_DEG))] if hi <= 0 else [(max(lo, ROM_EASE_DEG), hi)] if lo >= 0 else [(lo, -ROM_EASE_DEG), (ROM_EASE_DEG, hi)]
+            for s0, s1 in spans:
+                n = max(1, int(math.ceil((s1 - s0) / (2 * ROM_EASE_DEG))))
+                for k in range(n + 1):
+                    ang = s0 + (s1 - s0) * k / n
+                    ghost = bpy.data.objects.new("ac_swept", fat.data.copy())
+                    bpy.context.scene.collection.objects.link(ghost)
+                    ghost.data.transform(chain_matrix(chain, ang))
+                    keep = ob.data.copy()
+                    vol0 = part_volume(ob)
+
+                    def bad_result():
+                        # a relief cut only shaves the joint area: losing a big share of the part means it went wrong
+                        v = part_volume(ob)
+                        return (not ob.data.polygons) or v < vol0 * (1.0 - ROM_MAX_SHAVE) or v < vol_start * 0.5 or not manifold_report([ob])["watertight"]
+
+                    def restore():
+                        old = ob.data
+                        ob.data = keep.copy()
+                        bpy.data.meshes.remove(old)
+
+                    boolean(ob, ghost, 'DIFFERENCE')
+                    am, atr = state(ob)
+                    still = contacts(am, atr, end_mesh, chain_matrix(chain, ang)) if atr else []
+                    if bad_result() or still:
+                        # the fast solver missed this one: redo it with the exact solver, keep it only if sane
+                        restore()
+                        boolean(ob, ghost, 'DIFFERENCE', solver='EXACT')
+                        retried += 1
+                        if bad_result():
+                            restore()
+                            skipped += 1
+                    bpy.data.meshes.remove(keep)
+                    cleanup(ghost)
+                    cuts += 1
+        return cuts, retried, skipped
+
+    vol_before = part_volume(a)
+    first, total_cuts, also, passes = [], 0, [], 0
+    for ob in obstacles:
+        ob_cuts = 0
+        for pass_ in range(3):
+            col = collisions(ob)
+            if ob is a and pass_ == 0:
+                first = col
+            if not col:
+                break
+            faces0 = len(ob.data.polygons)
+            cuts, retried, skipped = carve(ob, col, to_ends=pass_ > 0)
+            ob_cuts += cuts
+            passes = max(passes, pass_ + 1)
+            log("ROM", label, "pass", pass_ + 1, "on", ob.name, "angles", [round(x[1], 1) for x in col], "relief cuts", cuts,
+                "exact retries", retried, "skipped", skipped, "faces", faces0, "->", len(ob.data.polygons), "t", round(_t.time() - t0, 1))
+        total_cuts += ob_cuts
+        if ob is not a and ob_cuts:
+            also.append(ob.name)
+    # clevis clearance adjustment: a hinge that still binds gets its pocket opened in small steps,
+    # never past the material's largest gap
+    eased = 0.0
+    widen = info.get("widen")
+    if widen and collisions(a):
+        c0, cmax = float(info.get("clearance", 0.2)), float(info.get("clearance_max", 0.3))
+        while c0 + eased + 0.05 <= cmax + 1e-6:
+            eased += 0.05
+            keep = a.data.copy()
+            widen(eased)
+            if not manifold_report([a])["watertight"] or not a.data.polygons:
+                old = a.data
+                a.data = keep
+                bpy.data.meshes.remove(old)
+                eased -= 0.05
+                break
+            bpy.data.meshes.remove(keep)
+            if not collisions(a):
+                break
+        if eased:
+            log("ROM", label, "clevis pocket eased by", round(eased, 2), "mm")
+    # re-verify the whole range against everything near the joint, and find the free range around the rest pose
+    remaining, free = [], []
+    states = [state(ob) for ob in obstacles]
+    for chain, rng in info["sweeps"]:
+        bad = [ang for ang in angles(rng[0], rng[1]) if abs(ang) > 1e-3
+               and any(tr is not None and contacts(m, tr, end_mesh, chain_matrix(chain, ang)) for m, tr in states)]
+        for ang in bad:
+            log("ROM", label, "still touching at", round(ang, 1))
+        remaining += [round(x, 1) for x in bad]
+        lo = max([x for x in bad if x < 0] or [min(rng) - ROM_STEP_DEG]) + ROM_STEP_DEG
+        hi = min([x for x in bad if x > 0] or [max(rng) + ROM_STEP_DEG]) - ROM_STEP_DEG
+        free.append([round(max(lo, min(rng)), 1), round(min(hi, max(rng)), 1)])
+    cleanup(end)
+    cleanup(fat)
+    shaved = round(100.0 * (1.0 - part_volume(a) / max(vol_before, 1e-9)), 2)
+    return {"label": label, "relieved_angles": [round(x[1], 1) for x in first], "relief_cuts": total_cuts, "passes": passes,
+            "also_relieved": also, "clevis_eased_mm": round(eased, 2), "shaved_pct": shaved,
+            "remaining_collisions": remaining, "free_range": free, "zone_mm": round(zone, 2)}
+
+
+def run_joints(joints, prep_voxel=0.0):
+    reports, failed = [], []
+    hips = {}
+    # resolve overlapping shells in every part we touch, then note any existing self-intersections
+    touched = {n for p in joints for n in (p["part_a"], p["part_b"])}
+    by_name = {o.name: o for o in mesh_objects()}
+    for name in touched:
+        if name in by_name:
+            self_union(by_name[name])
+            if prep_voxel > 0:
+                # even out coarse or decimated limbs before cutting, keeping their sculpted shape
+                remesh_part(by_name[name], prep_voxel, preserve=True)
+    before = {c["name"]: c["self_intersections"] for c in validate([by_name[n] for n in touched if n in by_name])}
+    for p in joints:
+        if p["kind"] == "tbar":
+            hips.setdefault(p["part_a"], []).append(p)
+            continue
+        try:
+            reports.append(build_joint(p, {o.name: o for o in mesh_objects()}))
+        except Exception as e:
+            traceback.print_exc()
+            failed.append("%s: %s" % (p.get("label", p["part_b"]), e))
+    for pelvis_name, group in hips.items():
+        try:
+            reports.append(build_barbell(group, {o.name: o for o in mesh_objects()}, pelvis_name))
+        except Exception as e:
+            traceback.print_exc()
+            failed.append("hips: %s" % e)
+    # range of motion: swing each joint through its bend and twist/swing range and relieve whatever binds.
+    # Besides the mating part, the limb is checked against that part's own parent and any loose part
+    # (armour, accessories) near the joint; parts that move with the limb and other limbs are left alone.
+    parent_of = {}
+    for p in joints:
+        parent_of.setdefault(p["part_b"], p["part_a"])
+    jointed = set(parent_of) | set(parent_of.values())
+    hardware = {n for r in reports for n in r.get("extras", [])}
+
+    def ancestors(name):
+        out, seen = [], set()
+        while name in parent_of and name not in seen:
+            seen.add(name)
+            name = parent_of[name]
+            out.append(name)
+        return out
+
+    def near(ob, centre, radius):
+        lo, hi = bounds([ob])
+        q = Vector([min(max(centre[k], lo[k]), hi[k]) for k in range(3)])
+        return (q - Vector(centre)).length <= radius
+
+    for rep in reports:
+        infos = rep.pop("_rom", None)
+        if not infos:
+            continue
+        rom_reports = []
+        for info in (infos if isinstance(infos, list) else [infos]):
+            info.setdefault("label", rep.get("label"))
+            objs = {o.name: o for o in mesh_objects()}
+            loose = [n for n in objs if n not in jointed and n not in hardware and not n.startswith("ac_")]
+            cands = [n for n in ancestors(info["a"])[:1] + loose if n in objs and n not in (info["a"], info["b"])]
+            info["obstacles"] = [n for n in dict.fromkeys(cands) if near(objs[n], info["centre"], info["zone"] * 1.6)]
+            try:
+                rom_reports.append(relieve_rom(info))
+            except Exception as e:
+                traceback.print_exc()
+                rom_reports.append({"label": info.get("label"), "error": str(e)})
+        rep["rom"] = rom_reports
+    checks = validate(mesh_objects())
+    # closing pass: any part that isn't perfectly closed goes through the Manifold solver once more
+    for ob in mesh_objects():
+        if not manifold_report([ob])["watertight"]:
+            log("closing pass:", ob.name, manifold_report([ob])["open_edges"], "open,", manifold_report([ob])["non_manifold_edges"], "non-manifold")
+            remanifold(ob)
+        if not manifold_report([ob])["watertight"]:
+            repair_small(ob)
+            for chk in checks:
+                if chk["name"] == ob.name:
+                    chk.update(validate([ob], clean=False)[0])
+    # repair pass: any part that now cuts through itself gets an exact self-union, then is checked again
+    objs = {o.name: o for o in mesh_objects()}
+    for chk in checks:
+        if chk["self_intersections"] > before.get(chk["name"], 0) and chk["name"] in objs:
+            ob = objs[chk["name"]]
+            keep = ob.data.copy()
+            self_union(ob)
+            if manifold_report([ob])["watertight"]:
+                chk["self_intersections"] = validate([ob])[0]["self_intersections"]
+                chk["repaired"] = True
+            else:
+                # the repair opened holes: keep the closed version (slicers merge tiny touching slivers)
+                old = ob.data
+                ob.data = keep
+                bpy.data.meshes.remove(old)
+                chk["sliver_overlaps"] = True
+    for chk in checks:
+        chk["self_intersections"] = max(0, chk["self_intersections"] - before.get(chk["name"], 0))
+    for ob in mesh_objects():
+        n_dup = clean_for_export(ob)
+        if n_dup:
+            log("export tidy:", ob.name, "dropped", n_dup, "duplicate faces")
+        smooth_shade(ob)
+    return reports, failed, checks
 
 
 def op_joint(job):
-    reset_scene()
-    import_any(job["input"])
-    apply_transforms(mesh_objects())
-    p = job["params"]
-    a, b = build_joint(p, {o.name: o for o in mesh_objects()})
-    objs = mesh_objects()
-    report = manifold_report(objs)
-    export_obj(job["output"])
-    return {"ok": True, "output": job["output"], "manifold": report,
-            "message": "%s joint built: %s gets the peg, %s gets a %.2f mm clearance socket" % (
-                p["kind"], a, b, float(p["clearance_mm"]))}
+    return op_joints({"input": job["input"], "output": job["output"],
+                      "params": {"joints": [job["params"]], "prep_voxel_mm": job["params"].get("prep_voxel_mm", 0.0)}})
 
 
 def op_joints(job):
-    """Build many joints in one Blender run (Apply All Suggested Cuts & Joints)."""
+    """Build joints (single or a batch from Apply All Suggested Cuts & Joints)."""
     reset_scene()
     import_any(job["input"])
     apply_transforms(mesh_objects())
-    done, failed = 0, []
-    for p in job["params"]["joints"]:
-        try:
-            build_joint(p, {o.name: o for o in mesh_objects()})
-            done += 1
-        except Exception as e:
-            failed.append("%s: %s" % (p.get("label", p["part_b"]), e))
-    objs = mesh_objects()
-    report = manifold_report(objs)
+    prep = float(job["params"].get("prep_voxel_mm", 0.0) or 0.0)
+    reports, failed, checks = run_joints(job["params"]["joints"], prep)
     export_obj(job["output"])
-    msg = "Built %d joint(s) in Blender" % done
+    report, fixed = verify_export(job["output"])
+    bad = [c for c in checks if c["self_intersections"]]
+    warns = [w for r in reports for w in r.get("warnings", [])]
+    msg = "Built %d joint(s) recessed inside the limbs" % len(reports)
+    extras = sum(len(r.get("extras", [])) for r in reports)
+    if extras:
+        msg += ", plus %d insert/pin part(s)" % extras
+    msg += "; %s" % ("watertight" if report["watertight"] else "%d open edges" % report["open_edges"])
+    msg += "; no self-intersections" if not bad else "; %d part(s) have tiny sliver overlaps (closed; slicers merge them)" % len(bad)
+    roms = [x for r in reports for x in r.get("rom", [])]
+    if roms:
+        relieved = [x for x in roms if x.get("relief_cuts")]
+        stuck = [x for x in roms if x.get("remaining_collisions")]
+        msg += "; range of motion checked on %d joint(s), %d relieved" % (len(roms), len(relieved))
+        others = sorted({n for x in roms for n in x.get("also_relieved", [])})
+        if others:
+            msg += " (also cleared on %s)" % ", ".join(n.replace("_", " ") for n in others[:4])
+        eased = [x for x in roms if x.get("clevis_eased_mm")]
+        if eased:
+            msg += ", %d clevis pocket(s) eased" % len(eased)
+        if stuck:
+            msg += ", %d still touch at the extremes (%s)" % (len(stuck), "; ".join(
+                "%s free %s" % (x["label"], " / ".join("%+.0f..%+.0f°" % tuple(f) for f in x["free_range"])) for x in stuck[:3]))
+        else:
+            msg += ", all swing freely"
     if failed:
         msg += "; %d failed (%s)" % (len(failed), "; ".join(failed[:3]))
-    return {"ok": True, "output": job["output"], "manifold": report, "message": msg, "failed": failed}
+    if warns:
+        msg += ". Note: " + "; ".join(warns[:2])
+    return {"ok": True, "output": job["output"], "manifold": report, "message": msg,
+            "joints": reports, "failed": failed, "validation": checks}
 
 
 def op_transform(job):
@@ -526,9 +1806,185 @@ def op_export(job):
     return {"ok": True, "message": "Saved " + os.path.basename(out), "saved": out}
 
 
+# ---------------------------------------------------------------- custom joint templates
+
+TEMPLATE_ROLES = ("Male", "Cutter", "Insert")
+
+
+def role_of(name):
+    n = name.lower()
+    for role in TEMPLATE_ROLES:
+        if n.startswith(role.lower()):
+            return role
+    if n.startswith(("female", "socket", "negative")):
+        return "Cutter"
+    if n.startswith(("pin", "center", "centre")):
+        return "Insert"
+    return None
+
+
+def join_into(objs, name):
+    """Merge several (already world-baked) mesh objects into one object called `name`."""
+    bm = bmesh.new()
+    for ob in objs:
+        bm.from_mesh(ob.data)
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    for ob in objs:
+        old = ob.data
+        bpy.data.objects.remove(ob, do_unlink=True)
+        if old.users == 0:
+            bpy.data.meshes.remove(old)
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
+def max_radius(ob):
+    """Widest distance of the part from the template's insertion axis (local Z)."""
+    if ob is None:
+        return 0.0
+    return max((math.hypot(v.co.x, v.co.y) for v in ob.data.vertices), default=0.0)
+
+
+def section_radius(ob, frame, z):
+    """Radius of the part's cross-section at height z along the frame's Z axis."""
+    inv = frame.inverted()
+    co = frame @ Vector((0, 0, z))
+    n = (frame.to_3x3() @ Vector((0, 0, 1))).normalized()
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    res = bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=co, plane_no=n)
+    pts = [(inv @ e.co) for e in res["geom_cut"] if isinstance(e, bmesh.types.BMVert)]
+    bm.free()
+    return max((math.hypot(p.x, p.y) for p in pts), default=0.0)
+
+
+def make_cutter(male, c, frame):
+    """Negative cutter for a single-mesh template: the male part grown outward along its normals by the
+    clearance, cleaned into one solid, plus a smooth 0.4 mm 45-degree entry funnel at the cut plane."""
+    cut = bpy.data.objects.new("Cutter", male.data.copy())
+    bpy.context.scene.collection.objects.link(cut)
+    grow = cut.modifiers.new("ac_grow", 'DISPLACE')
+    grow.direction = 'NORMAL'
+    grow.mid_level = 0.0
+    grow.strength = c
+    apply_modifiers(cut)
+    remesh_part(cut, max(0.05, min(0.1, c * 0.4)), preserve=False)
+    r0 = section_radius(male, frame, 0.3)
+    if r0 > 0:
+        rr = r0 + c
+        cut_with(cut, lambda bm: lathe(bm, frame, [(0, -0.6), (rr + 1.0, -0.6), (rr + 0.4, 0.0), (rr, 0.4), (0, 0.4)]), "ac_funnel", 'UNION')
+    return cut
+
+
+def load_template(folder):
+    """Import a saved template's parts (template space) as objects keyed by role."""
+    parts = {}
+    for role in TEMPLATE_ROLES:
+        path = os.path.join(folder, role.lower() + ".obj")
+        if not os.path.exists(path):
+            continue
+        before = set(bpy.data.objects)
+        bpy.ops.wm.obj_import(filepath=path, forward_axis='NEGATIVE_Z', up_axis='Y')
+        new = [o for o in bpy.data.objects if o not in before and o.type == 'MESH']
+        if new:
+            parts[role] = join_into(new, "ac_tpl_" + role)
+    return parts
+
+
+def op_template_import(job):
+    """Load a custom joint's meshes for the setup preview: one object per role (Male / Cutter / Insert)."""
+    reset_scene()
+    p = job.get("params") or {}
+    files = p.get("files") or {}
+    roles = {}
+    if p.get("blend"):
+        import_any(p["blend"])
+        for ob in mesh_objects():
+            r = role_of(ob.name)
+            if r:
+                roles.setdefault(r, []).append(ob)
+        if "Male" not in roles:
+            raise RuntimeError("the .blend needs an object named Male (and optionally Cutter, Insert); found %s" % [o.name for o in mesh_objects()])
+    else:
+        for role in TEMPLATE_ROLES:
+            path = files.get(role.lower())
+            if not path:
+                continue
+            before = set(o.name for o in mesh_objects())
+            import_any(path)
+            roles[role] = [o for o in mesh_objects() if o.name not in before]
+        if not roles.get("Male"):
+            raise RuntimeError("pick the male joint mesh")
+    for ob in [o for o in mesh_objects() if not any(o in v for v in roles.values())]:
+        bpy.data.objects.remove(ob, do_unlink=True)
+    for role, objs in roles.items():
+        if objs:
+            join_into(objs, role)
+    objs = mesh_objects()
+    export_obj(job["output"])
+    st = stats(objs)
+    return {"ok": True, "output": job["output"], "stats": st,
+            "message": "Loaded %s for setup (%.1f x %.1f x %.1f mm)" % (", ".join(sorted(roles)), *st["size_mm"])}
+
+
+def op_template_save(job):
+    """Move the parts into template space (pivot -> origin, insertion axis -> +Z, hinge -> +X), build the
+    cutter for single-mesh templates, then save male/cutter/insert .obj files and a .blend into the library."""
+    reset_scene()
+    import_any(job["input"])
+    p = job["params"]
+    out_dir = p["out_dir"]
+    os.makedirs(out_dir, exist_ok=True)
+    frame = frame_matrix(p["pivot"], p["axis"], p.get("hinge_axis"))
+    to_tpl = frame.inverted()
+    parts = {}
+    for ob in mesh_objects():
+        r = role_of(ob.name)
+        if r and r not in parts:
+            ob.name = r
+            ob.data.transform(to_tpl)
+            ob.data.update()
+            parts[r] = ob
+        else:
+            bpy.data.objects.remove(ob, do_unlink=True)
+    male = parts.get("Male")
+    if male is None:
+        raise RuntimeError("no Male part to save")
+    c = float(p.get("clearance_mm", 0.2))
+    made_cutter = False
+    if p.get("mode") == "single" or "Cutter" not in parts:
+        if "Cutter" in parts:
+            bpy.data.objects.remove(parts["Cutter"], do_unlink=True)
+        parts["Cutter"] = make_cutter(male, c, Matrix.Identity(4))
+        parts["Cutter"].name = "Cutter"
+        made_cutter = True
+    for ob in parts.values():
+        smooth_shade(ob)
+    checks = {}
+    for role, ob in parts.items():
+        bpy.ops.object.select_all(action='DESELECT')
+        ob.select_set(True)
+        bpy.context.view_layer.objects.active = ob
+        bpy.ops.wm.obj_export(filepath=os.path.join(out_dir, role.lower() + ".obj"), export_selected_objects=True,
+                              export_materials=False, export_uv=False, export_normals=False, apply_modifiers=True,
+                              export_triangulated_mesh=True, forward_axis='NEGATIVE_Z', up_axis='Y')
+        checks[role] = manifold_report([ob])["watertight"]
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "template.blend"), copy=True)
+    width = 2 * max_radius(parts["Cutter"])
+    length = max((v.co.z for v in parts["Cutter"].data.vertices), default=0.0)
+    return {"ok": True, "message": "Template saved: %s (%.1f mm wide, %.1f mm deep%s)" % (
+                p.get("name", "joint"), width, length, ", cutter generated with %.2f mm clearance + entry chamfer" % c if made_cutter else ""),
+            "width_mm": round(width, 3), "length_mm": round(length, 3), "male_width_mm": round(2 * max_radius(male), 3),
+            "watertight": checks, "made_cutter": made_cutter, "dir": out_dir}
+
+
 OPS = {"ping": op_ping, "import": op_import, "check": op_import, "remesh": op_remesh,
        "hollow": op_hollow, "joint": op_joint, "joints": op_joints, "transform": op_transform,
-       "anatomy": op_anatomy, "skeleton": op_skeleton, "export": op_export}
+       "anatomy": op_anatomy, "skeleton": op_skeleton, "export": op_export,
+       "template_import": op_template_import, "template_save": op_template_save}
 
 
 

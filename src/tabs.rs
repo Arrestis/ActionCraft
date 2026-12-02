@@ -153,14 +153,15 @@ impl App {
         ui.checkbox(&mut self.invert, "Invert (pull out / dig in)");
         ui.checkbox(&mut self.symmetry, "X-axis symmetry (left ↔ right)");
         ui.horizontal(|ui| {
-            if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("↶ Undo")).clicked() {
+            if ui.add_enabled(!self.history.undo.is_empty(), egui::Button::new("↶ Undo")).on_hover_text("Ctrl+Z").clicked() {
                 self.do_undo();
             }
-            if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("↷ Redo")).clicked() {
+            if ui.add_enabled(!self.history.redo.is_empty(), egui::Button::new("↷ Redo")).on_hover_text("Ctrl+Y").clicked() {
                 self.do_redo();
             }
-            ui.label(RichText::new(format!("{} steps saved", self.undo.len())).color(Color32::from_gray(140)));
+            ui.label(RichText::new(format!("{} undo · {} redo", self.history.undo.len(), self.history.redo.len())).color(Color32::from_gray(140)));
         });
+        ui.checkbox(&mut self.smooth_shading, "Smooth shading in the view");
         ui.label(RichText::new("Tip: simple parts sculpt better after 'Add detail'.").size(12.0).color(Color32::from_gray(150)));
         if ui.button("➕ Add detail (selected part, or all)").clicked() {
             self.push_undo();
@@ -168,25 +169,27 @@ impl App {
             if let Some(m) = self.model.as_mut() {
                 for (i, p) in m.parts.iter_mut().enumerate() {
                     if sel.map(|s| s == i).unwrap_or(true) && p.tris.len() < 400_000 {
-                        p.subdivide();
+                        p.smooth_subdivide();
                     }
                 }
             }
             self.manifold = self.model.as_ref().map(|m| m.manifold_report());
-            self.good("Added detail (each triangle split into four)");
+            self.good("Added detail: each triangle split into four, curved areas rounded, sharp edges kept");
         }
-        section(ui, "Repair with Blender");
+        section(ui, "Remesh & repair (Blender)");
         ui.horizontal(|ui| {
-            ui.label("Detail");
-            ui.add(egui::Slider::new(&mut self.voxel_mm, 0.15..=1.5).suffix(" mm voxels").logarithmic(true));
+            ui.label("Remesh / detail resolution");
         });
+        ui.add(egui::Slider::new(&mut self.voxel_mm, 0.1..=1.5).suffix(" mm voxels").logarithmic(true));
+        ui.label(RichText::new(format!("Smaller = finer detail. At {:.2} mm a 140 mm figure gets roughly {} k triangles.", self.voxel_mm, estimate_tris_k(self.voxel_mm))).size(11.5).color(Color32::from_gray(150)));
+        ui.checkbox(&mut self.remesh_preserve, "Preserve sculpt detail (project back onto the original surface)");
         let ready = self.blender_ready();
         let parts: Vec<String> = match (self.selected, &self.model) {
             (Some(s), Some(m)) => vec![m.parts[s].name.replace(' ', "_")],
             _ => vec![],
         };
         if wide_button(ui, ready, "Remesh (selected part, or all)") {
-            self.send_model_job("remesh", json!({"voxel_mm": self.voxel_mm, "parts": parts}), "remesh");
+            self.send_model_job("remesh", json!({"voxel_mm": self.voxel_mm, "parts": parts, "preserve": self.remesh_preserve}), "remesh");
             self.info("Blender is remeshing…");
         }
         if wide_button(ui, ready, "Fix manifold / close holes") {
@@ -217,6 +220,8 @@ impl App {
     }
 
     pub fn tab_cut(&mut self, ui: &mut egui::Ui) {
+        self.precision_panel(ui);
+        ui.separator();
         self.suggestions_ui(ui);
         ui.separator();
         section(ui, "3 · Cut into parts");
@@ -274,10 +279,11 @@ impl App {
         ui.add(egui::Slider::new(&mut self.cut_reach, 3.0..=40.0).text("Reach").suffix(" mm"))
             .on_hover_text("How far from the plane's centre the cut reaches, so other limbs stay whole");
         ui.add_space(4.0);
-        if big_button(ui, "✂ Cut now").clicked() {
+        if ui.button("✂ Cut now (immediately)").on_hover_text("Cuts straight away. To preview first, add it as a pending cut plane below.").clicked() {
             self.do_cut();
         }
-        if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("↶ Undo")).clicked() {
+        self.pending_cuts_ui(ui);
+        if ui.add_enabled(!self.history.undo.is_empty(), egui::Button::new("↶ Undo")).clicked() {
             self.do_undo();
         }
         ui.label(RichText::new("Cut faces are filled in automatically, so every part stays solid.").size(12.0).color(Color32::from_gray(150)));
@@ -296,21 +302,43 @@ impl App {
     }
 
     pub fn tab_joints(&mut self, ui: &mut egui::Ui) {
+        self.precision_panel(ui);
+        ui.separator();
         self.suggestions_ui(ui);
         ui.separator();
+        self.section_ui(ui);
+        ui.separator();
         section(ui, "4 · Joint type");
-        for k in JointKind::ALL {
-            if ui.radio_value(&mut self.joint_kind, k, k.label()).changed() {
-                let (d, l) = k.defaults();
-                self.joint_d = d;
-                self.joint_len = l;
+        egui::Grid::new("joint_kinds").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            for k in JointKind::ALL {
+                let tint = if self.joint_kind == k { ACCENT } else { crate::anatomy::joint_color(k) };
+                let icon = crate::icons::joint_icon(ui, k, 40.0, tint);
+                let pick = ui.radio_value(&mut self.joint_kind, k, k.label());
+                if pick.changed() || icon.clicked() {
+                    self.joint_kind = k;
+                    let (d, l) = k.defaults();
+                    self.joint_d = d;
+                    self.joint_len = l;
+                }
+                ui.end_row();
             }
-        }
+        });
         ui.label(RichText::new(self.joint_kind.hint()).size(12.5).color(Color32::from_gray(170)));
+        self.my_templates_ui(ui);
         section(ui, "Size");
         let size_label = if self.joint_kind == JointKind::Hinge { "Tab thickness" } else { "Diameter" };
         ui.add(egui::Slider::new(&mut self.joint_d, 2.0..=12.0).text(size_label).suffix(" mm"));
         ui.add(egui::Slider::new(&mut self.joint_len, 2.0..=16.0).text("Depth").suffix(" mm"));
+        ui.label(RichText::new("Blender re-measures each cut face and sizes the joint to 55–70% of the limb, keeping the minimum wall. All round parts use 64 segments around (32 rings on balls and heads) with rounded edges.").size(11.5).color(Color32::from_gray(150)));
+        ui.horizontal(|ui| {
+            let mut on = self.joint_prep_mm > 0.0;
+            if ui.checkbox(&mut on, "Smooth limbs first (Blender remesh)").on_hover_text("Evens out coarse or decimated limbs before cutting joints, keeping their sculpted shape").changed() {
+                self.joint_prep_mm = if on { 0.25 } else { 0.0 };
+            }
+            if on {
+                ui.add(egui::DragValue::new(&mut self.joint_prep_mm).range(0.1..=1.0).speed(0.01).suffix(" mm"));
+            }
+        });
         section(ui, "Fit");
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.fit, Fit::Tight, "Tight / friction");
@@ -359,7 +387,11 @@ impl App {
                 let col = if wall >= s.min_wall { OK } else { BAD };
                 ui.label(RichText::new(format!("Wall left around the socket ≈ {wall:.1} mm (needs ≥ {:.1} mm, estimate)", s.min_wall)).color(col));
             }
-            if big_button(ui, &format!("🔩 Build {} here", self.joint_kind.label())).clicked() {
+            let what = match self.joint_template.as_ref().and_then(|id| self.templates.iter().find(|t| &t.id == id)) {
+                Some(t) => format!("★ {}", t.name),
+                None => self.joint_kind.label().to_string(),
+            };
+            if big_button(ui, &format!("🔩 Build {what} here")).clicked() {
                 build = Some(j);
             }
         } else if !joints.is_empty() {
@@ -371,6 +403,8 @@ impl App {
     }
 
     pub fn tab_test(&mut self, ui: &mut egui::Ui) {
+        self.section_ui(ui);
+        ui.separator();
         section(ui, "5 · Pose test");
         let part = self.selected.and_then(|s| self.model.as_ref().and_then(|m| m.parts.get(s)).map(|p| (s, p.name.clone(), p.parent.is_some())));
         match part {
@@ -514,4 +548,9 @@ impl App {
             }
         });
     }
+}
+
+/// Rough triangle count (thousands) a voxel remesh gives a 140 mm figure (~25,000 mm² of surface).
+fn estimate_tris_k(voxel_mm: f32) -> u32 {
+    (50.0 / (voxel_mm * voxel_mm)).round() as u32
 }

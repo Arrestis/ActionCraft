@@ -1,0 +1,45 @@
+# Maintainer: ActionCraft contributors
+# Arch Linux PKGBUILD template (builds from the tagged source on GitHub).
+# The release workflow fills in pkgver; to build locally:  makepkg -si
+pkgname=actioncraft
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="Turn reference pictures into articulated, print-ready 5.5-inch (140 mm) action figures"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Arrestis/ActionCraft"
+license=('GPL-3.0-or-later')
+depends=('gtk3' 'libxkbcommon' 'hicolor-icon-theme')
+optdepends=('blender: background mesh engine for import, joints, remesh and export')
+makedepends=('cargo')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/Arrestis/ActionCraft/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "ActionCraft-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "ActionCraft-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "ActionCraft-$pkgver"
+  cargo test --frozen --release
+}
+
+package() {
+  cd "ActionCraft-$pkgver"
+  install -Dm755 target/release/actioncraft "$pkgdir/usr/bin/actioncraft"
+  install -Dm644 packaging/linux/actioncraft.desktop "$pkgdir/usr/share/applications/actioncraft.desktop"
+  for s in 48 64 128 256 512; do
+    install -Dm644 "packaging/icons/actioncraft-$s.png" "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/actioncraft.png"
+  done
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 USER_MANUAL.md "$pkgdir/usr/share/doc/$pkgname/USER_MANUAL.md"
+}

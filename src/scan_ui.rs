@@ -5,7 +5,6 @@ use crate::app::*;
 use crate::blender::{Job, JobResult};
 use crate::brain::{self, Purpose};
 use crate::mesh::{self, *};
-use crate::render::Ghost;
 use crate::settings::JointKind;
 use crate::ui::{big_button, section};
 use eframe::egui::{self, Color32, RichText};
@@ -184,9 +183,26 @@ impl App {
                 return;
             }
         };
-        self.suggestions = base.suggestions;
+        // locked (hand-placed) joints survive a re-scan; the scan only fills in the others
+        let (mut fresh, n_locked) = merge_rescan(&self.suggestions, base.suggestions);
+        // size every new joint from the limb's own local width at that spot (across the limb axis)
+        let (min_wall, clearance, fig_scale) = (self.settings().min_wall, self.settings().swivel, fig_scale(model));
+        let mut thin = Vec::new();
+        for s in fresh.iter_mut().filter(|s| !s.locked) {
+            if let Some(note) = measure_and_size(model, s, min_wall, clearance, fig_scale) {
+                thin.push(format!("{}: {note}", s.name()));
+            }
+        }
+        self.suggestions = fresh;
         self.sugg_sel = None;
-        let mut notes = vec![format!("Built-in scan found {} spots ({}).", self.suggestions.len(), base.pose)];
+        self.sel_item = None;
+        let mut notes = vec![format!("Built-in scan found {} spots ({}), sized from each limb's local width.", self.suggestions.len(), base.pose)];
+        if !thin.is_empty() {
+            notes.push(format!("Thin spots: {}.", thin.join("; ")));
+        }
+        if n_locked > 0 {
+            notes.push(format!("{n_locked} locked joint(s) kept where you put them."));
+        }
         let method = self.scan_method;
         if matches!(method, ScanMethod::Blender | ScanMethod::Auto) {
             if self.blender_ready() {
@@ -250,7 +266,7 @@ impl App {
             match anatomy::scan_from_blender(&r.report, model) {
                 Ok(scan) => {
                     let mut n = 0;
-                    for s in self.suggestions.iter_mut().filter(|s| s.source == "built-in") {
+                    for s in self.suggestions.iter_mut().filter(|s| s.source == "built-in" && !s.locked) {
                         if let Some(b) = scan.suggestions.iter().find(|b| b.region == s.region && b.side == s.side) {
                             s.point = b.point;
                             s.diameter = b.diameter;
@@ -322,92 +338,38 @@ impl App {
         self.good(s);
     }
 
-    pub fn ghosts(&self) -> Vec<Ghost> {
-        if !matches!(self.tab, Tab::Cut | Tab::Joints) {
-            return Vec::new();
-        }
-        self.suggestions
-            .iter()
-            .enumerate()
-            .map(|(i, s)| Ghost {
-                point: s.point,
-                normal: s.normal,
-                radius: (s.diameter * 1.7).max(5.0),
-                color: anatomy::joint_color(s.kind),
-                selected: self.sugg_sel == Some(i),
-                enabled: s.enabled,
-            })
-            .collect()
-    }
-
     // ------------------------------------------------------------ apply
 
     pub fn apply_suggestions(&mut self, joints: bool) {
         let Some(model) = &self.model else { return };
-        let mut model = model.clone();
-        let mut order: Vec<usize> = (0..self.suggestions.len()).filter(|&i| self.suggestions[i].enabled).collect();
-        order.sort_by_key(|&i| (self.suggestions[i].region.order(), -self.suggestions[i].side));
-        let (lo, hi) = model.bounds();
-        let reach = (0.03 * (hi[1] - lo[1])).clamp(2.0, 8.0);
-        let mut built = Vec::new();
-        let mut skipped = Vec::new();
-        for i in order {
-            let s = self.suggestions[i].clone();
-            let target = find_target(&model, s.point, reach.max(s.diameter));
-            let Some(ti) = target else {
-                skipped.push(s.name());
-                continue;
-            };
-            match cut_into(&mut model, ti, s.point, s.normal, reach.max(s.diameter * 0.8)) {
-                Some(ci) => {
-                    model.parts[ci].name = format!("{} ({})", s.name(), model.parts[ti].name.split(" (").next().unwrap_or("part"));
-                    built.push((ti, ci, s));
-                }
-                None => skipped.push(s.name()),
-            }
-        }
-        if built.is_empty() {
+        let plan = plan_cuts_and_joints(model, &self.suggestions, self.settings(), self.rom_relief, &self.templates, &self.manual_cuts);
+        if plan.built.is_empty() {
             self.warn("None of the suggested cuts passed through the model. Scan again or move the markers.");
             return;
         }
         self.push_undo();
-        let mut list = Vec::new();
-        for (a, b, s) in &built {
-            self.joint_kinds.insert(model.parts[*b].name.clone(), s.kind);
-            let st = self.settings();
-            let clearance = match s.kind {
-                JointKind::Hinge | JointKind::TBar => st.hinge,
-                _ => st.swivel,
-            };
-            list.push(json!({
-                "label": s.name(),
-                "kind": s.kind.bridge_name(),
-                "part_a": model.parts[*a].name.replace(' ', "_"),
-                "part_b": model.parts[*b].name.replace(' ', "_"),
-                "point": crate::blender::to_blender(s.point),
-                "normal": crate::blender::to_blender(s.normal),
-                "diameter_mm": s.diameter,
-                "length_mm": (s.diameter * 1.2).clamp(3.0, 10.0),
-                "clearance_mm": clearance,
-                "pin_mm": st.pin_hole,
-            }));
+        for (b, kind) in &plan.kinds {
+            self.joint_kinds.insert(b.clone(), *kind);
         }
-        self.manifold = Some(model.manifold_report());
-        self.model = Some(model);
+        self.manifold = Some(plan.model.manifold_report());
+        self.model = Some(plan.model);
         self.selected = None;
-        let mut msg = format!("Made {} cuts", built.len());
-        if !skipped.is_empty() {
-            msg += &format!(" ({} skipped: {})", skipped.len(), skipped.join(", "));
+        let mut msg = format!("Made {} cuts", plan.built.len());
+        if !plan.skipped.is_empty() {
+            msg += &format!(" ({} skipped: {})", plan.skipped.len(), plan.skipped.join(", "));
         }
         if joints {
             if self.blender_ready() {
-                self.send_model_job("joints", json!({"joints": list}), "joints");
-                msg += &format!("; Blender is building {} joints…", list.len());
+                let n = plan.joints.len();
+                self.send_model_job("joints", json!({"joints": plan.joints, "prep_voxel_mm": self.joint_prep_mm}), "joints");
+                msg += &format!("; Blender is building {n} joints recessed inside the limbs…");
             } else {
                 msg += "; joints need Blender (use 'Find Blender…')";
             }
         }
         self.suggestions.clear();
+        self.manual_cuts.clear();
+        self.sel_item = None;
         self.sugg_sel = None;
         self.good(msg);
     }
@@ -440,8 +402,8 @@ impl App {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            for k in [JointKind::Peg, JointKind::Hinge, JointKind::SwivelHinge, JointKind::TBar] {
-                swatch(ui, anatomy::joint_color(k));
+            for k in JointKind::ALL {
+                crate::icons::joint_icon(ui, k, 22.0, anatomy::joint_color(k));
                 ui.label(RichText::new(k.label()).size(11.5));
             }
         });
@@ -464,7 +426,7 @@ impl App {
                 let s = &mut self.suggestions[i];
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut s.enabled, "");
-                    swatch(ui, anatomy::joint_color(s.kind));
+                    crate::icons::joint_icon(ui, s.kind, 22.0, anatomy::joint_color(s.kind));
                     if ui.selectable_label(self.sugg_sel == Some(i), s.name()).clicked() {
                         self.sugg_sel = if self.sugg_sel == Some(i) { None } else { Some(i) };
                     }
@@ -473,37 +435,386 @@ impl App {
             }
         });
         if let Some(i) = self.sugg_sel.filter(|&i| i < self.suggestions.len()) {
-            let s = &mut self.suggestions[i];
-            ui.group(|ui| {
-                ui.label(RichText::new(format!("{} · found by {}", s.name(), s.source)).strong());
-                egui::ComboBox::from_id_salt("sugg_kind").selected_text(s.kind.label()).show_ui(ui, |ui| {
-                    for k in JointKind::ALL {
-                        ui.selectable_value(&mut s.kind, k, k.label());
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Position");
-                    for k in 0..3 {
-                        ui.add(egui::DragValue::new(&mut s.point[k]).speed(0.2).fixed_decimals(1));
-                    }
-                });
-                ui.add(egui::Slider::new(&mut s.diameter, 2.0..=14.0).text("Joint size").suffix(" mm"));
-                ui.horizontal(|ui| {
-                    if ui.small_button("Flip direction").clicked() {
-                        s.normal = scale(s.normal, -1.0);
-                    }
-                    ui.label(RichText::new("Tip: drag the dot in the view to move it.").size(11.5).color(Color32::from_gray(150)));
-                });
-            });
+            self.joint_editor(ui, i);
         }
+        ui.horizontal(|ui| {
+            if ui.button("➕ Add joint at selected part").on_hover_text("Adds a hand-placed joint where the selected part joins its neighbour (or at the view centre)").clicked() {
+                self.add_manual_joint();
+            }
+            ui.checkbox(&mut self.swing_preview_all, "Show all swing arcs");
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.rom_relief, "Clear range of motion (anti-bind relief)")
+                .on_hover_text("Blender swings each joint through its bend and twist / swing ranges. Wherever the limb would bind on the part it fits into, that part's parents or loose armour nearby, it carves rounded relief with running clearance. It repeats until the range is free, opens hinge clevis pockets a little if they still bind, then re-checks that every part is closed and reports anything still touching");
+        });
         ui.add_space(4.0);
-        if big_button(ui, "✅ Apply All Suggested Cuts & Joints").clicked() {
+        ui.label(RichText::new("Edits above are a preview: nothing is cut or rebuilt until you apply.").size(11.5).color(Color32::from_gray(150)));
+        if big_button(ui, "✅ Apply Joints (cuts + joints)").clicked() {
             self.apply_suggestions(true);
         }
-        if ui.button("Apply cuts only").clicked() {
+        if ui.button("✂ Apply Cuts only").clicked() {
             self.apply_suggestions(false);
         }
     }
+}
+
+/// Ghost of the limb swinging through its range of motion: a fan of lines from the pivot,
+/// the arc they sweep, and the two limit positions with their angles.
+pub fn draw_swing_arc(p: &egui::Painter, view: &crate::render::View, s: &anatomy::Suggestion, strong: bool) {
+    use egui::{Color32, Stroke};
+    let pivot = s.pivot();
+    let reach = (s.diameter * 4.0).max(18.0);
+    let n = normalize(s.normal);
+    let alpha = if strong { 220 } else { 110 };
+    // orange = bend, cyan = twist / side swing / spread
+    let bend = (Color32::from_rgba_unmultiplied(255, 150, 60, alpha), Color32::from_rgba_unmultiplied(255, 150, 60, if strong { 45 } else { 20 }));
+    let turn = (Color32::from_rgba_unmultiplied(70, 220, 235, alpha), Color32::from_rgba_unmultiplied(70, 220, 235, if strong { 40 } else { 16 }));
+    // (axis, range, arm direction at 0°, arm length, colours)
+    let mut sweeps: Vec<(V3, [f32; 2], V3, f32, (Color32, Color32))> = Vec::new();
+    if s.has_rom() {
+        sweeps.push((s.hinge_axis(), s.rom, n, reach, bend));
+    }
+    if s.has_rom2() {
+        let (axis, twist) = s.rom2_axis();
+        // a twist turns the limb about its own direction: drawn as a ring sweep around the joint
+        let arm = if twist { s.hinge_axis() } else { n };
+        sweeps.push((axis, s.rom2, arm, if twist { reach * 0.45 } else { reach * 0.9 }, turn));
+    }
+    let col = bend.0;
+    let Some((pc, _)) = view.project(pivot) else { return };
+    for (axis, [a0, a1], arm, len, (col, fill)) in sweeps {
+        let steps = 24;
+        let mut pts = Vec::with_capacity(steps + 1);
+        for k in 0..=steps {
+            let a = a0 + (a1 - a0) * k as f32 / steps as f32;
+            let dir = rotate_axis(arm, axis, a.to_radians());
+            if let Some((q, _)) = view.project(add(pivot, scale(dir, len))) {
+                pts.push(q);
+            }
+        }
+        if pts.len() < 2 {
+            continue;
+        }
+        for w in pts.windows(2) {
+            p.add(egui::Shape::convex_polygon(vec![pc, w[0], w[1]], fill, Stroke::NONE));
+        }
+        p.add(egui::Shape::line(pts.clone(), Stroke::new(2.0_f32, col)));
+        for (end, ang) in [(pts[0], a0), (*pts.last().unwrap(), a1)] {
+            p.line_segment([pc, end], Stroke::new(1.5_f32, col));
+            if strong {
+                p.text(end + egui::vec2(4.0, -4.0), egui::Align2::LEFT_BOTTOM, format!("{ang:+.0}°"), egui::FontId::proportional(11.0), Color32::from_rgb(255, 190, 120));
+            }
+        }
+    }
+    p.circle_filled(pc, 3.5, col);
+}
+
+impl App {
+    /// Numeric + angle editor for one joint (position, direction, hinge axis, range of motion, cut override).
+    pub fn joint_editor(&mut self, ui: &mut egui::Ui, i: usize) {
+        let min_wall = self.settings().min_wall;
+        let clearance = self.settings().swivel;
+        let templates = self.templates.clone();
+        let fscale = self.model.as_ref().map(fig_scale).unwrap_or(1.0);
+        let mut snap = false;
+        let mut apply_one = false;
+        let s = &mut self.suggestions[i];
+        let before = (s.point, s.normal, s.hinge_deg, s.cut_offset);
+        ui.group(|ui| {
+            ui.horizontal(|ui| {
+                crate::icons::joint_icon(ui, s.kind, 28.0, anatomy::joint_color(s.kind));
+                ui.label(RichText::new(format!("{} · {}", s.name(), s.source)).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if s.locked { "🔒 Locked" } else { "🔓 Lock" };
+                    ui.toggle_value(&mut s.locked, label)
+                        .on_hover_text("Keep this joint exactly where you put it when you scan again or change the print profile");
+                });
+            });
+            let current = match s.template.as_ref().and_then(|id| templates.iter().find(|t| &t.id == id)) {
+                Some(t) => format!("★ {}", t.name),
+                None => s.kind.label().to_string(),
+            };
+            egui::ComboBox::from_id_salt("sugg_kind").selected_text(current).show_ui(ui, |ui| {
+                ui.label(RichText::new("Built-in").small().color(Color32::from_gray(140)));
+                for k in JointKind::ALL {
+                    if ui.selectable_label(s.template.is_none() && s.kind == k, k.label()).clicked() {
+                        s.kind = k;
+                        s.template = None;
+                        s.rom = s.default_rom();
+                        s.rom2 = s.default_rom2();
+                    }
+                }
+                if !templates.is_empty() {
+                    ui.separator();
+                    ui.label(RichText::new("My Templates").small().color(Color32::from_gray(140)));
+                    for t in &templates {
+                        if ui.selectable_label(s.template.as_deref() == Some(t.id.as_str()), format!("★ {}", t.name)).clicked() {
+                            s.template = Some(t.id.clone());
+                            s.template_exact = t.size_mode == "exact";
+                            s.kind = t.behaves_like();
+                            s.rom = t.rom;
+                            s.rom2 = s.default_rom2();
+                        }
+                    }
+                }
+            });
+            if s.template.is_some() {
+                ui.horizontal(|ui| {
+                    ui.label("Template size");
+                    ui.selectable_value(&mut s.template_exact, false, "Auto-fit (55–70%)");
+                    ui.selectable_value(&mut s.template_exact, true, "Exact 1:1 mm");
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label("Pivot X/Y/Z");
+                for k in 0..3 {
+                    ui.add(egui::DragValue::new(&mut s.point[k]).speed(0.1).fixed_decimals(2).suffix(" mm"));
+                }
+            });
+            // direction as two angles: turn (around the vertical) and tilt (up/down)
+            let n = normalize(s.normal);
+            let mut turn = n[0].atan2(n[2]).to_degrees();
+            let mut tilt = n[1].clamp(-1.0, 1.0).asin().to_degrees();
+            let ch1 = ui.add(egui::Slider::new(&mut turn, -180.0..=180.0).text("Direction turn").suffix("°")).changed();
+            let ch2 = ui.add(egui::Slider::new(&mut tilt, -90.0..=90.0).text("Direction tilt").suffix("°")).changed();
+            if ch1 || ch2 {
+                let (t, p) = (turn.to_radians(), tilt.to_radians());
+                s.normal = [p.cos() * t.sin(), p.sin(), p.cos() * t.cos()];
+            }
+            if s.kind != JointKind::Peg {
+                ui.add(egui::Slider::new(&mut s.hinge_deg, -180.0..=180.0).text("Hinge / swing axis").suffix("°"))
+                    .on_hover_text("Spins the pin axis around the joint direction (cyan handle in the view)");
+                ui.horizontal(|ui| {
+                    ui.label(if s.kind == JointKind::Ball { "Bend (fwd/back)" } else { "Bend min / max" });
+                    ui.add(egui::DragValue::new(&mut s.rom[0]).range(-180.0..=0.0).speed(1.0).suffix("°"));
+                    ui.label("to");
+                    ui.add(egui::DragValue::new(&mut s.rom[1]).range(0.0..=180.0).speed(1.0).suffix("°"));
+                    if ui.small_button("Typical").clicked() {
+                        s.rom = s.default_rom();
+                    }
+                });
+            }
+            if let Some(what) = s.rom2_label() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{what} min / max"));
+                    ui.add(egui::DragValue::new(&mut s.rom2[0]).range(-180.0..=0.0).speed(1.0).suffix("°"));
+                    ui.label("to");
+                    ui.add(egui::DragValue::new(&mut s.rom2[1]).range(0.0..=180.0).speed(1.0).suffix("°"));
+                    if ui.small_button("Typical").clicked() {
+                        s.rom2 = s.default_rom2();
+                    }
+                    if ui.small_button("Off").on_hover_text("Don't check this movement").clicked() {
+                        s.rom2 = [0.0, 0.0];
+                    }
+                });
+            }
+            ui.label(
+                RichText::new(match s.kind {
+                    JointKind::Peg => "Swivel: turns a full 360°. Set a twist range (Typical) to have Blender swing it and relieve anything it would hit, like armour or a coat. Cyan arc = twist.",
+                    JointKind::Ball => "Ball: bends forward/back (orange arc) and swings side to side (cyan arc).",
+                    JointKind::SwivelHinge => "Bends about the pin (orange arc) and twists on its peg (cyan arc).",
+                    JointKind::TBar => "Hips kick forward/back (orange arc) and spread outward (cyan arc).",
+                    _ => "Min / max bend about the hinge axis. The orange arc in the view shows the swing.",
+                })
+                .size(11.5)
+                .color(Color32::from_gray(150)),
+            );
+            ui.add(egui::Slider::new(&mut s.cut_offset, -10.0..=10.0).text("Cut plane shift").suffix(" mm"))
+                .on_hover_text("Manual override: move the cut along the joint direction (0 = cut right at the pivot)");
+            // sizing: auto from the local limb width (with 5.5-inch caps) or exact by hand
+            let (cap_lo, cap_hi) = s.region.size_cap();
+            ui.horizontal(|ui| {
+                ui.label("Size");
+                ui.selectable_value(&mut s.size_exact, false, "Auto (local limb)");
+                ui.selectable_value(&mut s.size_exact, true, "Exact mm");
+            });
+            if s.size_exact {
+                ui.add(egui::Slider::new(&mut s.diameter, 1.5..=14.0).text("Diameter").suffix(" mm").fixed_decimals(2));
+            } else {
+                let before_mult = s.scale_mult;
+                ui.add(egui::Slider::new(&mut s.scale_mult, 0.5..=1.5).text("Joint Scale Multiplier").suffix("×").fixed_decimals(2));
+                if (before_mult - s.scale_mult).abs() > 1e-6 {
+                    if let Some(w) = s.measured.map(|m| m.0) {
+                        s.diameter = anatomy::auto_diameter(s.region, w, s.scale_mult, min_wall, clearance + s.socket_extra(), fscale).0;
+                    }
+                }
+                ui.label(RichText::new(format!(
+                    "Diameter {:.2} mm = 50–65% of the local limb, held to {:.1}–{:.1} mm for a 5.5\" {}",
+                    s.diameter, cap_lo * fscale, cap_hi * fscale, s.region.label().to_lowercase()
+                )).size(11.5).color(Color32::from_gray(160)));
+            }
+            let mut depth = s.effective_depth();
+            if ui.add(egui::Slider::new(&mut depth, 2.0..=16.0).text("Depth").suffix(" mm").fixed_decimals(2)).changed() {
+                s.depth = depth;
+            }
+            ui.horizontal(|ui| {
+                if ui.button("🎯 Center in Limb").on_hover_text("Slices the limb at this joint, centres the pivot on the limb's centre line and reports the local width and wall").clicked() {
+                    snap = true;
+                }
+                if ui.small_button("Flip direction").clicked() {
+                    s.normal = scale(s.normal, -1.0);
+                }
+            });
+            if let Some((d, wall)) = s.measured {
+                let col = if wall >= min_wall { OK } else { BAD };
+                ui.label(RichText::new(format!("Limb Ø {d:.1} mm · wall around the socket ≈ {wall:.2} mm (needs ≥ {min_wall:.1} mm)")).color(col));
+            }
+            if ui.button("✂ Cut & build just this joint").clicked() {
+                apply_one = true;
+            }
+        });
+        // any hand edit locks the joint so a re-scan won't move it
+        if (s.point, s.normal, s.hinge_deg, s.cut_offset) != before {
+            s.locked = true;
+            s.source = "hand-placed";
+        }
+        if snap {
+            self.snap_selected(i, clearance);
+        }
+        if apply_one {
+            self.apply_one(i);
+        }
+    }
+
+    /// Slice the limb with the joint plane to centre the pivot, and measure the limb and walls.
+    pub fn snap_selected(&mut self, i: usize, clearance: f32) {
+        let Some(model) = &self.model else { return };
+        let s = self.suggestions[i].clone();
+        let Some(ti) = find_target(model, s.point, s.diameter.max(4.0)) else {
+            self.warn("The joint isn't inside a part. Move it onto the limb first.");
+            return;
+        };
+        let fscale = fig_scale(model);
+        match anatomy::snap_to_center(&model.parts[ti], s.point, s.normal, s.diameter) {
+            Some((c, narrow, wide)) => {
+                let st = self.settings().clone();
+                let moved = length(sub(c, s.point));
+                let sm = &mut self.suggestions[i];
+                sm.point = c;
+                sm.measured = Some((narrow, 0.0));
+                // size like Blender will: 50-65% of the local width, 5.5" caps, minimum wall
+                let note = sm.resize_from_width(st.min_wall, clearance, fscale);
+                let (d, wall) = (sm.diameter, sm.measured.map(|m| m.1).unwrap_or(0.0));
+                sm.locked = true;
+                sm.source = "hand-placed";
+                let mut msg = format!("Centred in the limb (moved {moved:.2} mm): local width {narrow:.1}–{wide:.1} mm, joint {d:.2} mm, wall left {wall:.2} mm");
+                if let Some(n) = note {
+                    msg += &format!(" ({n})");
+                }
+                if wall < st.min_wall {
+                    self.warn(msg);
+                } else {
+                    self.good(msg);
+                }
+            }
+            None => self.warn("Couldn't measure the limb here: the joint plane doesn't cross a closed limb."),
+        }
+    }
+
+    /// Cut and build only joint `i`.
+    pub fn apply_one(&mut self, i: usize) {
+        let mut one = self.suggestions[i].clone();
+        one.enabled = true;
+        let Some(model) = &self.model else { return };
+        let plan = plan_cuts_and_joints(model, std::slice::from_ref(&one), self.settings(), self.rom_relief, &self.templates, &[]);
+        if plan.built.is_empty() {
+            self.warn("That joint's cut plane doesn't pass through a part.");
+            return;
+        }
+        self.push_undo();
+        for (b, kind) in &plan.kinds {
+            self.joint_kinds.insert(b.clone(), *kind);
+        }
+        self.model = Some(plan.model);
+        self.manifold = self.model.as_ref().map(|m| m.manifold_report());
+        if self.blender_ready() {
+            self.send_model_job("joints", json!({"joints": plan.joints, "prep_voxel_mm": self.joint_prep_mm}), "joints");
+            self.info(format!("Cut made at {}; Blender is building the joint and clearing its range of motion…", one.name()));
+        } else {
+            self.warn("Cut made; building the joint needs Blender.");
+        }
+        self.suggestions.remove(i);
+        self.sugg_sel = None;
+    }
+
+    /// Gizmo handles on the selected joint, and the swing-arc ghost (range of motion) for joints that bend.
+    pub fn draw_joint_overlays(&self, p: &egui::Painter, view: &crate::render::View) {
+        if !matches!(self.tab, Tab::Cut | Tab::Joints) {
+            return;
+        }
+        for (i, s) in self.suggestions.iter().enumerate() {
+            let sel = self.sugg_sel == Some(i);
+            if s.enabled && (s.has_rom() || s.has_rom2()) && (sel || self.swing_preview_all) {
+                draw_swing_arc(p, view, s, sel);
+            }
+        }
+        // the selection gizmo is drawn by draw_xform_overlays (Move / Rotate / Scale)
+    }
+
+    /// Add a hand-placed joint where the selected part meets its parent (or at the view centre).
+    pub fn add_manual_joint(&mut self) {
+        let Some(m) = &self.model else { return };
+        let (point, normal) = match self.selected.and_then(|s| m.parts.get(s)) {
+            Some(p) if p.parent.is_some() => (p.pivot, normalize(sub(p.centroid(), p.pivot))),
+            Some(p) => (p.centroid(), [0.0, -1.0, 0.0]),
+            None => (self.cam.target, [0.0, -1.0, 0.0]),
+        };
+        let mut s = anatomy::Suggestion::new(Region::Elbow, 0, point, normal, 5.0, "hand-placed");
+        s.kind = JointKind::Peg;
+        s.rom = [0.0, 0.0];
+        s.rom2 = s.default_rom2();
+        s.locked = true;
+        self.suggestions.push(s);
+        self.sugg_sel = Some(self.suggestions.len() - 1);
+        if self.tab != Tab::Cut && self.tab != Tab::Joints {
+            self.tab = Tab::Joints;
+        }
+        self.info("Added a hand-placed joint: drag its handles in the view, then 'Snap to limb centre'.");
+    }
+}
+
+/// Re-scan merge: keep every locked (hand-placed) joint exactly as it is and only take the scanner's
+/// suggestions for the spots that aren't locked. Returns the joints and how many were kept.
+pub fn merge_rescan(old: &[anatomy::Suggestion], fresh: Vec<anatomy::Suggestion>) -> (Vec<anatomy::Suggestion>, usize) {
+    let locked: Vec<anatomy::Suggestion> = old.iter().filter(|s| s.locked).cloned().collect();
+    let n = locked.len();
+    let mut out: Vec<anatomy::Suggestion> = fresh.into_iter().filter(|s| !locked.iter().any(|l| l.region == s.region && l.side == s.side)).collect();
+    out.extend(locked);
+    out.sort_by_key(|s| (s.region.order(), -s.side));
+    (out, n)
+}
+
+/// Figure height relative to a 5.5-inch (140 mm) figure, for scaling the joint size caps.
+pub fn fig_scale(model: &Model) -> f32 {
+    let (lo, hi) = model.bounds();
+    ((hi[1] - lo[1]) / FIGURE_HEIGHT_MM).clamp(0.3, 3.0)
+}
+
+/// Measure the limb's local width across the joint (perpendicular to its axis) and size the joint
+/// from it (50-65% of the width, 5.5-inch caps, minimum wall). Returns a note for thin spots.
+pub fn measure_and_size(model: &Model, s: &mut anatomy::Suggestion, min_wall: f32, clearance: f32, fig_scale: f32) -> Option<String> {
+    // one pass over the part's triangles per joint, so even heavy meshes are measured
+    let ti = find_target(model, s.point, s.diameter.max(4.0))?;
+    let part = &model.parts[ti];
+    let (mut narrow, _) = anatomy::measure_width(part, s.point, s.normal, s.diameter)?;
+    // recessed joints are sized where they sit: the shoulder disc inside the deltoid cap, a ball at its
+    // centre (the skull base for the neck); the cut face only has to pass the stem
+    let inner = if s.region == anatomy::Region::Shoulder {
+        Some(add(s.point, scale(normalize(s.normal), 0.5 * s.effective_depth())))
+    } else if s.kind == JointKind::Ball {
+        Some(s.pivot())
+    } else {
+        None
+    };
+    if let Some(inner) = inner {
+        if let Some((w, _)) = anatomy::measure_width(part, inner, s.normal, s.diameter) {
+            if w < 3.0 * narrow {
+                narrow = narrow.max(w);
+            }
+        }
+    }
+    s.measured = Some((narrow, 0.0));
+    s.resize_from_width(min_wall, clearance, fig_scale)
 }
 
 /// The visible part the point sits in (closest centre among parts whose box holds it).
@@ -525,7 +836,325 @@ fn find_target(model: &Model, pt: V3, pad: f32) -> Option<usize> {
     best.map(|b| b.0)
 }
 
-fn swatch(ui: &mut egui::Ui, c: Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
-    ui.painter().circle_filled(rect.center(), 5.0, c);
+
+impl App {
+    /// The cutaway plane, if the section view is on: through the chosen joint (or the model centre).
+    pub fn section_plane(&self) -> Option<(V3, V3)> {
+        if !self.section_on || !matches!(self.tab, Tab::Joints | Tab::Test) {
+            return None;
+        }
+        let m = self.model.as_ref()?;
+        let (lo, hi) = m.bounds();
+        let c = self.section_center.unwrap_or(scale(add(lo, hi), 0.5));
+        let n = match self.section_axis {
+            0 => [1.0, 0.0, 0.0],
+            1 => [0.0, 0.0, 1.0],
+            _ => [0.0, 1.0, 0.0],
+        };
+        Some((add(c, scale(n, self.section_offset)), n))
+    }
+
+    /// X-ray / cutaway section controls for checking peg-to-socket gaps, walls and pin lines.
+    pub fn section_ui(&mut self, ui: &mut egui::Ui) {
+        section(ui, "🔎 Fit check: X-ray & cutaway");
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.section_on, "Cutaway section view");
+            if ui.selectable_label(self.shading == crate::render::Shading::XRay, "X-Ray").clicked() {
+                self.shading = if self.shading == crate::render::Shading::XRay { crate::render::Shading::Solid } else { crate::render::Shading::XRay };
+            }
+        });
+        if !self.section_on {
+            ui.label(RichText::new("Slice the figure open to see the gap around each peg, the wall thickness and the pin line.").size(12.0).color(Color32::from_gray(150)));
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Cut");
+            ui.selectable_value(&mut self.section_axis, 0, "Side (X)");
+            ui.selectable_value(&mut self.section_axis, 1, "Front");
+            ui.selectable_value(&mut self.section_axis, 2, "Top");
+        });
+        ui.add(egui::Slider::new(&mut self.section_offset, -40.0..=40.0).text("Move").suffix(" mm"));
+        ui.horizontal(|ui| {
+            let sel = self.selected.and_then(|s| self.model.as_ref().and_then(|m| m.parts.get(s)).map(|p| p.pivot));
+            if ui.add_enabled(sel.is_some(), egui::Button::new("Through selected joint")).clicked() {
+                self.section_center = sel;
+                self.section_offset = 0.0;
+            }
+            if ui.button("Model centre").clicked() {
+                self.section_center = None;
+                self.section_offset = 0.0;
+            }
+        });
+        ui.label(RichText::new("Red = inside surfaces of sockets, cups and pockets. The dark band between peg and socket is the clearance gap.").size(12.0).color(Color32::from_gray(160)));
+    }
+}
+
+pub struct Plan {
+    pub model: Model,
+    pub built: Vec<String>,
+    pub skipped: Vec<String>,
+    pub kinds: Vec<(String, JointKind)>,
+    pub joints: Vec<serde_json::Value>,
+}
+
+/// Make every enabled cut (body outwards) and list the joints Blender should build.
+pub fn plan_cuts_and_joints(model: &Model, suggestions: &[anatomy::Suggestion], st: &crate::settings::PrintSettings, rom_relief: bool, templates: &[crate::templates::TemplateManifest], manual: &[crate::xform::CutPlane]) -> Plan {
+    let mut model = model.clone();
+    let mut order: Vec<&anatomy::Suggestion> = suggestions.iter().filter(|s| s.enabled).collect();
+    order.sort_by_key(|s| (s.region.order(), -s.side));
+    let (lo, hi) = model.bounds();
+    let reach = (0.03 * (hi[1] - lo[1])).clamp(2.0, 8.0);
+    let fscale = ((hi[1] - lo[1]) / FIGURE_HEIGHT_MM).clamp(0.3, 3.0);
+    let mut plan = Plan { model: Model::default(), built: Vec::new(), skipped: Vec::new(), kinds: Vec::new(), joints: Vec::new() };
+    for s in order {
+        // the cut is worked out from the joint itself: its pivot point and direction (plus any manual offset)
+        let (cp, cn) = s.cut_plane();
+        let cut_r = if s.cut_reach > 0.0 { s.cut_reach } else { reach.max(s.diameter * 0.8) };
+        let Some(ti) = find_target(&model, cp, reach.max(s.diameter)) else {
+            plan.skipped.push(s.name());
+            continue;
+        };
+        let Some(ci) = cut_into(&mut model, ti, cp, cn, cut_r) else {
+            plan.skipped.push(s.name());
+            continue;
+        };
+        let base = model.parts[ti].name.split(" (").next().unwrap_or("part").to_string();
+        model.parts[ci].name = format!("{} ({})", s.name().replace('/', "-"), base);
+        // tolerance offset for the sockets: the profile's hinge or swivel gap, held inside the material's
+        // range (Resin 0.15-0.30 mm, Filament 0.25-0.45 mm)
+        let (c_lo, c_hi) = (st.clearance_min.min(st.clearance_max), st.clearance_max.max(st.clearance_min));
+        let clearance = (if s.kind.is_hinge() || s.kind == JointKind::TBar { st.hinge } else { st.swivel }).clamp(c_lo, c_hi);
+        plan.kinds.push((model.parts[ci].name.clone(), s.kind));
+        plan.built.push(s.name());
+        plan.joints.push(json!({
+            "label": s.name(),
+            "kind": s.kind.bridge_name(),
+            "part_a": model.parts[ti].name.replace(' ', "_"),
+            "part_b": model.parts[ci].name.replace(' ', "_"),
+            "point": crate::blender::to_blender(if s.linked { cp } else { s.point }),
+            "normal": crate::blender::to_blender(s.normal),
+            "hinge_axis": crate::blender::to_blender(s.hinge_axis()),
+            "rom": if rom_relief && s.has_rom() { json!(s.rom) } else { json!(null) },
+            "rom2": if rom_relief && s.has_rom2() { json!(s.rom2) } else { json!(null) },
+            "clearance_range": [c_lo, c_hi],
+            "diameter_mm": s.diameter,
+            "length_mm": s.effective_depth(),
+            "size_rule": s.size_rule_json(fscale),
+            "clearance_mm": clearance,
+            "pin_mm": st.pin_hole,
+            "min_wall_mm": st.min_wall,
+            "auto_size": true,
+            // a locked (hand-placed) joint keeps its exact position; otherwise Blender centres it on the cut face
+            "recenter": !s.locked,
+            "hollow_bore": true,
+        }));
+        // a custom joint from My Templates replaces the built-in shape
+        if let Some(t) = s.template.as_ref().and_then(|id| templates.iter().find(|t| &t.id == id)) {
+            let j = plan.joints.last_mut().unwrap();
+            j["kind"] = json!("custom");
+            j["template"] = t.bridge_json(if s.template_exact { "exact" } else { "auto" });
+            j["label"] = json!(format!("{} ({})", s.name(), t.name));
+        }
+    }
+    // pending extra cut planes (cuts only, no joint)
+    for c in manual.iter().filter(|c| c.enabled) {
+        let Some(ti) = find_target(&model, c.point, c.reach) else {
+            plan.skipped.push(c.name.clone());
+            continue;
+        };
+        match cut_into(&mut model, ti, c.point, c.normal, c.reach) {
+            Some(ci) => {
+                let base = model.parts[ti].name.split(" (").next().unwrap_or("part").to_string();
+                model.parts[ci].name = format!("{} ({})", c.name, base);
+                plan.built.push(c.name.clone());
+            }
+            None => plan.skipped.push(c.name.clone()),
+        }
+    }
+    plan.model = model;
+    plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cuts the one-piece test figure exactly like 'Apply All' and writes the mesh and
+    /// joint list to the temp folder, so the Blender joint engine can be tested on real cut faces.
+    #[test]
+    fn plan_on_one_piece_figure() {
+        let mut fig = mesh::test_figure();
+        let mut one = Part::new("Figure", [200, 180, 160]);
+        for p in &fig.parts {
+            one.append(p);
+        }
+        fig.parts = vec![one];
+        let scan = anatomy::scan_geometric(&fig).unwrap();
+        let plan = plan_cuts_and_joints(&fig, &scan.suggestions, &crate::settings::PrintSettings::resin(), true, &[], &[]);
+        assert!(plan.built.len() >= 16, "built {:?} skipped {:?}", plan.built, plan.skipped);
+        assert!(plan.model.manifold_report().is_watertight());
+        let dir = std::env::temp_dir().join("ac_joint_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        mesh::save_obj(&plan.model, &dir.join("figure.obj"), false).unwrap();
+        std::fs::write(dir.join("joints.json"), serde_json::to_string_pretty(&plan.joints).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn plan_sends_bend_and_twist_ranges_and_material_gaps() {
+        let fig = one_piece();
+        let sugg = anatomy::scan_geometric(&fig).unwrap().suggestions;
+        for (st, lo, hi) in [(crate::settings::PrintSettings::resin(), 0.15, 0.30), (crate::settings::PrintSettings::filament(), 0.25, 0.45)] {
+            let mut st = st;
+            st.hinge = 0.9; // an out-of-range profile value is held inside the material's range
+            let plan = plan_cuts_and_joints(&fig, &sugg, &st, true, &[], &[]);
+            let j = |label: &str| plan.joints.iter().find(|j| j["label"] == label).cloned().unwrap_or_else(|| panic!("{label}"));
+            for j in &plan.joints {
+                let c = j["clearance_mm"].as_f64().unwrap() as f32;
+                assert!(c >= lo - 1e-4 && c <= hi + 1e-4, "{} gap {c}", j["label"]);
+                assert_eq!(j["clearance_range"][1].as_f64().unwrap() as f32, hi);
+            }
+            // elbows bend only; biceps twist; shoulders bend and twist; the neck bends and swings sideways
+            assert!(j("Elbow L")["rom"].is_array() && j("Elbow L")["rom2"].is_null());
+            assert!(j("Bicep L")["rom"].is_null() && j("Bicep L")["rom2"].is_null());
+            assert!(j("Waist / Torso")["rom"].is_null() && j("Waist / Torso")["rom2"][1].as_f64().unwrap() >= 30.0);
+            assert!(j("Shoulder L")["rom"].is_array() && j("Shoulder L")["rom2"].is_array());
+            assert!(j("Neck / Head")["rom"].is_array() && j("Neck / Head")["rom2"].is_array());
+            assert!(j("Hip / Pelvis L")["rom2"].is_array());
+        }
+        // turning relief off sends no ranges at all
+        let plan = plan_cuts_and_joints(&fig, &sugg, &crate::settings::PrintSettings::resin(), false, &[], &[]);
+        assert!(plan.joints.iter().all(|j| j["rom"].is_null() && j["rom2"].is_null()));
+        // mirroring flips a twist range but keeps a hip spread measured outward
+        let mut l = sugg.iter().find(|s| s.name() == "Bicep L").unwrap().clone();
+        l.rom2 = [-30.0, 120.0];
+        let mut r = sugg.iter().find(|s| s.name() == "Bicep R").unwrap().clone();
+        crate::xform::mirror_joint(&l, &mut r);
+        assert_eq!(r.rom2, [-120.0, 30.0]);
+        let hl = sugg.iter().find(|s| s.name() == "Hip / Pelvis L").unwrap().clone();
+        let mut hr = sugg.iter().find(|s| s.name() == "Hip / Pelvis R").unwrap().clone();
+        crate::xform::mirror_joint(&hl, &mut hr);
+        assert_eq!(hr.rom2, hl.rom2);
+        // the spread axis swings each leg away from the centre line
+        for h in [&hl, &hr] {
+            let (axis, twist) = h.rom2_axis();
+            let moved = rotate_axis(normalize(h.normal), axis, 20f32.to_radians());
+            assert!(!twist && (moved[0] - h.normal[0]) * h.side as f32 > 0.0, "{} {moved:?}", h.name());
+        }
+    }
+
+    #[test]
+    fn snap_to_limb_centre_centres_and_measures() {
+        // an 8 mm-wide upright limb, joint placed 1.6 mm off-centre
+        let limb = mesh::make_cylinder([10.0, 0.0, 5.0], [10.0, 40.0, 5.0], 4.0, 4.0, 64);
+        let (c, narrow, wide) = anatomy::snap_to_center(&limb, [11.6, 20.0, 5.0], [0.0, -1.0, 0.0], 5.0).expect("snap");
+        assert!(length(sub(c, [10.0, 20.0, 5.0])) < 0.08, "centre {c:?}");
+        assert!((narrow - 8.0).abs() < 0.1 && (wide - 8.0).abs() < 0.1, "width {narrow} {wide}");
+        // also works when the joint starts just outside the limb
+        let (c2, _, _) = anatomy::snap_to_center(&limb, [14.5, 20.0, 5.0], [0.0, -1.0, 0.0], 5.0).expect("snap from outside");
+        assert!(length(sub(c2, [10.0, 20.0, 5.0])) < 0.08, "centre {c2:?}");
+    }
+
+    #[test]
+    fn gizmo_axis_drag_moves_along_that_axis_only() {
+        let cam = crate::render::Camera { yaw: 0.0, pitch: 0.0, distance: 200.0, target: [0.0, 0.0, 0.0], fov_deg: 38.0 };
+        let view = cam.view(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0)));
+        // camera looks along -Z, so screen-right is +X: a 50 px drag to the right along the X handle
+        let p = crate::xform::drag_along_axis(&view, [1.0, 2.0, 3.0], [1.0, 0.0, 0.0], egui::vec2(50.0, 0.0));
+        assert!(p[0] > 1.0 && (p[1] - 2.0).abs() < 1e-5 && (p[2] - 3.0).abs() < 1e-5, "{p:?}");
+        // dragging straight up doesn't move it along X
+        let q = crate::xform::drag_along_axis(&view, [1.0, 2.0, 3.0], [1.0, 0.0, 0.0], egui::vec2(0.0, -50.0));
+        assert!((q[0] - 1.0).abs() < 1e-4);
+        // the Y handle follows an upward drag (screen y goes down)
+        let r = crate::xform::drag_along_axis(&view, [1.0, 2.0, 3.0], [0.0, 1.0, 0.0], egui::vec2(0.0, -50.0));
+        assert!(r[1] > 2.0);
+    }
+
+    #[test]
+    fn hinge_axis_and_cut_follow_the_joint() {
+        let mut s = anatomy::Suggestion::new(Region::Elbow, 1, [22.0, 84.0, 0.0], [0.0, -1.0, 0.0], 5.0, "test");
+        let a = s.hinge_axis();
+        assert!(dot(a, s.normal).abs() < 1e-5 && (length(a) - 1.0).abs() < 1e-5);
+        s.hinge_deg = 90.0;
+        assert!(dot(s.hinge_axis(), a).abs() < 1e-4, "spinning 90 degrees turns the axis");
+        // elbow default range bends one way only
+        assert!(s.rom[0] < -90.0 && s.rom[1] <= 10.0 && s.has_rom());
+        // the cut comes straight from the joint pivot and direction, with the manual offset applied
+        s.cut_offset = 2.0;
+        assert!(length(sub(s.cut_point(), [22.0, 82.0, 0.0])) < 1e-5);
+        // swivels never get a bend range
+        let peg = anatomy::Suggestion::new(Region::Bicep, 1, [21.0, 96.0, 0.0], [0.0, -1.0, 0.0], 5.0, "test");
+        assert!(!peg.has_rom());
+    }
+
+    fn one_piece() -> Model {
+        let mut fig = mesh::test_figure();
+        let mut one = Part::new("Figure", [200, 180, 160]);
+        for p in &fig.parts {
+            one.append(p);
+        }
+        fig.parts = vec![one];
+        fig
+    }
+
+    #[test]
+    fn joint_sizes_follow_local_width_and_5_5_inch_caps() {
+        let fig = one_piece();
+        let st = crate::settings::PrintSettings::resin();
+        let mut sugg = anatomy::scan_geometric(&fig).unwrap().suggestions;
+        for s in sugg.iter_mut() {
+            measure_and_size(&fig, s, st.min_wall, st.swivel, fig_scale(&fig));
+            let (w, wall) = s.measured.expect("measured");
+            let (lo, hi) = s.region.size_cap();
+            let wall_limited = (s.diameter - (w - 2.0 * (st.min_wall + st.swivel)).max(2.0)).abs() < 1e-3;
+            assert!(s.diameter <= hi + 1e-3, "{} {:.2} mm > cap {hi}", s.name(), s.diameter);
+            assert!(s.diameter >= lo - 1e-3 || wall_limited, "{} {:.2} mm < cap {lo} without a wall reason (limb {w:.1})", s.name(), s.diameter);
+            assert!(wall >= st.min_wall - 1e-3 || s.diameter <= 2.0 + 1e-3, "{} wall {wall:.2}", s.name());
+            // never more than 65% of the local width unless the 5.5" minimum asks for it
+            assert!(s.diameter <= 0.65 * w + 1e-3 || s.diameter <= lo + 1e-3, "{} {:.2} mm in a {w:.1} mm limb", s.name(), s.diameter);
+            println!("{:<16} limb {:5.1} mm  joint {:4.2} mm  wall {:4.2} mm  cap {lo}-{hi}", s.name(), w, s.diameter, wall);
+        }
+        // a 5.5" figure's wrists are small and its hips big
+        let d = |name: &str| sugg.iter().find(|s| s.name() == name).unwrap().diameter;
+        assert!(d("Wrist L") <= 4.5 && d("Elbow L") >= d("Wrist L") && d("Bicep L") >= 4.0);
+    }
+
+    #[test]
+    fn hand_adjustments_survive_a_rescan() {
+        let fig = one_piece();
+        let mut sugg = anatomy::scan_geometric(&fig).unwrap().suggestions;
+        let i = sugg.iter().position(|s| s.name() == "Knee L").unwrap();
+        sugg[i].point[1] += 1.25;
+        sugg[i].size_exact = true;
+        sugg[i].diameter = 5.25;
+        sugg[i].scale_mult = 1.2;
+        sugg[i].locked = true;
+        let kept = sugg[i].clone();
+        let (merged, n) = merge_rescan(&sugg, anatomy::scan_geometric(&fig).unwrap().suggestions);
+        assert_eq!(n, 1);
+        let k = merged.iter().find(|s| s.name() == "Knee L").unwrap();
+        assert_eq!(k.point, kept.point);
+        assert!(k.size_exact && (k.diameter - 5.25).abs() < 1e-6 && (k.scale_mult - 1.2).abs() < 1e-6);
+        assert_eq!(merged.iter().filter(|s| s.name() == "Knee L").count(), 1);
+        assert_eq!(merged.len(), sugg.len());
+    }
+
+    #[test]
+    fn center_in_limb_lands_inside_the_cross_section() {
+        let fig = one_piece();
+        let st = crate::settings::PrintSettings::resin();
+        let mut sugg = anatomy::scan_geometric(&fig).unwrap().suggestions;
+        let s = sugg.iter_mut().find(|s| s.name() == "Knee L").unwrap();
+        s.point[0] += 1.5; // knocked off-centre
+        s.point[2] -= 1.0;
+        let ti = find_target(&fig, s.point, 4.0).unwrap();
+        let (c, narrow, _) = anatomy::snap_to_center(&fig.parts[ti], s.point, s.normal, s.diameter).unwrap();
+        // the shin is centred on x = 6.5, z = 0 in the test figure
+        assert!((c[0] - 6.5).abs() < 0.15 && c[2].abs() < 0.15, "centre {c:?}");
+        assert!(crate::app::point_inside(&fig.parts[ti].positions, &fig.parts[ti].tris, c));
+        s.point = c;
+        s.measured = Some((narrow, 0.0));
+        s.resize_from_width(st.min_wall, st.swivel, 1.0);
+        let wall = s.measured.unwrap().1;
+        assert!(wall >= st.min_wall - 1e-3, "wall {wall}");
+    }
 }

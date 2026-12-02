@@ -1,8 +1,55 @@
+# build output
 /target
+/dist
+*.pdb
+
+# local screenshots / checks made while developing
 /shots
 /checks
+
+# user projects and exports
 *.acraft
 *.stl
+!packaging/**/*.stl
+
+# Blender temp / backup / cache files
 *.blend1
+*.blend2
+*.blend@
+__pycache__/
+*.pyc
+
+# local AI model weights and agent installs (the AI Brain downloads these to the user's own folder)
+brain/
+models/
+*.safetensors
+*.ckpt
+*.pth
+*.pt
+*.onnx
+*.gguf
+
+# scratch files
+/blender/*.part
+/blender/bridge_new.py
+/src/*.part
+/src/*.new
+
+# OS / editor clutter
 .DS_Store
-/dist
+Thumbs.db
+.idea/
+.vscode/
+
+# local working notes and logs (never part of the source)
+/TODO*.md
+/Step*_summary.txt
+/CHECKSUM.md
+/*.txt
+/app/
+*.log
+*.rt.obj
+*.rt2.obj
+
+# developer debug scripts
+/blender/debug_*.py

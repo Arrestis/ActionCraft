@@ -6,14 +6,21 @@
 mod anatomy;
 mod app;
 mod blender;
+mod icon;
+mod icons;
+mod manual;
 mod brain;
 mod brain_ui;
 mod scan_ui;
 mod mesh;
+mod precision_ui;
 mod render;
 mod settings;
+mod template_ui;
+mod templates;
 mod tabs;
 mod ui;
+mod xform;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -32,6 +39,7 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("ActionCraft")
+        .with_icon(std::sync::Arc::new(icon::icon_data()))
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([1100.0, 680.0]);
     if screenshot.is_some() {
@@ -47,7 +55,7 @@ fn main() -> eframe::Result<()> {
     #[cfg(target_os = "macos")]
     if screenshot.is_some() {
         options.event_loop_builder = Some(Box::new(|b| {
-            use eframe::egui_winit::winit::platform::macos::EventLoopBuilderExtMacOS;
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
             b.with_activate_ignoring_other_apps(false);
         }));
     }

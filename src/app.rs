@@ -27,6 +27,12 @@ pub struct ProjectFile {
     pub tough_flex_blend: bool,
     pub joints: HashMap<String, JointKind>,
     pub model: Model,
+    /// Custom joint templates this project uses (manifests only; the meshes stay in the library).
+    #[serde(default)]
+    pub templates: Vec<crate::templates::TemplateManifest>,
+    /// Template picked for 'Build … here'.
+    #[serde(default)]
+    pub joint_template: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,8 +97,7 @@ pub struct Shot {
 
 pub struct App {
     pub model: Option<Model>,
-    pub undo: Vec<Model>,
-    pub redo: Vec<Model>,
+    pub history: History,
     pub cam: Camera,
     pub shading: Shading,
     pub explode: f32,
@@ -115,6 +120,8 @@ pub struct App {
     pub sys: Option<crate::brain::SystemInfo>,
     pub sys_rx: Option<std::sync::mpsc::Receiver<crate::brain::SystemInfo>>,
     pub brain_open: bool,
+    /// The built-in User Manual window ("?" in the top bar, or F1).
+    pub manual: crate::manual::ManualState,
     pub brain_task: Option<crate::brain::Task>,
     pub brain_agent: &'static str,
     pub voxel_mm: f32,
@@ -147,13 +154,40 @@ pub struct App {
     pub startup_check_pending: bool,
     pub suggestions: Vec<crate::anatomy::Suggestion>,
     pub sugg_sel: Option<usize>,
-    pub drag_sugg: Option<usize>,
     pub scan_method: crate::scan_ui::ScanMethod,
     pub scan_status: Option<String>,
     pub scan_map: Option<(f32, f32, f32)>,
     pub fine_rot: [f32; 3],
     pub target_mm: f32,
     pub use_inches: bool,
+    pub section_on: bool,
+    pub section_axis: usize,
+    pub section_offset: f32,
+    pub section_center: Option<V3>,
+    pub smooth_shading: bool,
+    pub last_dab: Option<V3>,
+    pub remesh_preserve: bool,
+    /// Voxel size for smoothing limbs in Blender before joints are cut (0 = off).
+    pub joint_prep_mm: f32,
+    pub swing_preview_all: bool,
+    /// Let Blender swing each joint through its range and relieve anything that binds.
+    pub rom_relief: bool,
+    /// The user's saved joint templates ("My Templates").
+    pub templates: Vec<crate::templates::TemplateManifest>,
+    pub template_thumbs: HashMap<String, egui::TextureHandle>,
+    pub tpl_draft: Option<crate::template_ui::TemplateDraft>,
+    /// Template used by the manual 'Build … here' button (None = the built-in joint type).
+    pub joint_template: Option<String>,
+    pub joint_template_exact: bool,
+    pub demo_stage: u8,
+    /// Selected joint or cut plane in the Cut / Add Joints views.
+    pub sel_item: Option<crate::xform::SelItem>,
+    pub gizmo_mode: crate::xform::Mode,
+    pub gizmo_space: crate::xform::Space,
+    /// Gizmo handle being dragged (camera orbit is off while this is set).
+    pub xdrag: Option<crate::xform::Handle>,
+    /// Pending extra cut planes (non-destructive until Apply Cuts / Apply Joints).
+    pub manual_cuts: Vec<crate::xform::CutPlane>,
 }
 
 impl App {
@@ -166,8 +200,7 @@ impl App {
         });
         let mut app = Self {
             model: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            history: History::default(),
             cam: Camera::default(),
             shading: Shading::Solid,
             explode: 0.0,
@@ -190,6 +223,7 @@ impl App {
             sys: None,
             sys_rx: Some(vrx),
             brain_open: false,
+            manual: Default::default(),
             brain_task: None,
             brain_agent: "hunyuan2mini",
             voxel_mm: 0.35,
@@ -222,15 +256,48 @@ impl App {
             startup_check_pending: false,
             suggestions: Vec::new(),
             sugg_sel: None,
-            drag_sugg: None,
             scan_method: crate::scan_ui::ScanMethod::Auto,
             scan_status: None,
             scan_map: None,
             fine_rot: [0.0; 3],
             target_mm: 140.0,
             use_inches: false,
+            section_on: false,
+            section_axis: 0,
+            section_offset: 0.0,
+            section_center: None,
+            smooth_shading: true,
+            last_dab: None,
+            remesh_preserve: true,
+            joint_prep_mm: 0.0,
+            swing_preview_all: false,
+            rom_relief: true,
+            templates: crate::templates::list(),
+            template_thumbs: HashMap::new(),
+            tpl_draft: None,
+            joint_template: None,
+            joint_template_exact: false,
+            demo_stage: 0,
+            sel_item: None,
+            gizmo_mode: crate::xform::Mode::Move,
+            gizmo_space: crate::xform::Space::World,
+            xdrag: None,
+            manual_cuts: Vec::new(),
         };
         app.brain_open = std::env::args().any(|a| a == "--ai-brain");
+        // --manual [section number] [search words]: open the User Manual at start
+        {
+            let args: Vec<String> = std::env::args().collect();
+            if let Some(i) = args.iter().position(|a| a == "--manual") {
+                app.manual.open = true;
+                if let Some(n) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
+                    app.manual.section = n;
+                    if let Some(q) = args.get(i + 2).filter(|s| !s.starts_with("--")) {
+                        app.manual.query = q.clone();
+                    }
+                }
+            }
+        }
         if let Some(a) = app.config.brain_agent.clone().and_then(|id| crate::brain::agent(&id)) {
             app.brain_agent = a.id;
         }
@@ -238,6 +305,78 @@ impl App {
         app.connect_blender(None);
         if std::env::args().any(|a| a == "--scan") {
             app.start_scan();
+        }
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(i) = args.iter().position(|a| a == "--open") {
+            if let Some(p) = args.get(i + 1) {
+                match mesh::load_obj(Path::new(p)) {
+                    Ok(mut m) => {
+                        for part in &mut m.parts {
+                            part.name = part.name.replace('_', " ");
+                        }
+                        app.load_model(m, &format!("Opened {p}"));
+                    }
+                    Err(e) => app.warn(format!("Could not open {p}: {e}")),
+                }
+            }
+        }
+        if args.iter().any(|a| a == "--auto-joints") {
+            // real pipeline check: one-piece figure -> anatomy scan -> Apply All -> Blender joints
+            let mut fig = mesh::test_figure();
+            let mut one = Part::new("Figure", [200, 180, 160]);
+            for p in &fig.parts {
+                one.append(p);
+            }
+            fig.parts = vec![one];
+            fig.name = "Test Figure, one piece (140 mm)".into();
+            app.load_model(fig, "One-piece Test Figure");
+            app.scan_method = crate::scan_ui::ScanMethod::BuiltIn;
+            app.start_scan();
+            app.apply_suggestions(true);
+            app.tab = Tab::Joints;
+            if let Some(i) = args.iter().position(|a| a == "--explode") {
+                app.explode = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(0.5);
+            }
+        }
+        if args.iter().any(|a| a == "--template-demo") {
+            app.start_template_demo(args.iter().any(|a| a == "--keep-window"));
+        }
+        if args.iter().any(|a| a == "--xform-demo") {
+            app.xform_demo(args.iter().any(|a| a == "--rotate"));
+        }
+        if args.iter().any(|a| a == "--joint-demo") {
+            // manual placement check: scan, nudge the left elbow off-centre, snap it back, show gizmo + swing arc
+            let mut fig = mesh::test_figure();
+            let mut one = Part::new("Figure", [200, 180, 160]);
+            for p in &fig.parts {
+                one.append(p);
+            }
+            fig.parts = vec![one];
+            fig.name = "Test Figure, one piece (140 mm)".into();
+            app.load_model(fig, "One-piece Test Figure");
+            app.scan_method = crate::scan_ui::ScanMethod::BuiltIn;
+            app.start_scan();
+            app.tab = Tab::Joints;
+            if let Some(i) = app.suggestions.iter().position(|s| s.name() == "Elbow L") {
+                app.suggestions[i].point[0] += 1.8;
+                app.suggestions[i].point[2] -= 1.2;
+                app.sugg_sel = Some(i);
+                let c = app.settings().hinge;
+                app.snap_selected(i, c);
+                let p = app.suggestions[i].point;
+                app.cam.target = p;
+                app.cam.distance = 70.0;
+                app.cam.yaw = 70.0;
+                app.cam.pitch = 10.0;
+            }
+        }
+        if args.iter().any(|a| a == "--sculpt-demo") {
+            app.sculpt_demo(args.iter().any(|a| a == "--remesh"));
+        }
+        if args.iter().any(|a| a == "--section") {
+            app.tab = Tab::Joints;
+            app.section_on = true;
+            app.section_axis = 1;
         }
         app
     }
@@ -339,6 +478,15 @@ impl App {
         }
         if r.tag == "startup-check" {
             self.startup_check_pending = false;
+            // only applies while the sample figure is still the loaded model
+            if self.model.as_ref().map(|m| !m.name.starts_with("Test Figure (140")).unwrap_or(true) {
+                return;
+            }
+        }
+        if r.tag == "template_import" || r.tag == "template_save" {
+            self.template_result(&r);
+            self.template_demo_step(&r);
+            return;
         }
         if !r.ok {
             self.warn(r.message);
@@ -410,37 +558,89 @@ impl App {
         }
     }
 
+    /// Scripted check of the sculpt tools (used with --sculpt-demo): adds detail, makes symmetric
+    /// strokes with each brush, undoes and redoes the last one, and optionally remeshes in Blender.
+    pub fn sculpt_demo(&mut self, remesh: bool) {
+        self.tab = Tab::Sculpt;
+        let Some(mut m) = self.model.clone() else { return };
+        m.name = "Test Figure – sculpt check".into();
+        for p in m.parts.iter_mut().filter(|p| p.name == "Torso" || p.name == "Head") {
+            p.smooth_subdivide();
+            p.smooth_subdivide();
+        }
+        self.model = Some(m);
+        let idx = |m: &Model, n: &str| m.parts.iter().position(|p| p.name == n).unwrap();
+        let strokes: [(&str, Brush, V3, f32, bool); 4] = [
+            ("Torso", Brush::PushPull, [6.0, 98.0, 9.5], 5.0, false), // chest (mirrored to the other side)
+            ("Torso", Brush::Crease, [5.0, 88.0, 10.0], 3.0, false),   // ab line
+            ("Head", Brush::Flatten, [0.0, 131.0, 9.8], 4.0, false),   // face plane
+            ("Head", Brush::PushPull, [3.5, 133.0, 8.5], 2.5, true),   // eye sockets (dig in)
+        ];
+        let before = self.model.as_ref().unwrap().clone();
+        for (part, brush, at, r, inv) in strokes {
+            self.push_undo();
+            let m = self.model.as_mut().unwrap();
+            let pi = idx(m, part);
+            for k in 0..10 {
+                let p = [at[0], at[1] - k as f32 * 0.5, at[2]];
+                mesh::sculpt_dab(m, pi, p, brush, r, 0.6, inv, true);
+            }
+        }
+        let after = self.model.as_ref().unwrap().clone();
+        let moved = before.parts.iter().zip(&after.parts).map(|(a, b)| a.positions.iter().zip(&b.positions).filter(|(p, q)| length(sub(**p, **q)) > 1e-4).count()).sum::<usize>();
+        self.do_undo();
+        let undone = self.model.as_ref().unwrap().parts.iter().zip(&after.parts).any(|(a, b)| a.positions != b.positions);
+        self.do_redo();
+        let redone = self.model.as_ref().unwrap().parts.iter().zip(&after.parts).all(|(a, b)| a.positions == b.positions);
+        self.manifold = self.model.as_ref().map(|m| m.manifold_report());
+        self.good(format!(
+            "Sculpt check: 4 symmetric strokes moved {moved} points; undo {}; redo {}; history {} steps",
+            if undone { "OK" } else { "FAILED" },
+            if redone { "OK" } else { "FAILED" },
+            self.history.undo.len()
+        ));
+        let (lo, hi) = self.model.as_ref().unwrap().bounds();
+        self.cam.target = [0.0, 108.0, 0.0];
+        self.cam.distance = 120.0;
+        self.cam.yaw = 20.0;
+        self.cam.pitch = 8.0;
+        let _ = (lo, hi);
+        if remesh {
+            self.voxel_mm = 0.3;
+            self.send_model_job("remesh", json!({"voxel_mm": 0.3, "parts": ["Head", "Torso"], "preserve": true}), "remesh");
+            self.info("Blender is remeshing the sculpted head and torso…");
+        }
+    }
+
     pub fn push_undo(&mut self) {
         if let Some(m) = &self.model {
-            self.undo.push(m.clone());
-            if self.undo.len() > 40 {
-                self.undo.remove(0);
-            }
-            self.redo.clear();
+            self.history.push(m);
         }
     }
 
     pub fn do_undo(&mut self) {
-        if let Some(prev) = self.undo.pop() {
-            if let Some(cur) = self.model.take() {
-                self.redo.push(cur);
+        let Some(cur) = self.model.take() else { return };
+        match self.history.undo(cur.clone()) {
+            Some(prev) => {
+                self.model = Some(prev);
+                self.manifold = self.model.as_ref().map(|m| m.manifold_report());
+                self.selected = None;
+                self.info(format!("Undo ({} left)", self.history.undo.len()));
             }
-            self.model = Some(prev);
-            self.manifold = self.model.as_ref().map(|m| m.manifold_report());
-            self.selected = None;
-            self.info("Undo");
+            None => self.model = Some(cur),
         }
     }
 
     pub fn do_redo(&mut self) {
-        if let Some(next) = self.redo.pop() {
-            if let Some(cur) = self.model.take() {
-                self.undo.push(cur);
+        let Some(cur) = self.model.take() else { return };
+        match self.history.redo(cur.clone()) {
+            Some(next) => {
+                self.model = Some(next);
+                self.manifold = self.model.as_ref().map(|m| m.manifold_report());
+                self.selected = None;
+                self.info(format!("Redo ({} more)", self.history.redo.len()));
             }
-            self.model = Some(next);
-            self.manifold = self.model.as_ref().map(|m| m.manifold_report());
-            self.selected = None;
-            self.info("Redo");
+            None => self.model = Some(cur),
         }
     }
 
@@ -495,7 +695,7 @@ impl App {
         match self.fit {
             Fit::Tight => s.clearance_min,
             Fit::Smooth => {
-                if matches!(self.joint_kind, JointKind::Hinge | JointKind::TBar) {
+                if self.joint_kind.is_hinge() {
                     s.hinge
                 } else {
                     s.swivel
@@ -582,10 +782,23 @@ impl App {
             "length_mm": self.joint_len,
             "clearance_mm": self.clearance(),
             "pin_mm": self.settings().pin_hole,
+            "min_wall_mm": self.settings().min_wall,
+            "auto_size": true,
+            "hollow_bore": true,
+            "prep_voxel_mm": self.joint_prep_mm,
         });
-        self.joint_kinds.insert(child_name, self.joint_kind);
+        let mut params = params;
+        let mut label = self.joint_kind.label().to_string();
+        let mut kind = self.joint_kind;
+        if let Some(t) = self.joint_template.as_ref().and_then(|id| self.templates.iter().find(|t| &t.id == id)) {
+            params["kind"] = json!("custom");
+            params["template"] = t.bridge_json(if self.joint_template_exact { "exact" } else { "auto" });
+            label = format!("custom '{}'", t.name);
+            kind = t.behaves_like();
+        }
+        self.joint_kinds.insert(child_name, kind);
         self.send_model_job("joint", params, "joint");
-        self.info(format!("Blender is building a {} joint…", self.joint_kind.label()));
+        self.info(format!("Blender is building a {label} joint…"));
     }
 
     /// Mark parts that overlap other (non-neighbouring) parts in the current pose.
@@ -648,6 +861,13 @@ impl App {
             tough_flex_blend: self.tough_flex_blend,
             joints: self.joint_kinds.clone(),
             model: model.clone(),
+            templates: self
+                .templates
+                .iter()
+                .filter(|t| self.joint_template.as_deref() == Some(t.id.as_str()) || self.suggestions.iter().any(|s| s.template.as_deref() == Some(t.id.as_str())))
+                .cloned()
+                .collect(),
+            joint_template: self.joint_template.clone(),
         };
         match serde_json::to_string(&pf).map_err(|e| e.to_string()).and_then(|s| std::fs::write(&path, s).map_err(|e| e.to_string())) {
             Ok(()) => self.good(format!("Project saved: {}", path.display())),
@@ -665,6 +885,11 @@ impl App {
                 self.filament = pf.filament;
                 self.tough_flex_blend = pf.tough_flex_blend;
                 self.joint_kinds = pf.joints;
+                let missing: Vec<String> = pf.templates.iter().filter(|t| !t.dir().join("male.obj").exists()).map(|t| t.name.clone()).collect();
+                if !missing.is_empty() {
+                    self.warn(format!("This project uses joint templates that aren't in your library: {}", missing.join(", ")));
+                }
+                self.joint_template = pf.joint_template.filter(|id| self.templates.iter().any(|t| &t.id == id));
                 self.push_undo();
                 self.load_model(pf.model, &format!("Project opened: {}", path.display()));
             }
@@ -808,7 +1033,7 @@ fn components(part: &Part) -> Vec<Part> {
     groups.into_values().map(|g| g.0).collect()
 }
 
-fn point_inside(pos: &[V3], tris: &[[u32; 3]], p: V3) -> bool {
+pub fn point_inside(pos: &[V3], tris: &[[u32; 3]], p: V3) -> bool {
     let dir = [1.0, 0.0, 0.0];
     let mut count = 0;
     for t in tris {

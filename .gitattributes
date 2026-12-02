@@ -1,2 +1,10 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# shell scripts and Linux packaging must keep Unix line endings
+*.sh text eol=lf
+PKGBUILD text eol=lf
+*.desktop text eol=lf
+# binary assets
+*.png binary
+*.ico binary
+*.blend binary

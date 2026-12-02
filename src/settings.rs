@@ -22,11 +22,11 @@ pub struct PrintSettings {
 impl PrintSettings {
     /// Resin defaults: 0.15-0.30 mm gaps, ~0.20 mm swivel, 0.25 mm hinge, 1.5 mm pin holes.
     pub fn resin() -> Self {
-        Self { clearance_min: 0.15, clearance_max: 0.30, swivel: 0.20, hinge: 0.25, pin_hole: 1.5, min_wall: 1.2 }
+        Self { clearance_min: 0.15, clearance_max: 0.30, swivel: 0.20, hinge: 0.25, pin_hole: 1.5, min_wall: 1.5 }
     }
     /// Filament defaults: 0.25-0.45 mm gaps, walls at least 1.6-2.0 mm.
     pub fn filament() -> Self {
-        Self { clearance_min: 0.25, clearance_max: 0.45, swivel: 0.30, hinge: 0.35, pin_hole: 1.75, min_wall: 1.8 }
+        Self { clearance_min: 0.25, clearance_max: 0.45, swivel: 0.30, hinge: 0.35, pin_hole: 1.5, min_wall: 2.0 }
     }
 }
 
@@ -37,26 +37,29 @@ pub enum JointKind {
     SwivelHinge,
     TBar,
     Ball,
+    DoublePin,
 }
 
 impl JointKind {
-    pub const ALL: [JointKind; 5] = [JointKind::Peg, JointKind::Hinge, JointKind::SwivelHinge, JointKind::TBar, JointKind::Ball];
+    pub const ALL: [JointKind; 6] = [JointKind::Peg, JointKind::Ball, JointKind::SwivelHinge, JointKind::Hinge, JointKind::DoublePin, JointKind::TBar];
     pub fn label(self) -> &'static str {
         match self {
-            JointKind::Peg => "Universal / Stepped Swivel Peg",
-            JointKind::Hinge => "Pinned Clevis-and-Disc Hinge",
-            JointKind::SwivelHinge => "Swivel-Hinge Shoulder",
-            JointKind::TBar => "T-Bar Hip & Thigh Swivel",
-            JointKind::Ball => "Ball / Barbell",
+            JointKind::Peg => "Mushroom Swivel Peg",
+            JointKind::Ball => "Flex-Petal Ball Socket",
+            JointKind::SwivelHinge => "Disc-and-Peg Swivel Hinge",
+            JointKind::Hinge => "Single-Pin Clevis Hinge",
+            JointKind::DoublePin => "Double-Pin Knuckle Hinge",
+            JointKind::TBar => "Barbell Pelvis (hips)",
         }
     }
     pub fn hint(self) -> &'static str {
         match self {
-            JointKind::Peg => "Round peg and socket: twists all the way round. Good for wrists, waist and neck.",
-            JointKind::Hinge => "Flat tab, slot and a pin: bends one way. Good for elbows and knees.",
-            JointKind::SwivelHinge => "A swivel with a lip that clicks in, then bends. Good for shoulders and biceps.",
-            JointKind::TBar => "A T-shaped bar that slides into a slot. Classic hip and thigh joint.",
-            JointKind::Ball => "Ball and cup: moves a little in every direction. Good for the head and ankles.",
+            JointKind::Peg => "Flat-plane swivel: a narrow shaft with a flared mushroom head that snaps past a lip into an undercut groove and turns 360°. Biceps, thighs, shins, boots, waist.",
+            JointKind::Ball => "Ball peg (hollow centre bore) in a cup with 4–6 relief slots and a flex gap, so resin or filament can spread over the ball without splitting. Neck/head, torso rocker.",
+            JointKind::SwivelHinge => "Three pieces: a U-slot with a pin hole in the shoulder ball, a separate disc-and-peg insert, and a swivel socket in the torso. Shoulders and disc wrists.",
+            JointKind::Hinge => "A deep U-shaped pocket in the upper limb (cheeks ≥ 1.5 mm), a rounded tongue on the lower limb, and one 1.5 mm pin through all three layers. Elbows, knees, rocker ankles.",
+            JointKind::DoublePin => "Pockets in both limbs plus a separate double-disc knuckle with two pins, for bends past 135°. Deep-bend elbows and knees.",
+            JointKind::TBar => "Hollows the pelvis, cuts leg openings and adds an internal double-ball barbell that both thighs snap onto: full kick and spread.",
         }
     }
     pub fn bridge_name(self) -> &'static str {
@@ -66,27 +69,33 @@ impl JointKind {
             JointKind::SwivelHinge => "swivelhinge",
             JointKind::TBar => "tbar",
             JointKind::Ball => "ball",
+            JointKind::DoublePin => "doublepin",
         }
     }
-    /// Default (diameter, depth) in mm for a 140 mm figure.
+    /// Starting (diameter, depth) in mm; Blender re-sizes to 55-70% of the limb.
     pub fn defaults(self) -> (f32, f32) {
         match self {
             JointKind::Peg => (5.0, 6.0),
-            JointKind::Hinge => (4.0, 6.0),
+            JointKind::Hinge | JointKind::DoublePin => (4.0, 6.0),
             JointKind::SwivelHinge => (5.0, 6.0),
             JointKind::TBar => (5.0, 6.0),
-            JointKind::Ball => (7.0, 6.0),
+            JointKind::Ball => (6.0, 6.0),
         }
     }
     /// Pose limits in degrees: (bend, twist, side).
     pub fn limits(self) -> [f32; 3] {
         match self {
-            JointKind::Peg => [10.0, 180.0, 10.0],
-            JointKind::Hinge => [150.0, 0.0, 0.0],
+            JointKind::Peg => [5.0, 180.0, 5.0],
+            JointKind::Hinge => [120.0, 0.0, 0.0],
+            JointKind::DoublePin => [160.0, 0.0, 0.0],
             JointKind::SwivelHinge => [150.0, 180.0, 0.0],
             JointKind::TBar => [100.0, 30.0, 60.0],
-            JointKind::Ball => [45.0, 60.0, 45.0],
+            JointKind::Ball => [35.0, 60.0, 35.0],
         }
+    }
+    /// Uses the hinge gap (0.20-0.25 mm side clearance) rather than the swivel gap.
+    pub fn is_hinge(self) -> bool {
+        matches!(self, JointKind::Hinge | JointKind::DoublePin | JointKind::SwivelHinge)
     }
 }
 

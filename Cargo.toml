@@ -1,26 +1,80 @@
 [package]
 name = "actioncraft"
-version = "0.3.0"
+version = "0.5.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Turn reference pictures into articulated, print-ready 5.5-inch (140 mm) action figures for resin and filament 3D printing."
 repository = "https://github.com/Arrestis/ActionCraft"
+homepage = "https://github.com/Arrestis/ActionCraft"
 readme = "README.md"
+authors = ["ActionCraft contributors"]
+keywords = ["3d-printing", "action-figure", "blender", "articulation", "resin"]
+categories = ["graphics", "multimedia"]
+build = "build.rs"
 
 [dependencies]
 eframe = "0.31"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# macOS only: start --screenshot runs without stealing focus (same winit as eframe uses)
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = "0.30"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 strip = true
+codegen-units = 4
 
 [profile.dev]
 opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# ---------------------------------------------------------------- Linux packages
+# Blender is NOT bundled: ActionCraft finds the user's own Blender (or lets them pick it).
+
+# cargo deb  ->  target/debian/actioncraft_<ver>_<arch>.deb
+[package.metadata.deb]
+maintainer = "ActionCraft contributors"
+copyright = "ActionCraft contributors, GPL-3.0-or-later"
+license-file = ["LICENSE", "0"]
+extended-description = """\
+Desktop app for turning reference pictures into articulated, print-ready 5.5-inch (140 mm) \
+action figures: sculpt and repair, anatomy-aware cutting, Character Options-style joints, \
+range-of-motion relief and STL/OBJ/.blend export. Uses a local Blender install in the background."""
+section = "graphics"
+priority = "optional"
+depends = "$auto, libgtk-3-0, libxkbcommon0"
+recommends = "blender"
+assets = [
+    ["target/release/actioncraft", "usr/bin/", "755"],
+    ["packaging/linux/actioncraft.desktop", "usr/share/applications/", "644"],
+    ["packaging/icons/actioncraft-256.png", "usr/share/icons/hicolor/256x256/apps/actioncraft.png", "644"],
+    ["packaging/icons/actioncraft-512.png", "usr/share/icons/hicolor/512x512/apps/actioncraft.png", "644"],
+    ["README.md", "usr/share/doc/actioncraft/README.md", "644"],
+    ["USER_MANUAL.md", "usr/share/doc/actioncraft/USER_MANUAL.md", "644"],
+]
+
+# cargo generate-rpm  ->  target/generate-rpm/actioncraft-<ver>-1.<arch>.rpm
+[package.metadata.generate-rpm]
+license = "GPL-3.0-or-later"
+summary = "Articulated 5.5-inch action figure maker for 3D printing"
+assets = [
+    { source = "target/release/actioncraft", dest = "/usr/bin/actioncraft", mode = "755" },
+    { source = "packaging/linux/actioncraft.desktop", dest = "/usr/share/applications/actioncraft.desktop", mode = "644" },
+    { source = "packaging/icons/actioncraft-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/actioncraft.png", mode = "644" },
+    { source = "packaging/icons/actioncraft-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/actioncraft.png", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/actioncraft/README.md", mode = "644", doc = true },
+    { source = "USER_MANUAL.md", dest = "/usr/share/doc/actioncraft/USER_MANUAL.md", mode = "644", doc = true },
+]
+[package.metadata.generate-rpm.requires]
+gtk3 = "*"
+libxkbcommon = "*"

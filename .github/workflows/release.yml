@@ -1,7 +1,8 @@
 name: Release
 
-# Push a tag like v0.3.0 to build Windows, macOS and Linux downloads
-# and attach them to a GitHub release.
+# Push a version tag (e.g. `git tag v0.4.0 && git push origin v0.4.0`) to build every installer and
+# attach them to a GitHub release. Can also be run by hand (Actions -> Release -> Run workflow) to test
+# the packaging without publishing.
 on:
   push:
     tags: ["v*"]
@@ -10,40 +11,134 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  build:
+  windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            name: windows-x64
-          - os: ubuntu-latest
-            name: linux-x64
-          - os: macos-latest
-            name: macos-arm64
-    runs-on: ${{ matrix.os }}
+          - { target: x86_64-pc-windows-msvc, arch: x64 }
+          - { target: i686-pc-windows-msvc, arch: x86 }
+          - { target: aarch64-pc-windows-msvc, arch: arm64 }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - name: Linux packages
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgtk-3-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
-      - run: cargo test --release
-      - run: cargo build --release
-      - name: Package
-        shell: bash
+        with:
+          key: ${{ matrix.target }}
+      - name: Install WiX (msi) and NSIS (exe installer)
+        shell: pwsh
         run: |
-          mkdir -p dist/ActionCraft
-          cp README.md LICENSE dist/ActionCraft/
-          if [ -f target/release/actioncraft.exe ]; then cp target/release/actioncraft.exe dist/ActionCraft/ActionCraft.exe; else cp target/release/actioncraft dist/ActionCraft/ActionCraft; fi
-          cd dist
-          if [ "${{ runner.os }}" = "Windows" ]; then 7z a ../ActionCraft-${{ github.ref_name }}-${{ matrix.name }}.zip ActionCraft; else tar czf ../ActionCraft-${{ github.ref_name }}-${{ matrix.name }}.tar.gz ActionCraft; fi
+          dotnet tool install --global wix --version 5.0.2
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - name: Build and package
+        shell: pwsh
+        run: ./scripts/build.ps1 -Target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: |
+            dist/*.zip
+            dist/*.msi
+            dist/*-setup.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS ${{ matrix.label }}
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, label: apple-silicon }
+          - { target: x86_64-apple-darwin, label: intel }
+          - { target: universal-apple-darwin, label: universal }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build and package
+        run: bash scripts/build.sh ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.label }}
+          path: |
+            dist/*.dmg
+            dist/*-app.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, arch: x86_64 }
+          - { runner: ubuntu-22.04-arm, arch: aarch64 }
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev pkg-config file desktop-file-utils
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-${{ matrix.arch }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+      - name: Build and package (.AppImage .deb .rpm .tar.gz)
+        run: bash scripts/build.sh
+      - name: Keep one copy of the PKGBUILD
+        if: matrix.arch != 'x86_64'
+        run: rm -f dist/PKGBUILD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.rpm
+            dist/*.tar.gz
+            dist/PKGBUILD
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: |
-            ActionCraft-*.zip
-            ActionCraft-*.tar.gz
+          files: dist/*
           generate_release_notes: true
+          body: |
+            **Downloads** — pick the file for your computer:
+            - **Windows 10/11:** `windows-x64` (most PCs), `windows-x86` (32-bit), `windows-arm64` (Snapdragon/ARM). `.msi` or `-setup.exe` installs it; `-portable.zip` runs without installing.
+            - **macOS:** `macos-universal.dmg` works on every Mac; `apple-silicon` / `intel` are smaller. First launch: right-click the app → **Open** (it isn't notarised).
+            - **Linux:** `.AppImage` runs on any distro (`chmod +x`, needs FUSE 2), or `.deb` (Ubuntu/Debian/Mint/Zorin), `.rpm` (Fedora/RHEL/openSUSE), `.tar.gz`, and an Arch `PKGBUILD`.
+
+            ActionCraft uses your own **Blender** (4.2 or newer) in the background; it isn't included. Install it from blender.org.
+
+            New here? The plain-language **[User Manual](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/USER_MANUAL.md)** walks through every step. It's also inside the app: click **?** (or press F1).

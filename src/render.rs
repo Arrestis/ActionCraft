@@ -136,16 +136,66 @@ pub fn part_transforms(model: &Model, explode: f32) -> Vec<Xf> {
     let (lo, hi) = model.bounds();
     let mc = scale(add(lo, hi), 0.5);
     let size = length(sub(hi, lo)).max(1.0);
-    (0..n)
-        .map(|i| {
-            let mut x = solve(i, model, &mut out, 0);
-            if explode > 0.0 {
-                let dir = normalize(sub(model.parts[i].centroid(), mc));
-                x.t = add(x.t, scale(dir, explode * size * 0.35));
+    let mut xs: Vec<Xf> = (0..n).map(|i| solve(i, model, &mut out, 0)).collect();
+    if explode > 0.0 {
+        let offs = explode_offsets(model, &xs, explode * size * 0.14, mc, explode * size * 0.35);
+        for (x, o) in xs.iter_mut().zip(offs) {
+            x.t = add(x.t, o);
+        }
+    }
+    xs
+}
+
+/// Explode along the anatomy: every limb piece slides out along its own joint axis (added up the
+/// chain, so a hand moves with its forearm), and separate hardware (disc inserts, knuckles, pins)
+/// sits halfway between the two parts it joins, so pegs and sockets stay lined up.
+/// Parts with no joint information fall back to moving straight out from the centre.
+fn explode_offsets(model: &Model, xs: &[Xf], step: f32, centre: V3, radial: f32) -> Vec<V3> {
+    let n = model.parts.len();
+    let has_tree = model.parts.iter().any(|p| p.parent.is_some());
+    let mut off: Vec<Option<V3>> = vec![None; n];
+    fn walk(i: usize, model: &Model, xs: &[Xf], step: f32, off: &mut Vec<Option<V3>>, depth: usize) -> V3 {
+        if let Some(o) = off[i] {
+            return o;
+        }
+        let p = &model.parts[i];
+        let o = match p.parent {
+            Some(q) if q < model.parts.len() && q != i && depth < 64 => {
+                let axis = xs[i].rot(normalize(sub(p.centroid(), p.pivot)));
+                add(walk(q, model, xs, step, off, depth + 1), scale(axis, step))
             }
-            x
-        })
-        .collect()
+            _ => [0.0; 3],
+        };
+        off[i] = Some(o);
+        o
+    }
+    for i in 0..n {
+        if model.parts[i].parent.is_some() {
+            walk(i, model, xs, step, &mut off, 0);
+        }
+    }
+    let mut result = vec![[0.0f32; 3]; n];
+    for i in 0..n {
+        let p = &model.parts[i];
+        if p.parent.is_some() {
+            result[i] = off[i].unwrap_or([0.0; 3]);
+            continue;
+        }
+        // hardware made for a joint is named after the limb piece it belongs to
+        let owner = (0..n)
+            .filter(|&j| j != i && p.name.len() > model.parts[j].name.len() && p.name.starts_with(&format!("{} ", model.parts[j].name)))
+            .max_by_key(|&j| model.parts[j].name.len());
+        result[i] = match owner {
+            Some(j) => {
+                let child = off[j].unwrap_or([0.0; 3]);
+                let parent = model.parts[j].parent.and_then(|q| off.get(q).copied().flatten()).unwrap_or([0.0; 3]);
+                scale(add(child, parent), 0.5)
+            }
+            None if has_tree => [0.0; 3],
+            None => scale(normalize(sub(p.centroid(), centre)), radial),
+        };
+    }
+    result
 }
 
 pub struct DrawOptions {
@@ -157,6 +207,10 @@ pub struct DrawOptions {
     pub joint_marker: Option<V3>,
     pub brush: Option<(V3, f32)>,
     pub ghosts: Vec<Ghost>,
+    /// Cutaway section plane (point, normal): everything on the normal side is hidden.
+    pub section: Option<(V3, V3)>,
+    /// Smooth (per-vertex) shading instead of flat facets.
+    pub smooth: bool,
 }
 
 /// A suggested cut plane + joint marker shown before it is applied.
@@ -193,7 +247,7 @@ pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Opti
     struct Tri {
         depth: f32,
         p: [Pos2; 3],
-        color: Color32,
+        color: [Color32; 3],
     }
     let mut tris: Vec<Tri> = Vec::new();
     let mut lines: Vec<[Pos2; 2]> = Vec::new();
@@ -205,6 +259,12 @@ pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Opti
         let xf = xfs[pi];
         let world: Vec<V3> = part.positions.iter().map(|p| xf.apply(*p)).collect();
         let proj: Vec<Option<(Pos2, f32)>> = world.iter().map(|p| view.project(*p)).collect();
+        // smooth shading: per-vertex normals (rotated with the part) so curved and sculpted surfaces look round
+        let vnormals: Vec<V3> = if opt.smooth && opt.shading == Shading::Solid && opt.section.is_none() {
+            part.vertex_normals().into_iter().map(|n| xf.rot(n)).collect()
+        } else {
+            Vec::new()
+        };
         let base = if Some(pi) == opt.selected {
             [255, 196, 90]
         } else if opt.highlight.contains(&pi) {
@@ -213,6 +273,48 @@ pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Opti
             part.color
         };
         for t in &part.tris {
+            // cutaway section: drop what is in front of the plane, clip what crosses it,
+            // and show the inside surfaces in a darker "interior" shade
+            if let Some((sp, sn)) = opt.section {
+                let w = [world[t[0] as usize], world[t[1] as usize], world[t[2] as usize]];
+                let d = w.map(|p| dot(sub(p, sp), sn));
+                if d.iter().all(|&x| x > 0.0) {
+                    continue;
+                }
+                let n = normalize(cross(sub(w[1], w[0]), sub(w[2], w[0])));
+                let facing = dot(n, sub(view.eye, w[0]));
+                let inside = facing < 0.0;
+                let k = if inside { 0.42 } else { 0.26 + dot(n, light_key).max(0.0) * 0.72 + dot(n, light_fill).max(0.0) * 0.22 };
+                let rgb = if inside { [200u8, 70, 60] } else { base };
+                let color = Color32::from_rgb(((rgb[0] as f32) * k).min(255.0) as u8, ((rgb[1] as f32) * k).min(255.0) as u8, ((rgb[2] as f32) * k).min(255.0) as u8);
+                // Sutherland-Hodgman clip against the plane (keep d <= 0)
+                let mut poly: Vec<V3> = Vec::with_capacity(4);
+                for i in 0..3 {
+                    let (p, q, dp, dq) = (w[i], w[(i + 1) % 3], d[i], d[(i + 1) % 3]);
+                    if dp <= 0.0 {
+                        poly.push(p);
+                    }
+                    if (dp <= 0.0) != (dq <= 0.0) {
+                        poly.push(lerp(p, q, dp / (dp - dq)));
+                    }
+                }
+                let pr: Vec<Option<(Pos2, f32)>> = poly.iter().map(|p| view.project(*p)).collect();
+                if pr.iter().any(|p| p.is_none()) || poly.len() < 3 {
+                    continue;
+                }
+                drawn += 1;
+                for i in 1..poly.len() - 1 {
+                    let (a, b, c) = (pr[0].unwrap(), pr[i].unwrap(), pr[i + 1].unwrap());
+                    if opt.shading == Shading::Wireframe {
+                        lines.push([a.0, b.0]);
+                        lines.push([b.0, c.0]);
+                        lines.push([c.0, a.0]);
+                    } else {
+                        tris.push(Tri { depth: (a.1 + b.1 + c.1) / 3.0, p: [a.0, b.0, c.0], color: [color; 3] });
+                    }
+                }
+                continue;
+            }
             let (Some(a), Some(b), Some(c)) = (proj[t[0] as usize], proj[t[1] as usize], proj[t[2] as usize]) else { continue };
             drawn += 1;
             if opt.shading == Shading::Wireframe {
@@ -230,11 +332,21 @@ pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Opti
             let ndl = dot(n, light_key).max(0.0) * 0.72 + dot(n, light_fill).max(0.0) * 0.22;
             let rim = (1.0 - (facing / length(sub(view.eye, wa)).max(1e-3)).abs()).powi(3) * 0.18;
             let k = 0.26 + ndl + rim;
-            let col = |c: u8| ((c as f32 * k).min(255.0)) as u8;
+            let col = |c: u8, k: f32| ((c as f32 * k).min(255.0)) as u8;
             let color = if opt.shading == Shading::XRay {
-                Color32::from_rgba_unmultiplied(col(base[0]), col(base[1]), col(base[2]), 70)
+                [Color32::from_rgba_unmultiplied(col(base[0], k), col(base[1], k), col(base[2], k), 70); 3]
+            } else if !vnormals.is_empty() {
+                let shade = |vi: u32| {
+                    // keep hard edges (box corners, cut caps) crisp: smooth only where the surface is curved
+                    let vn = if dot(vnormals[vi as usize], n) > 0.8 { vnormals[vi as usize] } else { n };
+                    let wv = world[vi as usize];
+                    let f = dot(vn, normalize(sub(view.eye, wv)));
+                    let k = 0.26 + dot(vn, light_key).max(0.0) * 0.72 + dot(vn, light_fill).max(0.0) * 0.22 + (1.0 - f.abs()).powi(3) * 0.18;
+                    Color32::from_rgb(col(base[0], k), col(base[1], k), col(base[2], k))
+                };
+                [shade(t[0]), shade(t[1]), shade(t[2])]
             } else {
-                Color32::from_rgb(col(base[0]), col(base[1]), col(base[2]))
+                [Color32::from_rgb(col(base[0], k), col(base[1], k), col(base[2], k)); 3]
             };
             tris.push(Tri { depth: (a.1 + b.1 + c.1) / 3.0, p: [a.0, b.0, c.0], color });
             if opt.shading == Shading::XRay {
@@ -249,8 +361,8 @@ pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Opti
             painter.add(Shape::mesh(std::mem::take(&mut mesh)));
         }
         let i = mesh.vertices.len() as u32;
-        for p in t.p {
-            mesh.colored_vertex(p, t.color);
+        for k in 0..3 {
+            mesh.colored_vertex(t.p[k], t.color[k]);
         }
         mesh.add_triangle(i, i + 1, i + 2);
     }

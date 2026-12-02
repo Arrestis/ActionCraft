@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ActionCraft Windows Installer (WiX Toolset v4/v5).
+  Build:  wix build packaging/windows/actioncraft.wxs -arch x64|x86|arm64
+            -d Version=0.4.0 -d BinDir=<folder with ActionCraft.exe> -d RepoDir=<repo root> -o ActionCraft.msi
+  Blender is not bundled: ActionCraft finds the user's own Blender at start-up (or they pick it).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="ActionCraft"
+           Manufacturer="ActionCraft contributors"
+           Version="$(var.Version)"
+           UpgradeCode="6B1F4C2E-8A3D-4E57-9C61-2F0A7D5E9B14"
+           Scope="perMachine"
+           Compressed="yes">
+    <SummaryInformation Description="ActionCraft - articulated action figure maker for 3D printing" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of ActionCraft is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="ActionCraftIcon" SourceFile="$(var.RepoDir)\packaging\icons\actioncraft.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ActionCraftIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Arrestis/ActionCraft" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="ActionCraft" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component>
+        <File Id="ActionCraftExe" Source="$(var.BinDir)\ActionCraft.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="ActionCraft"
+                    Description="Articulated action figure maker" WorkingDirectory="INSTALLFOLDER"
+                    Icon="ActionCraftIcon" Advertise="yes" />
+        </File>
+      </Component>
+      <Component>
+        <File Source="$(var.RepoDir)\LICENSE" Name="LICENSE.txt" />
+      </Component>
+      <Component>
+        <File Source="$(var.RepoDir)\README.md" />
+      </Component>
+      <Component>
+        <File Source="$(var.RepoDir)\USER_MANUAL.md" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="ActionCraft" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+    </Feature>
+  </Package>
+</Wix>

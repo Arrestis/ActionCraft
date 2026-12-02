@@ -1,31 +1,12 @@
-name: Build
+name: Build (retired)
 
+# Replaced by ci.yml (pull requests / main) and release.yml (version tags).
+# This file only stays so nothing runs twice; it is safe to delete.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  note:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Linux packages
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgtk-3-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
-      - run: cargo build --release
-      - run: cargo test --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: actioncraft-${{ runner.os }}
-          path: |
-            target/release/actioncraft
-            target/release/actioncraft.exe
-          if-no-files-found: ignore
+      - run: echo "Use the CI or Release workflows instead."

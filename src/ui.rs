@@ -52,6 +52,7 @@ impl eframe::App for App {
         ctx.request_repaint();
         self.poll_blender();
         self.poll_brain();
+        self.xform_keys(ctx);
         let (undo, redo, frame_key) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             (
@@ -91,6 +92,8 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(18, 20, 26))).show(ctx, |ui| self.viewport(ui));
 
         self.brain_window(ctx);
+        self.manual_window(ctx);
+        self.template_window(ctx);
         self.handle_screenshot(ctx);
     }
 }
@@ -113,6 +116,13 @@ impl App {
                     self.save_config();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let help = egui::Button::new(RichText::new(" ? ").size(16.0).strong().color(if self.manual.open { Color32::BLACK } else { Color32::WHITE }))
+                        .fill(if self.manual.open { ACCENT } else { Color32::from_rgb(52, 56, 68) })
+                        .corner_radius(12.0);
+                    if ui.add(help).on_hover_text("Help / User Manual (F1): step-by-step guide, works offline").clicked() {
+                        self.manual.open = !self.manual.open;
+                    }
+                    ui.separator();
                     let brain_label = if self.brain_task.is_some() { "💡 AI Brain (working…)" } else { "💡 AI Brain" };
                     if ui.selectable_label(self.brain_open, RichText::new(brain_label).strong()).on_hover_text("Download free offline AI agents that make 3D models from pictures").clicked() {
                         self.brain_open = !self.brain_open;
@@ -169,7 +179,7 @@ impl App {
                     ui.label(RichText::new(msg).color(*c));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new("GPL-3.0 · v0.3").color(Color32::from_gray(120)));
+                    ui.label(RichText::new(concat!("GPL-3.0 · v", env!("CARGO_PKG_VERSION"))).color(Color32::from_gray(120)));
                     if let Some(m) = &self.model {
                         let (lo, hi) = m.bounds();
                         ui.label(format!("{:.1} × {:.1} × {:.1} mm · {} triangles", hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], m.tri_count()));
@@ -265,42 +275,9 @@ impl App {
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let sculpting = self.tab == Tab::Sculpt && self.brush_on;
         let alt = ui.input(|i| i.modifiers.alt);
-        // suggested-joint markers: click to select, drag to move
-        let ghost_mode = matches!(self.tab, Tab::Cut | Tab::Joints) && !self.suggestions.is_empty() && !sculpting;
-        let mut ghost_clicked = false;
-        if ghost_mode {
-            let v0 = self.cam.view(rect);
-            let nearest = |p: egui::Pos2, s: &Self| {
-                s.suggestions.iter().enumerate().filter_map(|(i, g)| v0.project(g.point).map(|q| (i, (q.0 - p).length()))).filter(|x| x.1 < 14.0).min_by(|a, b| a.1.partial_cmp(&b.1).unwrap()).map(|x| x.0)
-            };
-            if resp.drag_started_by(egui::PointerButton::Primary) {
-                if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
-                    self.drag_sugg = nearest(p, self);
-                    if self.drag_sugg.is_some() {
-                        self.sugg_sel = self.drag_sugg;
-                    }
-                }
-            }
-            if resp.clicked() {
-                if let Some(i) = resp.interact_pointer_pos().and_then(|p| nearest(p, self)) {
-                    self.sugg_sel = Some(i);
-                    ghost_clicked = true;
-                }
-            }
-            if let Some(i) = self.drag_sugg {
-                if resp.dragged_by(egui::PointerButton::Primary) && i < self.suggestions.len() {
-                    let d = resp.drag_delta();
-                    let depth = mesh::dot(mesh::sub(self.suggestions[i].point, v0.eye), v0.fwd).max(1.0);
-                    let k = depth / v0.focal;
-                    let s = &mut self.suggestions[i];
-                    s.point = mesh::add(s.point, mesh::add(mesh::scale(v0.right, d.x * k), mesh::scale(v0.up, -d.y * k)));
-                }
-            }
-        }
-        if !resp.dragged() {
-            self.drag_sugg = None;
-        }
-        if resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && self.drag_sugg.is_none() {
+        // joints and cut planes: click to select, drag the gizmo handles (camera orbit is off while dragging one)
+        let ghost_clicked = self.xform_viewport(ui, &resp, rect, sculpting);
+        if resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && self.xdrag.is_none() {
             let d = resp.drag_delta();
             self.cam.yaw -= d.x * 0.4;
             self.cam.pitch = (self.cam.pitch + d.y * 0.4).clamp(-89.0, 89.0);
@@ -321,14 +298,21 @@ impl App {
         if let (Some(pos), Some(model)) = (hover, &self.model) {
             if sculpting || (resp.clicked() && !ghost_clicked) {
                 let xfs = render::part_transforms(model, self.explode);
-                let mut posed = model.clone();
-                for (i, p) in posed.parts.iter_mut().enumerate() {
-                    for v in p.positions.iter_mut() {
-                        *v = xfs[i].apply(*v);
-                    }
-                }
                 let (o, d) = view.ray(pos);
-                match mesh::raycast(&posed, o, d) {
+                // rest pose: ray-cast the model directly (no copy) so brushes stay responsive on big meshes
+                let rest = self.explode == 0.0 && model.parts.iter().all(|p| p.pose == [0.0; 3]);
+                let hit = if rest {
+                    mesh::raycast(model, o, d)
+                } else {
+                    let mut posed = model.clone();
+                    for (i, p) in posed.parts.iter_mut().enumerate() {
+                        for v in p.positions.iter_mut() {
+                            *v = xfs[i].apply(*v);
+                        }
+                    }
+                    mesh::raycast(&posed, o, d)
+                };
+                match hit {
                     Some((pi, hit)) => {
                         if resp.clicked() && !sculpting {
                             self.selected = if self.selected == Some(pi) { None } else { Some(pi) };
@@ -341,14 +325,13 @@ impl App {
                                     self.stroke = true;
                                 }
                                 let local = inverse_apply(&xfs[pi], hit);
-                                let (brush, r, s, inv, sym) = (self.brush, self.radius, self.strength * 0.35, self.invert, self.symmetry);
-                                if let Some(m) = self.model.as_mut() {
-                                    mesh::apply_brush(&mut m.parts[pi], local, brush, r, s, inv);
-                                    if sym && local[0].abs() > r * 0.5 {
-                                        let mirror = [-local[0], local[1], local[2]];
-                                        for p in m.parts.iter_mut().filter(|p| p.visible) {
-                                            mesh::apply_brush(p, mirror, brush, r, s, inv);
-                                        }
+                                // space dabs along the stroke (an eighth of the brush) so holding still doesn't keep piling up
+                                let spaced = self.last_dab.map(|p| mesh::length(mesh::sub(p, local)) >= self.radius * 0.125).unwrap_or(true);
+                                if spaced {
+                                    self.last_dab = Some(local);
+                                    let (brush, r, s, inv, sym) = (self.brush, self.radius, self.strength * 0.35, self.invert, self.symmetry);
+                                    if let Some(m) = self.model.as_mut() {
+                                        mesh::sculpt_dab(m, pi, local, brush, r, s, inv, sym);
                                     }
                                 }
                             }
@@ -364,14 +347,17 @@ impl App {
         }
         if self.stroke && !resp.dragged() {
             self.stroke = false;
+            self.last_dab = None;
             self.manifold = self.model.as_ref().map(|m| m.manifold_report());
         }
 
         let painter = ui.painter_at(rect);
         let cut_plane = (self.tab == Tab::Cut).then_some((self.cut_point, self.cut_normal));
         let joint_marker = if self.tab == Tab::Joints { self.selected.and_then(|s| self.joint_list().into_iter().find(|j| j.1 == s)).map(|j| j.2) } else { None };
-        let opts = DrawOptions { shading: self.shading, explode: self.explode, selected: self.selected, highlight: self.collisions.clone(), cut_plane, joint_marker, brush: self.brush_hover, ghosts: self.ghosts() };
+        let opts = DrawOptions { shading: self.shading, explode: self.explode, selected: self.selected, highlight: self.collisions.clone(), cut_plane, joint_marker, brush: self.brush_hover, ghosts: vec![], section: self.section_plane(), smooth: self.smooth_shading };
         let drawn = render::draw_scene(&painter, &self.cam, rect, self.model.as_ref(), &opts);
+        self.draw_joint_overlays(&painter, &view);
+        self.draw_xform_overlays(&painter, &view);
 
         // overlay toolbar
         let bar = egui::Rect::from_min_size(rect.left_top() + egui::vec2(10.0, 8.0), egui::vec2(rect.width() - 20.0, 30.0));

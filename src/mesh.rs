@@ -124,15 +124,35 @@ impl Part {
 
     /// Merge vertices closer than `eps` so the surface is connected.
     pub fn weld(&mut self, eps: f32) {
-        let inv = 1.0 / eps.max(1e-6);
-        let mut map: HashMap<[i64; 3], u32> = HashMap::new();
+        // grid hash that also looks in the neighbouring cells, so two points a hair apart on either
+        // side of a cell boundary still merge
+        let eps = eps.max(1e-6);
+        let inv = 1.0 / eps;
+        let mut map: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
         let mut remap = Vec::with_capacity(self.positions.len());
-        let mut out = Vec::new();
+        let mut out: Vec<V3> = Vec::new();
         for p in &self.positions {
-            let key = [(p[0] * inv).round() as i64, (p[1] * inv).round() as i64, (p[2] * inv).round() as i64];
-            let idx = *map.entry(key).or_insert_with(|| {
+            let key = [(p[0] * inv).floor() as i64, (p[1] * inv).floor() as i64, (p[2] * inv).floor() as i64];
+            let mut found = None;
+            'search: for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let Some(list) = map.get(&[key[0] + dx, key[1] + dy, key[2] + dz]) {
+                            for &i in list {
+                                if length(sub(out[i as usize], *p)) <= eps {
+                                    found = Some(i);
+                                    break 'search;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let idx = found.unwrap_or_else(|| {
                 out.push(*p);
-                (out.len() - 1) as u32
+                let i = (out.len() - 1) as u32;
+                map.entry(key).or_default().push(i);
+                i
             });
             remap.push(idx);
         }
@@ -161,6 +181,34 @@ impl Part {
             return;
         }
         self.tris.retain(|t| count.get(&key(t)).copied().unwrap_or(0) < 2);
+    }
+
+    /// Subdivide, then relax only the curved areas (Taubin smoothing, which doesn't shrink),
+    /// so round shapes get rounder while box edges and cut faces stay sharp.
+    pub fn smooth_subdivide(&mut self) {
+        self.weld(1e-4);
+        self.subdivide();
+        let normals = self.vertex_normals();
+        let nb = self.neighbours();
+        let curved: Vec<bool> = (0..self.positions.len())
+            .map(|i| !nb[i].is_empty() && nb[i].iter().all(|&j| dot(normals[i], normals[j as usize]) > 0.82))
+            .collect();
+        for _ in 0..3 {
+            for factor in [0.5f32, -0.53] {
+                let old = self.positions.clone();
+                for i in 0..old.len() {
+                    if !curved[i] {
+                        continue;
+                    }
+                    let mut avg = [0.0; 3];
+                    for &j in &nb[i] {
+                        avg = add(avg, old[j as usize]);
+                    }
+                    avg = scale(avg, 1.0 / nb[i].len() as f32);
+                    self.positions[i] = add(old[i], scale(sub(avg, old[i]), factor));
+                }
+            }
+        }
     }
 
     /// Loop-free midpoint subdivision (each triangle becomes four).
@@ -701,7 +749,10 @@ pub fn cut_part(part: &Part, point: V3, normal: V3) -> Option<(Part, Part)> {
         let a = t[lone];
         let b = t[(lone + 1) % 3];
         let c = t[(lone + 2) % 3];
+        // always computed from the lower vertex index, so the two triangles sharing an edge
+        // get bit-identical crossing points (otherwise tiny float differences leave open edges)
         let interp = |i: u32, j: u32| {
+            let (i, j) = if i < j { (i, j) } else { (j, i) };
             let pi = part.positions[i as usize];
             let pj = part.positions[j as usize];
             let ti = d[i as usize] / (d[i as usize] - d[j as usize]);
@@ -789,7 +840,7 @@ enum VertKey {
     Edge(u32, u32, V3),
 }
 
-fn chain_loops(segs: &[(V3, V3)]) -> Vec<Vec<V3>> {
+pub fn chain_loops(segs: &[(V3, V3)]) -> Vec<Vec<V3>> {
     let key = |p: V3| [(p[0] * 1e4).round() as i64, (p[1] * 1e4).round() as i64, (p[2] * 1e4).round() as i64];
     let mut adj: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
     for (i, s) in segs.iter().enumerate() {
@@ -878,10 +929,55 @@ impl Brush {
     pub fn label(self) -> &'static str {
         match self {
             Brush::Smooth => "Smooth",
-            Brush::PushPull => "Push / Pull",
+            Brush::PushPull => "Push / Pull (Inflate)",
             Brush::Flatten => "Flatten / Trim",
             Brush::Crease => "Crease / Sharpen",
         }
+    }
+}
+
+/// One sculpt dab on part `pi` at `hit` (part space), plus the X-mirrored dab when symmetry is on.
+/// The mirror dab goes to every visible part, so it lands on the matching limb on the other side.
+#[allow(clippy::too_many_arguments)]
+pub fn sculpt_dab(model: &mut Model, pi: usize, hit: V3, brush: Brush, radius: f32, strength: f32, invert: bool, symmetry: bool) {
+    if pi >= model.parts.len() {
+        return;
+    }
+    apply_brush(&mut model.parts[pi], hit, brush, radius, strength, invert);
+    if symmetry && hit[0].abs() > radius * 0.5 {
+        let mirror = [-hit[0], hit[1], hit[2]];
+        for p in model.parts.iter_mut().filter(|p| p.visible) {
+            apply_brush(p, mirror, brush, radius, strength, invert);
+        }
+    }
+}
+
+/// Undo / redo history of whole-model snapshots.
+#[derive(Default)]
+pub struct History {
+    pub undo: Vec<Model>,
+    pub redo: Vec<Model>,
+}
+
+impl History {
+    pub const LIMIT: usize = 40;
+    /// Remember `current` before a change.
+    pub fn push(&mut self, current: &Model) {
+        self.undo.push(current.clone());
+        if self.undo.len() > Self::LIMIT {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+    pub fn undo(&mut self, current: Model) -> Option<Model> {
+        let prev = self.undo.pop()?;
+        self.redo.push(current);
+        Some(prev)
+    }
+    pub fn redo(&mut self, current: Model) -> Option<Model> {
+        let next = self.redo.pop()?;
+        self.undo.push(current);
+        Some(next)
     }
 }
 
@@ -998,5 +1094,91 @@ mod tests {
         let back = load_obj(&obj).unwrap();
         assert_eq!(back.parts.len(), fig.parts.len());
         assert!(back.manifold_report().is_watertight());
+    }
+
+    /// A dense sphere (subdivided ellipsoid) to sculpt on.
+    fn ball() -> Part {
+        let mut p = make_ellipsoid([0.0, 0.0, 0.0], [10.0, 10.0, 10.0], 32, 16);
+        p.weld(1e-4);
+        p.subdivide();
+        p
+    }
+
+    fn radius_at(p: &Part, dir: V3) -> f32 {
+        // distance from the centre of the vertex closest to direction `dir`
+        let d = normalize(dir);
+        p.positions.iter().max_by(|a, b| dot(normalize(**a), d).partial_cmp(&dot(normalize(**b), d)).unwrap()).map(|v| length(*v)).unwrap()
+    }
+
+    #[test]
+    fn brushes_change_the_surface_as_expected() {
+        let top = [0.0, 10.0, 0.0];
+        // push/pull (inflate) moves the surface outward, inverted moves it inward
+        let mut p = ball();
+        apply_brush(&mut p, top, Brush::PushPull, 4.0, 0.5, false);
+        assert!(radius_at(&p, top) > 10.1, "inflate");
+        let mut p = ball();
+        apply_brush(&mut p, top, Brush::PushPull, 4.0, 0.5, true);
+        assert!(radius_at(&p, top) < 9.9, "deflate");
+        // flatten pulls the dome toward a plane: the top comes down
+        let mut p = ball();
+        for _ in 0..5 {
+            apply_brush(&mut p, top, Brush::Flatten, 5.0, 0.8, false);
+        }
+        assert!(radius_at(&p, top) < 9.9, "flatten");
+        // crease pulls the surface in under the brush
+        let mut p = ball();
+        apply_brush(&mut p, top, Brush::Crease, 4.0, 0.8, false);
+        assert!(radius_at(&p, top) < 10.0, "crease");
+        // smooth removes a spike
+        let mut p = ball();
+        let spike = p.positions.iter().enumerate().max_by(|a, b| a.1[1].partial_cmp(&b.1[1]).unwrap()).unwrap().0;
+        p.positions[spike][1] += 3.0;
+        let before = p.positions[spike][1];
+        let tip = p.positions[spike];
+        apply_brush(&mut p, tip, Brush::Smooth, 4.0, 1.0, false);
+        assert!(p.positions[spike][1] < before - 1.0, "smooth");
+        // the far side is untouched by any brush
+        assert!((radius_at(&p, [0.0, -1.0, 0.0]) - 10.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn symmetry_mirrors_strokes_across_x() {
+        let mut m = Model { name: "sym".into(), parts: vec![ball()] };
+        let left = [7.07, 7.07, 0.0];
+        sculpt_dab(&mut m, 0, left, Brush::PushPull, 3.0, 0.6, false, true);
+        let l = radius_at(&m.parts[0], left);
+        let r = radius_at(&m.parts[0], [-7.07, 7.07, 0.0]);
+        assert!(l > 10.1 && (l - r).abs() < 0.02, "left {l} right {r}");
+        // without symmetry only one side moves
+        let mut m = Model { name: "nosym".into(), parts: vec![ball()] };
+        sculpt_dab(&mut m, 0, left, Brush::PushPull, 3.0, 0.6, false, false);
+        assert!((radius_at(&m.parts[0], [-7.07, 7.07, 0.0]) - 10.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn undo_redo_history() {
+        let mut h = History::default();
+        let a = Model { name: "a".into(), parts: vec![ball()] };
+        let mut b = a.clone();
+        b.name = "b".into();
+        let mut c = a.clone();
+        c.name = "c".into();
+        h.push(&a); // a -> b
+        h.push(&b); // b -> c
+        let cur = h.undo(c).unwrap();
+        assert_eq!(cur.name, "b");
+        let cur = h.undo(cur).unwrap();
+        assert_eq!(cur.name, "a");
+        assert!(h.undo(cur.clone()).is_none());
+        let cur = h.redo(cur).unwrap();
+        assert_eq!(cur.name, "b");
+        // a new change clears redo
+        h.push(&cur);
+        assert!(h.redo.is_empty());
+        for _ in 0..60 {
+            h.push(&cur);
+        }
+        assert_eq!(h.undo.len(), History::LIMIT);
     }
 }
