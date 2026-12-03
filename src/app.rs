@@ -46,10 +46,10 @@ pub enum Tab {
 
 pub const TABS: [(Tab, &str, &str); 5] = [
     (Tab::Pics, "📷", "1. Pics to 3D"),
-    (Tab::Sculpt, "✏", "2. Sculpt & Fix"),
-    (Tab::Cut, "✂", "3. Cut"),
-    (Tab::Joints, "🔩", "4. Add Joints"),
-    (Tab::Test, "✔", "5. Test & Export"),
+    (Tab::Sculpt, "✏", "2. Sculpt & Scale"),
+    (Tab::Cut, "✂", "3. Separate Parts"),
+    (Tab::Joints, "🔩", "4. Place Joints"),
+    (Tab::Test, "✔", "5. Relief, Pose & Export"),
 ];
 
 #[derive(Clone, PartialEq)]
@@ -122,6 +122,14 @@ pub struct App {
     pub brain_open: bool,
     /// The built-in User Manual window ("?" in the top bar, or F1).
     pub manual: crate::manual::ManualState,
+    /// Measured thickness per body part (name, triangle count) for the Body Parts Tree.
+    pub part_thick: std::collections::HashMap<(String, usize), f32>,
+    /// The part shown alone (solo) in the Body Parts Tree.
+    pub solo: Option<usize>,
+    /// Step 4: clicking a body part drops a joint on its nearest seam.
+    pub place_mode: bool,
+    /// Step 3's "one-off cuts" section is open (only then is its preview plane drawn).
+    pub oneoff_open: bool,
     pub brain_task: Option<crate::brain::Task>,
     pub brain_agent: &'static str,
     pub voxel_mm: f32,
@@ -224,6 +232,10 @@ impl App {
             sys_rx: Some(vrx),
             brain_open: false,
             manual: Default::default(),
+            part_thick: Default::default(),
+            solo: None,
+            place_mode: false,
+            oneoff_open: false,
             brain_task: None,
             brain_agent: "hunyuan2mini",
             voxel_mm: 0.35,
@@ -302,6 +314,39 @@ impl App {
             app.brain_agent = a.id;
         }
         app.load_model(mesh::test_figure(), "Test Figure ready (140 mm / 5.5 in, 16 parts)");
+        // --tab <1-5>: start on that step; --seam-joints: joints on every seam of the (separated) figure;
+        // --auto-split: load the one-piece Test Figure and show the auto-split planes (add --separate to cut)
+        {
+            let args: Vec<String> = std::env::args().collect();
+            if let Some(n) = args.iter().position(|a| a == "--tab").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<usize>().ok()) {
+                if let Some((t, _, _)) = TABS.get(n.saturating_sub(1)) {
+                    app.tab = *t;
+                }
+            }
+            if args.iter().any(|a| a == "--auto-split") {
+                let mut fig = mesh::test_figure();
+                let mut one = Part::new("Figure", [200, 180, 160]);
+                for p in &fig.parts {
+                    one.append(p);
+                }
+                fig.parts = vec![one];
+                fig.name = "Test Figure, one piece (140 mm)".into();
+                app.load_model(fig, "One-piece Test Figure");
+                app.auto_split_planes();
+                if args.iter().any(|a| a == "--separate") {
+                    app.separate_now();
+                }
+            }
+            if let Some(e) = args.iter().position(|a| a == "--explode").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f32>().ok()) {
+                app.explode = e;
+            }
+            if args.iter().any(|a| a == "--seam-joints") {
+                app.suggest_seam_joints();
+                if let Some(i) = app.suggestions.iter().position(|s| s.name() == "Elbow L") {
+                    app.select_item(Some(crate::xform::SelItem::Joint(i)));
+                }
+            }
+        }
         app.connect_blender(None);
         if std::env::args().any(|a| a == "--scan") {
             app.start_scan();
@@ -521,6 +566,10 @@ impl App {
                     }
                     self.push_undo();
                     self.load_model(new_model, &format!("Imported through Blender: {}", r.message));
+                } else if (r.tag == "startup-check" || r.tag == "check") && self.model.as_ref().map(|m| m.parts.len()) != Some(new_model.parts.len()) {
+                    // the model changed (loaded, split…) while Blender was checking the old one: keep the
+                    // current model and only report the check
+                    self.good(format!("Blender check (of the earlier model): {}", r.message));
                 } else {
                     if r.tag != "startup-check" {
                         self.push_undo();
@@ -960,14 +1009,49 @@ pub fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> Opti
     // Pieces on the limb side that are far from the plane centre stay with the body.
     let mut child = Part::new(&part.name, part.color);
     let mut body = lower;
+    let (mut near, mut far): (Vec<Part>, Vec<Part>) = (Vec::new(), Vec::new());
     for c in components(&upper) {
         let (lo, hi) = c.bounds();
         let dist = (0..3).map(|k| (lo[k] - pt[k]).max(pt[k] - hi[k]).max(0.0)).fold(0.0f32, f32::max);
         if dist <= reach {
-            child.append(&c);
+            near.push(c);
         } else {
-            body.append(&c);
+            far.push(c);
         }
+    }
+    // a separate shell pushed into a piece that goes with the limb (a thigh tube sunk into the pelvis
+    // of a figure built from overlapping shapes) goes with it too; far pieces that don't touch it (the
+    // other arm) stay with the body
+    // (or just touching it: a hand shape resting against the end of the forearm)
+    let pushed_in = |a: &Part, b: &Part| {
+        let (alo, ahi) = a.bounds();
+        let (blo, bhi) = b.bounds();
+        let touch = 0.5f32;
+        if !(0..3).all(|k| alo[k] <= bhi[k] + touch && blo[k] <= ahi[k] + touch) {
+            return false;
+        }
+        let inside = a.positions.iter().step_by(1 + a.positions.len() / 400).any(|p| point_inside(&b.positions, &b.tris, *p))
+            || b.positions.iter().step_by(1 + b.positions.len() / 400).any(|p| point_inside(&a.positions, &a.tris, *p));
+        if inside {
+            return true;
+        }
+        // touching: a vertex of one within 0.5 mm of a vertex of the other (only near the overlap box)
+        let near_b: Vec<V3> = b.positions.iter().copied().filter(|p| (0..3).all(|k| p[k] >= alo[k] - touch && p[k] <= ahi[k] + touch)).collect();
+        a.positions
+            .iter()
+            .filter(|p| (0..3).all(|k| p[k] >= blo[k] - touch && p[k] <= bhi[k] + touch))
+            .take(2000)
+            .any(|p| near_b.iter().take(20000).any(|q| length(sub(*p, *q)) <= touch))
+    };
+    loop {
+        let Some(j) = far.iter().position(|f| near.iter().any(|n| pushed_in(f, n))) else { break };
+        near.push(far.remove(j));
+    }
+    for c in near {
+        child.append(&c);
+    }
+    for c in far {
+        body.append(&c);
     }
     if child.tris.is_empty() {
         return None;

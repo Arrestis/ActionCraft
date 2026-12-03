@@ -12,6 +12,7 @@ mod manual;
 mod brain;
 mod brain_ui;
 mod scan_ui;
+mod separate_ui;
 mod mesh;
 mod precision_ui;
 mod render;

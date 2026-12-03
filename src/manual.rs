@@ -380,7 +380,7 @@ pub fn diagram(ui: &mut egui::Ui, name: &str) {
     let cyan = Color32::from_rgb(70, 220, 235);
     match name {
         "steps" => {
-            let names = ["1 Pics to 3D", "2 Sculpt & Fix", "3 Cut", "4 Add Joints", "5 Test & Export"];
+            let names = ["1 Pics to 3D", "2 Sculpt & Scale", "3 Separate Parts", "4 Place Joints", "5 Relief, Pose & Export"];
             let gap = 16.0;
             let bw = (width - 24.0 - gap * 4.0) / 5.0;
             for (i, n) in names.iter().enumerate() {
@@ -644,9 +644,10 @@ mod tests {
         for want in [
             "Getting Started",
             "Step 1 — Turning Pictures into a 3D Figure",
-            "Step 2 — Resizing, Standing Upright & Fixing Details",
-            "Step 3 & 4 — Placing Cuts & Moving Joints",
-            "Step 5 — Testing Movement, Hollowing & Exporting",
+            "Step 2 — Sculpting & Scaling",
+            "Step 3 — Separating the Body Parts",
+            "Step 4 — Placing & Customizing Joints",
+            "Step 5 — Relief Cuts, Posing & Exporting",
             "Quick Troubleshooting & Printing Tips",
         ] {
             assert!(titles.contains(&want), "missing {want}: {titles:?}");
@@ -663,7 +664,9 @@ mod tests {
         // search: words from the brief are found in the right chapters
         let find = |q: &str| s.iter().filter(|x| x.matches(q) > 0).map(|x| x.title.clone()).collect::<Vec<_>>();
         assert!(find("drain hole").iter().any(|t| t.starts_with("Step 5")));
-        assert!(find("0.1 mm").iter().any(|t| t.starts_with("Step 3")));
+        assert!(find("0.1 mm").iter().any(|t| t.starts_with("Step 4")));
+        assert!(find("1/5").iter().any(|t| t.starts_with("Step 4")));
+        assert!(find("body parts tree").iter().any(|t| t.starts_with("Step 3")));
         assert!(find("1.5 mm brass").iter().any(|t| t.starts_with("Quick")));
         assert!(find("find blender").iter().any(|t| t == "Getting Started"));
         // inline markup is stripped for searching

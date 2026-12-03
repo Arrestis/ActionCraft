@@ -6,7 +6,7 @@ use crate::blender::{Job, JobResult};
 use crate::brain::{self, Purpose};
 use crate::mesh::{self, *};
 use crate::settings::JointKind;
-use crate::ui::{big_button, section};
+use crate::ui::section;
 use eframe::egui::{self, Color32, RichText};
 use serde_json::json;
 use std::path::Path;
@@ -376,9 +376,8 @@ impl App {
 
     // ------------------------------------------------------------ panel
 
-    pub fn suggestions_ui(&mut self, ui: &mut egui::Ui) {
-        section(ui, "🔍 AI Anatomy Scanner");
-        ui.label(RichText::new("Finds the neck, shoulders, arms, waist, hips and legs, and suggests Character Options–style cuts and joints.").size(12.5));
+    /// Which anatomy scanner finds the landmarks for Auto-split (built-in, Blender, or an AI scanner).
+    pub fn scan_controls_ui(&mut self, ui: &mut egui::Ui) {
         egui::ComboBox::from_id_salt("scan_method").width(ui.available_width() - 8.0).selected_text(self.scan_method.label()).show_ui(ui, |ui| {
             for m in ScanMethod::ALL {
                 ui.selectable_value(&mut self.scan_method, m, m.label());
@@ -392,15 +391,17 @@ impl App {
                 self.brain_open = true;
             }
         });
-        if big_button(ui, "🔍 Scan Anatomy & Suggest Joints").clicked() {
+        if ui.button("🔍 Find landmarks with this scanner").on_hover_text("Shows the neck, shoulders, elbows, wrists, waist, hips, knees and ankles it finds; Auto-split then cuts there").clicked() {
             self.start_scan();
         }
         if let Some(s) = &self.scan_status {
             ui.label(RichText::new(s).size(12.0).color(Color32::from_rgb(150, 200, 255)));
         }
-        if self.suggestions.is_empty() {
-            return;
-        }
+    }
+
+    /// The list of joint proxies (on/off, type icon, select) with the selected joint's editor, add-joint,
+    /// swing-arc and relief options. Shared by the scanner panel and Step 4.
+    pub fn joint_list_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             for k in JointKind::ALL {
                 crate::icons::joint_icon(ui, k, 22.0, anatomy::joint_color(k));
@@ -447,14 +448,6 @@ impl App {
             ui.checkbox(&mut self.rom_relief, "Clear range of motion (anti-bind relief)")
                 .on_hover_text("Blender swings each joint through its bend and twist / swing ranges. Wherever the limb would bind on the part it fits into, that part's parents or loose armour nearby, it carves rounded relief with running clearance. It repeats until the range is free, opens hinge clevis pockets a little if they still bind, then re-checks that every part is closed and reports anything still touching");
         });
-        ui.add_space(4.0);
-        ui.label(RichText::new("Edits above are a preview: nothing is cut or rebuilt until you apply.").size(11.5).color(Color32::from_gray(150)));
-        if big_button(ui, "✅ Apply Joints (cuts + joints)").clicked() {
-            self.apply_suggestions(true);
-        }
-        if ui.button("✂ Apply Cuts only").clicked() {
-            self.apply_suggestions(false);
-        }
     }
 }
 
@@ -517,6 +510,7 @@ impl App {
         let templates = self.templates.clone();
         let fscale = self.model.as_ref().map(fig_scale).unwrap_or(1.0);
         let mut snap = false;
+        let mut align = false;
         let mut apply_one = false;
         let s = &mut self.suggestions[i];
         let before = (s.point, s.normal, s.hinge_deg, s.cut_offset);
@@ -639,17 +633,41 @@ impl App {
                     }
                 }
                 ui.label(RichText::new(format!(
-                    "Diameter {:.2} mm = 50–65% of the local limb, held to {:.1}–{:.1} mm for a 5.5\" {}",
+                    "Diameter {:.2} mm = 50–60% of the local part width, held to {:.1}–{:.1} mm for a 5.5\" {}",
                     s.diameter, cap_lo * fscale, cap_hi * fscale, s.region.label().to_lowercase()
                 )).size(11.5).color(Color32::from_gray(160)));
             }
+            // insertion depth: mm and % of the host part's thickness along the joint axis (default 1/5)
             let mut depth = s.effective_depth();
-            if ui.add(egui::Slider::new(&mut depth, 2.0..=16.0).text("Depth").suffix(" mm").fixed_decimals(2)).changed() {
-                s.depth = depth;
-            }
             ui.horizontal(|ui| {
-                if ui.button("🎯 Center in Limb").on_hover_text("Slices the limb at this joint, centres the pivot on the limb's centre line and reports the local width and wall").clicked() {
+                ui.label("Insertion depth");
+                if ui.add(egui::DragValue::new(&mut depth).range(1.0..=30.0).speed(0.05).fixed_decimals(2).suffix(" mm")).changed() {
+                    s.depth = depth;
+                }
+                for (txt, step) in [("−0.1", -0.1f32), ("+0.1", 0.1)] {
+                    if ui.small_button(txt).clicked() {
+                        s.depth = (depth + step).max(1.0);
+                    }
+                }
+            });
+            if s.host_len > 0.0 {
+                let mut pct = 100.0 * s.effective_depth() / s.host_len;
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Slider::new(&mut pct, 5.0..=60.0).text("% of part thickness").suffix("%").fixed_decimals(0)).changed() {
+                        s.depth = (pct / 100.0 * s.host_len).max(1.0);
+                    }
+                    if ui.small_button("1/5").on_hover_text("Back to the 1/5 (20%) rule").clicked() {
+                        s.depth = anatomy::fifth_depth(s.host_len);
+                    }
+                });
+                ui.label(RichText::new(format!("Host part is {:.1} mm thick along the joint axis; 1/5 = {:.2} mm", s.host_len, anatomy::fifth_depth(s.host_len))).size(11.5).color(Color32::from_gray(160)));
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("🎯 Snap to Part Center").on_hover_text("Slices the body part at this joint, moves the pivot to the exact middle of that part's cross-section, re-sizes the joint and reports the width and wall").clicked() {
                     snap = true;
+                }
+                if ui.button("↕ Align to Limb Axis").on_hover_text("Points the joint along the body part's own long axis").clicked() {
+                    align = true;
                 }
                 if ui.small_button("Flip direction").clicked() {
                     s.normal = scale(s.normal, -1.0);
@@ -659,7 +677,8 @@ impl App {
                 let col = if wall >= min_wall { OK } else { BAD };
                 ui.label(RichText::new(format!("Limb Ø {d:.1} mm · wall around the socket ≈ {wall:.2} mm (needs ≥ {min_wall:.1} mm)")).color(col));
             }
-            if ui.button("✂ Cut & build just this joint").clicked() {
+            let label = if s.parts.is_some() { "🛠 Build just this joint" } else { "✂ Cut & build just this joint" };
+            if ui.button(label).clicked() {
                 apply_one = true;
             }
         });
@@ -667,6 +686,9 @@ impl App {
         if (s.point, s.normal, s.hinge_deg, s.cut_offset) != before {
             s.locked = true;
             s.source = "hand-placed";
+        }
+        if align {
+            self.align_selected(i);
         }
         if snap {
             self.snap_selected(i, clearance);
@@ -676,10 +698,60 @@ impl App {
         }
     }
 
+    /// Align to Limb Axis: the child part's main axis for a seam joint, else the part it sits in.
+    pub fn align_selected(&mut self, i: usize) {
+        let Some(model) = &self.model else { return };
+        let s = &self.suggestions[i];
+        let part = match &s.parts {
+            Some((_, child)) => model.parts.iter().find(|p| &p.name == child),
+            None => find_target(model, s.point, s.diameter.max(4.0)).map(|ti| &model.parts[ti]),
+        };
+        let Some(part) = part else {
+            self.warn("The joint isn't on a body part. Move it onto a part first.");
+            return;
+        };
+        let mut axis = anatomy::limb_axis_toward(part, s.point);
+        if s.parts.is_none() && dot(axis, s.normal) < 0.0 {
+            axis = scale(axis, -1.0);
+        }
+        let name = part.name.clone();
+        let sm = &mut self.suggestions[i];
+        let turned = dot(normalize(sm.normal), axis).clamp(-1.0, 1.0).acos().to_degrees();
+        sm.normal = axis;
+        sm.locked = true;
+        sm.source = "hand-placed";
+        self.good(format!("Aligned to the long axis of {name} (turned {turned:.1}°)"));
+    }
+
     /// Slice the limb with the joint plane to centre the pivot, and measure the limb and walls.
     pub fn snap_selected(&mut self, i: usize, clearance: f32) {
         let Some(model) = &self.model else { return };
         let s = self.suggestions[i].clone();
+        // a joint between two separated parts: centre it in those parts' own cross-sections
+        if let Some((pa, pc)) = &s.parts {
+            let (Some(parent), Some(child)) = (model.parts.iter().find(|p| &p.name == pa), model.parts.iter().find(|p| &p.name == pc)) else {
+                self.warn(format!("The parts {pa} / {pc} are no longer in the model."));
+                return;
+            };
+            let st = self.settings().clone();
+            let fscale = fig_scale(model);
+            let (parent, child) = (parent.clone(), child.clone());
+            let sm = &mut self.suggestions[i];
+            let moved = anatomy::fit_on_seam(&child, &parent, sm, st.min_wall, clearance, fscale);
+            sm.locked = true;
+            sm.source = "hand-placed";
+            let (w, wall) = sm.measured.unwrap_or((0.0, 0.0));
+            let msg = format!(
+                "Centred in {} (moved {moved:.2} mm): part width {w:.1} mm, joint {:.2} mm, wall {wall:.2} mm, depth {:.2} mm = {:.0}% of {:.1} mm",
+                pc, sm.diameter, sm.effective_depth(), 100.0 * sm.effective_depth() / sm.host_len.max(1e-3), sm.host_len
+            );
+            if wall < st.min_wall {
+                self.warn(msg)
+            } else {
+                self.good(msg)
+            }
+            return;
+        }
         let Some(ti) = find_target(model, s.point, s.diameter.max(4.0)) else {
             self.warn("The joint isn't inside a part. Move it onto the limb first.");
             return;
@@ -818,7 +890,7 @@ pub fn measure_and_size(model: &Model, s: &mut anatomy::Suggestion, min_wall: f3
 }
 
 /// The visible part the point sits in (closest centre among parts whose box holds it).
-fn find_target(model: &Model, pt: V3, pad: f32) -> Option<usize> {
+pub fn find_target(model: &Model, pt: V3, pad: f32) -> Option<usize> {
     let mut best: Option<(usize, f32)> = None;
     for (i, part) in model.parts.iter().enumerate() {
         if !part.visible || part.tris.is_empty() {
@@ -909,17 +981,29 @@ pub fn plan_cuts_and_joints(model: &Model, suggestions: &[anatomy::Suggestion], 
     for s in order {
         // the cut is worked out from the joint itself: its pivot point and direction (plus any manual offset)
         let (cp, cn) = s.cut_plane();
-        let cut_r = if s.cut_reach > 0.0 { s.cut_reach } else { reach.max(s.diameter * 0.8) };
-        let Some(ti) = find_target(&model, cp, reach.max(s.diameter)) else {
-            plan.skipped.push(s.name());
-            continue;
+        let (ti, ci) = if let Some((pa, pc)) = &s.parts {
+            // separate-first: the parts already exist, so the joint just links them (no new cut)
+            match (model.parts.iter().position(|p| &p.name == pa), model.parts.iter().position(|p| &p.name == pc)) {
+                (Some(a), Some(b)) => (a, b),
+                _ => {
+                    plan.skipped.push(s.name());
+                    continue;
+                }
+            }
+        } else {
+            let cut_r = if s.cut_reach > 0.0 { s.cut_reach } else { reach.max(s.diameter * 0.8) };
+            let Some(ti) = find_target(&model, cp, reach.max(s.diameter)) else {
+                plan.skipped.push(s.name());
+                continue;
+            };
+            let Some(ci) = cut_into(&mut model, ti, cp, cn, cut_r) else {
+                plan.skipped.push(s.name());
+                continue;
+            };
+            let base = model.parts[ti].name.split(" (").next().unwrap_or("part").to_string();
+            model.parts[ci].name = format!("{} ({})", s.name().replace('/', "-"), base);
+            (ti, ci)
         };
-        let Some(ci) = cut_into(&mut model, ti, cp, cn, cut_r) else {
-            plan.skipped.push(s.name());
-            continue;
-        };
-        let base = model.parts[ti].name.split(" (").next().unwrap_or("part").to_string();
-        model.parts[ci].name = format!("{} ({})", s.name().replace('/', "-"), base);
         // tolerance offset for the sockets: the profile's hinge or swivel gap, held inside the material's
         // range (Resin 0.15-0.30 mm, Filament 0.25-0.45 mm)
         let (c_lo, c_hi) = (st.clearance_min.min(st.clearance_max), st.clearance_max.max(st.clearance_min));
@@ -944,9 +1028,16 @@ pub fn plan_cuts_and_joints(model: &Model, suggestions: &[anatomy::Suggestion], 
             "pin_mm": st.pin_hole,
             "min_wall_mm": st.min_wall,
             "auto_size": true,
-            // a locked (hand-placed) joint keeps its exact position; otherwise Blender centres it on the cut face
-            "recenter": !s.locked,
+            // a locked (hand-placed) joint keeps its exact position, and so does a joint between separated
+            // parts (already centred in the narrower part's own cross-section); otherwise Blender centres
+            // it on the cut face
+            "recenter": !s.locked && s.parts.is_none(),
             "hollow_bore": true,
+            // separate-first: depth is 1/5 of the host part's thickness along the joint axis, and the two
+            // parts are trimmed where they overlap at the seam before the joint is built
+            "depth_exact": s.parts.is_some(),
+            "host_len_mm": s.host_len,
+            "trim_seam": s.parts.is_some(),
         }));
         // a custom joint from My Templates replaces the built-in shape
         if let Some(t) = s.template.as_ref().and_then(|id| templates.iter().find(|t| &t.id == id)) {

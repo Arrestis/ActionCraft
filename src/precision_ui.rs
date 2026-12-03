@@ -140,6 +140,13 @@ impl App {
                 if let Some(sel) = self.pick(&view, p) {
                     self.select_item(Some(sel));
                     used_click = true;
+                } else if self.tab == Tab::Joints && self.place_mode {
+                    // click-to-place: drop a joint on the clicked body part's nearest seam
+                    let (o, d) = view.ray(p);
+                    if let Some((part, hit)) = self.model.as_ref().and_then(|m| crate::mesh::raycast(m, o, d)) {
+                        self.place_joint_at(part, hit);
+                        used_click = true;
+                    }
                 }
             }
         }

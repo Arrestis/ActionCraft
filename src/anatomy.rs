@@ -13,6 +13,8 @@ use eframe::egui::Color32;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Region {
     Neck,
+    /// Where a separate neck part meets the torso.
+    NeckBase,
     Shoulder,
     Bicep,
     Elbow,
@@ -27,7 +29,8 @@ pub enum Region {
 
 impl Region {
     /// Cut order: from the body outwards, so each cut lands on the right piece.
-    pub const ORDER: [Region; 11] = [
+    pub const ORDER: [Region; 12] = [
+        Region::NeckBase,
         Region::Neck,
         Region::Shoulder,
         Region::Bicep,
@@ -43,6 +46,7 @@ impl Region {
     pub fn label(self) -> &'static str {
         match self {
             Region::Neck => "Neck / Head",
+            Region::NeckBase => "Neck Base",
             Region::Shoulder => "Shoulder",
             Region::Bicep => "Bicep",
             Region::Elbow => "Elbow",
@@ -58,7 +62,7 @@ impl Region {
     /// Character Options–style joint for each spot.
     pub fn joint(self) -> JointKind {
         match self {
-            Region::Bicep | Region::Boot | Region::Waist | Region::Thigh => JointKind::Peg,
+            Region::Bicep | Region::Boot | Region::Waist | Region::Thigh | Region::NeckBase => JointKind::Peg,
             Region::Neck => JointKind::Ball,
             Region::Elbow | Region::Knee => JointKind::DoublePin,
             Region::Ankle => JointKind::Hinge,
@@ -73,7 +77,7 @@ impl Region {
             Region::Wrist | Region::Ankle => (3.0, 4.5),
             Region::Elbow | Region::Knee => (4.5, 6.5),
             Region::Bicep | Region::Thigh | Region::Boot => (4.0, 6.0),
-            Region::Shoulder | Region::Neck => (5.5, 8.0),
+            Region::Shoulder | Region::Neck | Region::NeckBase => (5.5, 8.0),
             Region::Waist => (5.5, 8.0),
             Region::Hip => (6.5, 9.0),
         }
@@ -136,6 +140,11 @@ pub struct Suggestion {
     pub scale_mult: f32,
     /// Socket / peg depth in mm (0 = automatic).
     pub depth: f32,
+    /// The two separated body parts this joint links (parent, child), by name. Set = the figure is
+    /// already in parts, so building the joint makes no new cut.
+    pub parts: Option<(String, String)>,
+    /// The host part's thickness along the insertion axis (mm, 0 = not measured): depth defaults to 1/5 of it.
+    pub host_len: f32,
 }
 
 impl Suggestion {
@@ -163,6 +172,8 @@ impl Suggestion {
             size_exact: false,
             scale_mult: 1.0,
             depth: 0.0,
+            parts: None,
+            host_len: 0.0,
         };
         s.rom = s.default_rom();
         s.rom2 = s.default_rom2();
@@ -278,10 +289,12 @@ impl Suggestion {
     }
 }
 
-/// Fraction of the local limb width a joint aims for (inside the 50-65% band).
-pub const FIT_FRACTION: f32 = 0.575;
+/// Fraction of the local limb width a joint aims for (inside the 50-60% band).
+pub const FIT_FRACTION: f32 = 0.55;
+/// Default insertion depth: this share (1/5) of the host part's thickness along the insertion axis.
+pub const DEPTH_FRACTION: f32 = 0.2;
 
-/// Auto joint size: 50-65% of the local limb width (aiming for 57.5%), held inside the 5.5-inch cap for
+/// Auto joint size: 50-60% of the local limb width (aiming for 55%), held inside the 5.5-inch cap for
 /// that body area (scaled to the figure's height), times the Joint Scale Multiplier, then shrunk if
 /// needed so the socket keeps the minimum wall. Returns (diameter, wall left, note).
 pub fn auto_diameter(region: Region, local_w: f32, mult: f32, min_wall: f32, clearance: f32, fig_scale: f32) -> (f32, f32, Option<String>) {
@@ -427,6 +440,254 @@ pub fn snap_to_center(part: &Part, point: V3, normal: V3, _guess_d: f32) -> Opti
         return None;
     }
     Some((add(point, add(scale(u, c2[0]), scale(v, c2[1]))), n, w))
+}
+
+/// A part's centre, main (longest) axis and length along it, from its vertices (principal axis).
+pub fn part_axis(part: &Part) -> (V3, V3, f32) {
+    // weighted by surface area (a cut face packs many vertices into one spot, which would drag a plain
+    // vertex average towards it)
+    let tris: Vec<(V3, f32)> = part
+        .tris
+        .iter()
+        .map(|t| {
+            let (a, b, c) = (part.positions[t[0] as usize], part.positions[t[1] as usize], part.positions[t[2] as usize]);
+            (scale(add(add(a, b), c), 1.0 / 3.0), 0.5 * length(cross(sub(b, a), sub(c, a))))
+        })
+        .collect();
+    let total: f32 = tris.iter().map(|t| t.1).sum::<f32>().max(1e-9);
+    let c = scale(tris.iter().fold([0.0; 3], |acc, (m, w)| add(acc, scale(*m, *w))), 1.0 / total);
+    let mut cov = [[0.0f32; 3]; 3];
+    for (m, w) in &tris {
+        let d = sub(*m, c);
+        for i in 0..3 {
+            for j in 0..3 {
+                cov[i][j] += w * d[i] * d[j];
+            }
+        }
+    }
+    // power iteration for the biggest eigenvector
+    let mut v = [0.0f32, 1.0, 0.0];
+    for _ in 0..40 {
+        let w = [dot(cov[0], v), dot(cov[1], v), dot(cov[2], v)];
+        if length(w) < 1e-12 {
+            break;
+        }
+        v = normalize(w);
+    }
+    let (lo, hi) = part.positions.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+        let t = dot(sub(*p, c), v);
+        (lo.min(t), hi.max(t))
+    });
+    (c, v, (hi - lo).max(0.0))
+}
+
+/// A part's local thickness: the narrowest width of its cross-section through the middle, across
+/// its main axis (falls back to the smallest box side).
+pub fn part_thickness(part: &Part) -> f32 {
+    if part.tris.is_empty() {
+        return 0.0;
+    }
+    let (c, axis, _) = part_axis(part);
+    if let Some((_, narrow, _)) = snap_to_center(part, c, axis, 0.0) {
+        return narrow;
+    }
+    let (lo, hi) = part.bounds();
+    (0..3).map(|k| hi[k] - lo[k]).fold(f32::MAX, f32::min)
+}
+
+/// How far the part reaches from `point` along `n` close to that line (within `radius`): the host
+/// part's thickness along the insertion axis, for the 1/5 insertion-depth rule.
+pub fn extent_along(part: &Part, point: V3, n: V3, radius: f32) -> f32 {
+    let n = normalize(n);
+    // cast a ray along the axis through the part's triangles: the farthest crossing is where it exits
+    let mut far = 0.0f32;
+    for t in &part.tris {
+        let (a, b, c) = (part.positions[t[0] as usize], part.positions[t[1] as usize], part.positions[t[2] as usize]);
+        let (e1, e2) = (sub(b, a), sub(c, a));
+        let h = cross(n, e2);
+        let det = dot(e1, h);
+        if det.abs() < 1e-12 {
+            continue;
+        }
+        let f = 1.0 / det;
+        let s = sub(point, a);
+        let u = f * dot(s, h);
+        if !(0.0..=1.0).contains(&u) {
+            continue;
+        }
+        let q = cross(s, e1);
+        let v = f * dot(n, q);
+        if v < 0.0 || u + v > 1.0 {
+            continue;
+        }
+        let dist = f * dot(e2, q);
+        if dist > far {
+            far = dist;
+        }
+    }
+    if far > 0.0 {
+        return far;
+    }
+    // the ray missed (point outside the part): use the vertices close to the line instead
+    let r2 = radius * radius;
+    part.positions
+        .iter()
+        .filter_map(|p| {
+            let d = sub(*p, point);
+            let t = dot(d, n);
+            let off = sub(d, scale(n, t));
+            (t > 0.0 && dot(off, off) <= r2).then_some(t)
+        })
+        .fold(0.0, f32::max)
+}
+
+/// Centre a joint on a seam between two separated parts: slice the child just inside its cut face,
+/// find the middle of that cross-section and put it back on the seam plane. Returns (centre, narrowest
+/// width, widest width).
+pub fn seam_center(child: &Part, point: V3, n: V3) -> Option<(V3, f32, f32)> {
+    let n = normalize(n);
+    for inset in [0.4f32, 1.0, 2.0] {
+        if let Some((c, narrow, wide)) = snap_to_center(child, add(point, scale(n, inset)), n, 0.0) {
+            let c = sub(c, scale(n, inset));
+            // a slice along a whole limb (a shoulder cut through a hanging arm) has its middle far
+            // from the joint: then the seam's own pivot is the better centre
+            if length(sub(c, point)) > 0.5 * narrow {
+                return Some((point, narrow, wide));
+            }
+            return Some((c, narrow, wide));
+        }
+    }
+    None
+}
+
+/// The joint type and body area for the seam above a separated part, from the part's name
+/// (Head, Neck, Torso/Pelvis, Upper Arm, Forearm, Hand, Thigh, Shin, Foot).
+pub fn seam_region(child_name: &str) -> Option<(Region, JointKind)> {
+    let n = child_name.to_lowercase();
+    let has = |w: &str| n.contains(w);
+    Some(if has("head") {
+        (Region::Neck, JointKind::Ball)
+    } else if has("neck") {
+        (Region::NeckBase, JointKind::Peg)
+    } else if has("upper arm") || has("upper_arm") || has("shoulder") {
+        (Region::Shoulder, Region::Shoulder.joint())
+    } else if has("forearm") || has("elbow") {
+        (Region::Elbow, Region::Elbow.joint())
+    } else if has("hand") || has("wrist") {
+        (Region::Wrist, Region::Wrist.joint())
+    } else if has("thigh") || has("hip") {
+        (Region::Hip, Region::Hip.joint())
+    } else if has("shin") || has("knee") || has("calf") {
+        (Region::Knee, Region::Knee.joint())
+    } else if has("foot") || has("ankle") || has("boot") {
+        (Region::Ankle, Region::Ankle.joint())
+    } else if has("torso") || has("pelvis") || has("waist") || has("chest") {
+        (Region::Waist, Region::Waist.joint())
+    } else {
+        return None;
+    })
+}
+
+/// Which side a part is on: from a trailing " L" / " R" in its name, or from where its pivot sits.
+pub fn part_side(name: &str, pivot: V3) -> i8 {
+    let n = name.trim_end();
+    if n.ends_with(" L") || n.ends_with("_L") || n.to_lowercase().contains("left") {
+        1
+    } else if n.ends_with(" R") || n.ends_with("_R") || n.to_lowercase().contains("right") {
+        -1
+    } else if pivot[0].abs() > 2.0 {
+        if pivot[0] > 0.0 { 1 } else { -1 }
+    } else {
+        0
+    }
+}
+
+/// Insertion depth by the 1/5 rule: 20% of the host part's thickness along the insertion axis
+/// (never shallower than 1.5 mm, so a peg still holds).
+pub fn fifth_depth(host_len: f32) -> f32 {
+    (DEPTH_FRACTION * host_len).max(1.5)
+}
+
+/// A joint proxy on the seam above separated part `ci` (between it and its parent part): centred in
+/// the child's own cross-section, 50-60% of that width inside the 5.5" caps with the minimum wall,
+/// inserted 1/5 of the child's thickness along the joint axis.
+pub fn seam_joint(model: &Model, ci: usize, min_wall: f32, clearance: f32, fig_scale: f32) -> Option<Suggestion> {
+    let child = model.parts.get(ci)?;
+    let parent = model.parts.get(child.parent?)?;
+    let (region, kind) = seam_region(&child.name)?;
+    let side = part_side(&child.name, child.pivot);
+    let toward_child = normalize(sub(child.centroid(), child.pivot));
+    let s_f = if side < 0 { -1.0 } else { 1.0 };
+    // the joint axis carries on along the parent limb (an ankle follows the shin, not the middle of
+    // the foot), unless the parent runs across the way to the child (a wide pelvis under the torso)
+    let (_, p_axis, p_len) = part_axis(parent);
+    let along_parent = if dot(p_axis, toward_child) < 0.0 { scale(p_axis, -1.0) } else { p_axis };
+    // only a long, thin parent (shin, forearm, upper arm) has an axis worth following
+    let elongated = p_len > 2.0 * part_thickness(parent);
+    let normal = match region {
+        Region::Shoulder => [s_f, 0.0, 0.0],
+        Region::Hip => normalize([s_f * 0.55, -0.83, 0.0]),
+        _ if elongated && length(toward_child) > 0.5 && dot(along_parent, toward_child) > 0.5 => along_parent,
+        _ if length(toward_child) > 0.5 => toward_child,
+        _ => [0.0, -1.0, 0.0],
+    };
+    let mut s = Suggestion::new(region, side, child.pivot, normal, 5.0, "seam");
+    s.kind = kind;
+    s.rom = s.default_rom();
+    s.rom2 = s.default_rom2();
+    s.parts = Some((parent.name.clone(), child.name.clone()));
+    fit_on_seam(child, parent, &mut s, min_wall, clearance, fig_scale);
+    Some(s)
+}
+
+/// Snap to Part Center for a joint between two separated parts: centre it on the narrower part's
+/// own cross-section at the seam, size it from the child (a ball or shoulder disc where it sits
+/// deeper), measure the child's thickness along the joint axis and keep the 1/5 insertion depth
+/// (unless the depth was set by hand). Returns how far the joint moved.
+pub fn fit_on_seam(child: &Part, parent: &Part, s: &mut Suggestion, min_wall: f32, clearance: f32, fig_scale: f32) -> f32 {
+    let normal = normalize(s.normal);
+    let seam = s.point;
+    let in_child = seam_center(child, seam, normal);
+    let in_parent = seam_center(parent, seam, scale(normal, -1.0));
+    let point = match (in_child, in_parent) {
+        (Some((cc, nc, _)), Some((cp, np, _))) => if np < nc { cp } else { cc },
+        (Some((cc, _, _)), None) => cc,
+        (None, Some((cp, _, _))) => cp,
+        (None, None) => seam,
+    };
+    let mut narrow = match (in_child, in_parent) {
+        (Some((_, nc, _)), _) => nc,
+        (None, Some((_, np, _))) => np,
+        _ => part_thickness(child),
+    };
+    if matches!(s.kind, JointKind::Ball | JointKind::SwivelHinge) {
+        let reach = extent_along(child, point, normal, (narrow * 0.3).max(1.0));
+        let at = add(point, scale(normal, (0.3 * reach).clamp(1.0, 8.0)));
+        if let Some((_, deep, _)) = snap_to_center(child, at, normal, 0.0) {
+            narrow = narrow.max(deep);
+        }
+    }
+    let auto_depth = s.depth <= 0.0 || (s.depth - fifth_depth(s.host_len)).abs() < 1e-3;
+    s.point = point;
+    s.measured = Some((narrow, 0.0));
+    s.resize_from_width(min_wall, clearance, fig_scale);
+    s.host_len = extent_along(child, point, normal, (narrow * 0.3).max(1.0));
+    if auto_depth {
+        s.depth = fifth_depth(s.host_len);
+    }
+    length(sub(point, seam))
+}
+
+/// Align to Limb Axis: point the joint along the child part's main axis (away from the parent).
+pub fn limb_axis_toward(child: &Part, from: V3) -> V3 {
+    let (c, axis, _) = part_axis(child);
+    if dot(axis, sub(c, from)) < 0.0 { scale(axis, -1.0) } else { axis }
+}
+/// Joint proxies on every seam of a separated figure (each part that has a parent part).
+pub fn seam_joints(model: &Model, min_wall: f32, clearance: f32, fig_scale: f32) -> Vec<Suggestion> {
+    let mut out: Vec<Suggestion> = (0..model.parts.len()).filter_map(|i| seam_joint(model, i, min_wall, clearance, fig_scale)).collect();
+    out.sort_by_key(|s| (s.region.order(), -s.side));
+    out
 }
 
 impl Suggestion {
@@ -863,6 +1124,51 @@ pub fn mediapipe_region(i: usize) -> Option<Region> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seam_joints_are_centred_sized_and_one_fifth_deep() {
+        // the Test Figure is already separated into named parts with parents and pivots
+        let fig = crate::mesh::test_figure();
+        let joints = seam_joints(&fig, 1.5, 0.2, 1.0);
+        assert_eq!(joints.len(), 15, "{:?}", joints.iter().map(|s| s.name()).collect::<Vec<_>>());
+        for s in &joints {
+            let (pa, pc) = s.parts.clone().expect("parts");
+            let child = fig.parts.iter().find(|p| p.name == pc).unwrap();
+            assert!(fig.parts.iter().any(|p| p.name == pa));
+            let (w, wall) = s.measured.unwrap();
+            let (lo, hi) = s.region.size_cap();
+            // 50-60% of the local width inside the caps, or shrunk only to keep the wall
+            let thin = s.diameter <= 2.0 + 1e-3; // a limb too thin for any joint is flagged, not overfilled
+            assert!(s.diameter <= hi + 1e-3 && (s.diameter >= lo - 1e-3 || wall >= 1.5 - 1e-3 || thin), "{} {:.2} mm in {w:.1}", s.name(), s.diameter);
+            assert!(s.diameter <= 0.6 * w + 1e-3 || s.diameter <= lo + 1e-3, "{} {:.2} mm in {w:.1}", s.name(), s.diameter);
+            // 1/5 of the host (child) part's thickness along the insertion axis
+            assert!(s.host_len > 1.0 && (s.depth - fifth_depth(s.host_len)).abs() < 1e-4, "{} host {}", s.name(), s.host_len);
+            // centred inside the child's cross-section, just inside the seam
+            // (the Test Figure's limbs are overlapping shells, so check with the limb's own slice)
+            let p = add(s.point, scale(s.normal, 0.6));
+            let (lo, hi) = child.bounds();
+            let in_box = (0..3).all(|k| p[k] >= lo[k] - 1e-3 && p[k] <= hi[k] + 1e-3);
+            let parent = fig.parts.iter().find(|p| p.name == pa).unwrap();
+            let off = |part: &Part, at: V3, n: V3| {
+                limb_outline(part, at, n).map(|(l, u, v)| {
+                    let c2 = outline_centre(&l);
+                    let (nw, _) = outline_widths(&l, c2);
+                    (length(add(scale(u, c2[0]), scale(v, c2[1]))), nw)
+                })
+            };
+            // centred on the narrower part's own centre line at the seam
+            let oc = off(child, p, s.normal);
+            let op = off(parent, sub(s.point, scale(s.normal, 0.6)), scale(s.normal, -1.0));
+            let ok = [oc, op].iter().flatten().any(|(o, nw)| *o < 0.5 * nw);
+            assert!(in_box && (ok || s.region == Region::Shoulder), "{} centre {:?} not centred ({oc:?} / {op:?})", s.name(), s.point);
+            println!("{:<16} {:<12} d {:4.2} in {:4.1} mm  depth {:4.2} = 1/5 of {:5.1}  {:?}", s.name(), pc, s.diameter, w, s.depth, s.host_len, s.kind);
+        }
+        // a forearm joint sits on the forearm's own centre line (x = 22..23 at the elbow), not the figure's
+        let e = joints.iter().find(|s| s.name() == "Elbow L").unwrap();
+        assert!((e.point[0] - 22.0).abs() < 0.6 && e.point[2].abs() < 0.3, "{:?}", e.point);
+        assert_eq!(part_side("Upper Arm R", [0.0; 3]), -1);
+        assert!(part_thickness(fig.parts.iter().find(|p| p.name == "Forearm L").unwrap()) > 5.5);
+    }
 
     #[test]
     fn finds_landmarks_on_test_figure() {

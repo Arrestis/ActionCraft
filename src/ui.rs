@@ -83,8 +83,8 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
                 Tab::Pics => self.tab_pics(ui),
                 Tab::Sculpt => self.tab_sculpt(ui),
-                Tab::Cut => self.tab_cut(ui),
-                Tab::Joints => self.tab_joints(ui),
+                Tab::Cut => self.tab_separate(ui),
+                Tab::Joints => self.tab_place_joints(ui),
                 Tab::Test => self.tab_test(ui),
             });
         });
@@ -352,7 +352,7 @@ impl App {
         }
 
         let painter = ui.painter_at(rect);
-        let cut_plane = (self.tab == Tab::Cut).then_some((self.cut_point, self.cut_normal));
+        let cut_plane = (self.tab == Tab::Cut && self.oneoff_open).then_some((self.cut_point, self.cut_normal));
         let joint_marker = if self.tab == Tab::Joints { self.selected.and_then(|s| self.joint_list().into_iter().find(|j| j.1 == s)).map(|j| j.2) } else { None };
         let opts = DrawOptions { shading: self.shading, explode: self.explode, selected: self.selected, highlight: self.collisions.clone(), cut_plane, joint_marker, brush: self.brush_hover, ghosts: vec![], section: self.section_plane(), smooth: self.smooth_shading };
         let drawn = render::draw_scene(&painter, &self.cam, rect, self.model.as_ref(), &opts);

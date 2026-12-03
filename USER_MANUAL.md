@@ -8,7 +8,7 @@ You don't need to know 3D modelling. This guide walks you through every step in 
 
 <!-- diagram: steps -->
 ```
- [1. Pics to 3D] > [2. Sculpt & Fix] > [3. Cut] > [4. Add Joints] > [5. Test & Export]
+ [1. Pics to 3D] > [2. Sculpt & Scale] > [3. Separate Parts] > [4. Place Joints] > [5. Relief, Pose & Export]
 ```
 
 ## Getting Started
@@ -64,7 +64,7 @@ You can switch at any time. Joints built afterwards use the new sizes.
    ##############
 ```
 
-> **Tip:** Not sure your printer is accurate? Click **📏 Tolerance Strip** in the Scene panel (right side) and print it. It's a row of pegs and rings with slightly different gaps. Use the one that turns smoothly to set your gap in **5. Test & Export › Print profile**.
+> **Tip:** Not sure your printer is accurate? Click **📏 Tolerance Strip** in the Scene panel (right side) and print it. It's a row of pegs and rings with slightly different gaps. Use the one that turns smoothly to set your gap in **5. Relief, Pose & Export › Print profile**.
 
 ### Find your way around
 
@@ -107,11 +107,11 @@ Click **📥 Import…** in the Scene panel, or drag a file onto the window. Act
 
 Every import is scaled to 140 mm tall and checked for holes. Leave **Fix holes and loose bits when importing** ticked to clean up messy AI models automatically. If a model still has holes, click **Make watertight (Blender remesh)**.
 
-## Step 2 — Resizing, Standing Upright & Fixing Details
+## Step 2 — Sculpting & Scaling
 
 ### Make it 5.5 inches tall and stand it up
 
-Open **📐 Resize & Orient** in the Scene panel.
+Click **✏ 2. Sculpt & Scale**. The scale and stand-up tools are at the top (the same tools are in **📐 Resize & Orient** in the Scene panel).
 
 1. If the figure is lying down or facing the wrong way, use the **Rotate X / Y / Z** buttons (**±90°**, **180°**) until it stands upright and faces you. For small corrections, type an angle and click **Apply**.
 2. Click **⬇ Auto-align to ground & centre**. The feet are placed flat on the ground and the figure is centred.
@@ -129,7 +129,7 @@ The line under the buttons shows the exact size, for example "Height 5.50 in".
 
 ### Smooth rough spots and fix details
 
-Click **✏ 2. Sculpt & Fix**. Pick a brush, then drag over the model:
+Click **✏ 2. Sculpt & Scale**. Pick a brush, then drag over the model:
 
 - **Smooth:** evens out bumps and AI noise. This is the one you'll use most.
 - **Push / Pull (Inflate):** builds up areas. Tick **Invert** to dig in instead.
@@ -142,22 +142,67 @@ If the model is too rough to sculpt nicely, click **➕ Add detail** first. To c
 
 > **Tip:** Made a mistake? Press **Ctrl+Z**. You can undo many steps.
 
-## Step 3 & 4 — Placing Cuts & Moving Joints
+## Step 3 — Separating the Body Parts
 
-ActionCraft cuts the figure into parts and adds a joint at each cut: neck, shoulders, biceps, elbows, wrists, waist, hips, thighs, knees and ankles.
+Before any joint goes in, the figure is split into separate body parts:
 
-### Let ActionCraft suggest everything
+- Head, Neck, Torso and Pelvis.
+- Left and right Upper Arms, Forearms, Hands, Thighs, Shins and Feet.
 
-1. Click **🔩 4. Add Joints** (or **✂ 3. Cut**).
-2. Click **🔍 Scan Anatomy & Suggest Joints**. Coloured dots appear on the figure, one per joint, each with a suggested cut.
-3. Each joint is sized to the limb it sits in: about half of the limb's width, within the usual sizes for 5.5-inch figures, and always leaving enough wall around it.
+Each part is a closed, printable solid. Joints then go *between* these parts, so each joint can be centred inside its own part and sized from it.
 
-Nothing is cut yet. The dots and cut planes are a preview you can change freely.
+### Split the figure automatically
+
+1. Click **✂ 3. Separate Parts**.
+2. Click **🔍 Auto-split into body parts**. A named cut plane appears at the neck, under the skull, at the waist, shoulders, elbows, wrists, hips, knees and ankles. Nothing is cut yet.
+3. Check the planes in the 3D view. Click one to move or tilt it (see "Select and move" in Step 4), switch one off, or add your own with **➕ Add cut plane**.
+4. Click **✂ Separate Parts**. Every plane cuts the figure, and each new piece gets its body-part name.
+
+> **Tip:** Want a different scanner (Blender or an AI scanner from the AI Brain)? Open **Landmark scanner**, pick one and click **Find landmarks with this scanner** before Auto-split.
+
+### The Body Parts Tree
+
+The tree under the buttons lists every part, under the part it hangs from (the Hand under the Forearm, the Forearm under the Upper Arm, and so on):
+
+- **👁** shows or hides a part.
+- **◎ (solo)** shows that part alone. Click it again (or **Show all**) to bring the rest back.
+- The number on the right is the part's **measured thickness** in mm: the narrowest width across its middle.
+- The **Explode** slider pulls the parts apart so you can see every seam.
+
+Click **Next: Place Joints ▶** when you're happy.
+
+## Step 4 — Placing & Customizing Joints
+
+### Drop joints on the seams
+
+Click **🔩 4. Place Joints**, then either:
+
+- **🔩 Suggest joints at every seam:** a joint on every seam at once, the right type for each body area.
+- Or turn on **➕ Click a part to place a joint**, then click a body part (or the seam between two parts) in the 3D view. A joint appears on the nearest seam.
+
+Each new joint is automatically:
+
+- **Centred** inside the part's own cross-section. On a seam it uses the narrower of the two parts, so an ankle sits on the shin's centre line, not in the middle of the foot. It never uses the whole figure's outline.
+- **Sized** to 50–60% of the part's width, within the usual sizes for 5.5-inch figures, always leaving at least 1.5 mm (resin) or 2.0 mm (filament) of wall.
+- **Inserted 1/5 (20%) deep:** the peg or ball goes into the mating part by one fifth of that part's thickness along the joint.
+
+Typical sizes for a 5.5-inch figure:
+
+| Joint | Size |
+|---|---|
+| Wrists, ankles | 3.0 – 4.5 mm |
+| Elbows, knees | 4.5 – 6.5 mm (1.5 mm pin) |
+| Biceps, thighs | 4.0 – 6.0 mm |
+| Shoulders, neck | 5.5 – 8.0 mm |
+| Hips | 6.5 – 9.0 mm |
+
+> **Note:** If a part is very thin, the joint is made smaller so the walls stay strong, and the message lists it under "Thin spots". Thicken that spot in Step 2, or accept the smaller joint.
 
 ### Select and move joints and cuts
 
 - **Click a joint dot or a cut plane** in the 3D view to select it. It gets a white outline and a label. Press **Esc** to deselect.
-- A handle (gizmo) appears. Choose what it does:
+- Joints are drawn see-through (X-ray), so you can see the joint sitting inside the solid part.
+- A handle (gizmo) appears. The camera stays still while you drag it. Choose what it does:
   - **Move (W):** drag the red, green or blue arrows to slide along one direction, or drag the centre dot to move freely.
   - **Rotate (E):** drag a ring to tilt or turn.
   - **Scale (R):** drag to change the joint's size (or how far a cut reaches).
@@ -177,42 +222,24 @@ Nothing is cut yet. The dots and cut planes are a preview you can change freely.
 
 Open **🎯 Precision Transform** in the left panel when something is selected:
 
-- Type exact positions (**X / Y / Z** in mm) and angles (**Pitch / Yaw / Roll**). The snap buttons give **0°, 15°, 45°, 90°**.
-- Click the **±0.1** and **±0.5 mm** buttons to nudge.
-- Or use the arrow keys: **0.1 mm** per press. Hold **Shift** for 0.5 mm, hold **Ctrl** for 0.05 mm, and use **Page Up / Page Down** to move along Z.
+- **Placement:** type exact positions (**X / Y / Z** in mm, 0.05 mm steps). Click the **±0.1** and **±0.5 mm** buttons to nudge, or use the arrow keys: **0.1 mm** per press, **Shift** for 0.5 mm, **Ctrl** for 0.05 mm, and **Page Up / Page Down** to move along Z.
+- **Orientation:** **Pitch / Yaw / Roll** in 0.5° steps, with **0°, 15°, 45°, 90°** snap buttons.
 
-### Center a joint inside the limb
+In the joint's own settings below the list:
 
-Click **🎯 Center in Limb** in the joint's settings. ActionCraft slices the limb at the joint and moves the joint to the exact middle. It then re-sizes the joint and tells you how wide the limb is and how much wall is left around the socket.
-
-### Joint size
-
-- **Auto** (normal): the size follows the limb. Use the **Joint Scale Multiplier** (0.5× – 1.5×) to make it a bit bigger or smaller.
-- **Exact:** type the **Diameter** you want. **Depth** sets how deep the peg or ball sits.
-
-Typical sizes for a 5.5-inch figure:
-
-| Joint | Size |
-|---|---|
-| Wrists, ankles | 3.0 – 4.5 mm |
-| Elbows, knees | 4.5 – 6.5 mm (1.5 mm pin) |
-| Biceps, thighs | 4.0 – 6.0 mm |
-| Shoulders, neck | 5.5 – 8.0 mm |
-| Hips | 6.5 – 9.0 mm |
-
-> **Note:** If a limb is very thin, the joint is made smaller so the walls stay strong. The scan lists these under "Thin spots". Thicken that spot in Step 2 or accept the smaller joint.
+- **Joint thickness:** **Auto** follows the part (use the **Joint Scale Multiplier**, 0.5× – 1.5×), or **Exact** lets you type the **Diameter**.
+- **Insertion depth:** in mm (±0.1 mm buttons) and as **% of part thickness**. Click **1/5** to go back to the 20% rule.
+- **🎯 Snap to Part Center:** slices the part at the joint, moves the joint to the exact middle and re-sizes it. It then tells you the part's width, the joint size, the wall left and the depth.
+- **↕ Align to Limb Axis:** points the joint along the part's own long axis.
+- **Movement limits:** **Bend min / max** and **Twist** (or side swing / spread). See Step 5.
 
 ### Mirror left and right
 
-Set up one side, then click **⇋ Mirror Left ↔ Right**. The position, angle, size, movement range and cut are copied to the matching joint on the other side.
-
-### Keep the cut with the joint (or not)
-
-**Linked Cut-and-Joint Sync** is on by default, so the cut follows the joint when you move it. Turn it off to place the cut and the joint separately; a dashed line shows the gap between them.
+Set up one side, then click **⇋ Mirror Left ↔ Right**. The position, angle, size, depth and movement range are copied to the matching joint on the other side.
 
 ### Lock your changes
 
-Joints you move by hand are locked automatically (🔒), so scanning again won't move them. Click the lock to unlock.
+Joints you place or move by hand are locked automatically (🔒), so suggesting joints again won't move them. Click the lock to unlock.
 
 ### Use your own joint shapes (My Templates)
 
@@ -222,14 +249,20 @@ Click **📥 Import Custom Joint Template…** and pick your joint parts (.stl, 
 2. Choose **Auto-fit to limb** or **Exact 1:1**, then click **💾 Save to My Templates**.
 3. Your template now appears in every joint's type list under **My Templates** (marked ★).
 
-### Apply
+### Build the joints
 
-- **✂ Apply Cuts only:** cuts the figure into parts, with no joints yet.
-- **✅ Apply Joints (cuts + joints):** cuts the figure and builds every joint in Blender. This can take several minutes for a full figure; the top bar shows a spinner while it works.
+Everything above is a quick preview. Nothing is cut until you click **🛠 Build Joints & Relief Cuts**. Blender then works in the background (the top bar shows a spinner; a full figure takes several minutes):
 
-ActionCraft builds each joint inside the limb: a peg, ball, disc or hinge on one side, and a matching socket with the right gap on the other. Pins and inserts come out as separate small parts. Every part is checked to make sure it's closed and printable.
+1. It makes each joint's hardware: a smooth peg, ball, disc or hinge on one part, and a matching socket or pocket with the right gap on the other. Each sits centred inside the parts at the depth you set.
+2. Where two parts overlap at a seam, it trims them so they only meet at the joint.
+3. It swings every joint through its movement limits and carves relief wherever parts would bind (Step 5).
+4. It checks that every part is closed and printable, then takes you to Step 5.
 
-## Step 5 — Testing Movement, Hollowing & Exporting
+Pins and inserts come out as separate small parts.
+
+> **Tip:** **Advanced: build one joint by hand** at the bottom of Step 4 still offers the classic single-joint builder.
+
+## Step 5 — Relief Cuts, Posing & Exporting
 
 ### Set how far each joint moves
 
@@ -250,11 +283,11 @@ The **orange arc** in the view shows the bend and the **cyan arc** shows the twi
 
 ### Clear the range of motion (no binding)
 
-Leave **Clear range of motion (anti-bind relief)** ticked before **Apply Joints**. Blender then swings every limb through its whole range. Wherever a limb would scrape the part it fits into, or loose armour beside the joint, a little material is shaved away (leaving the normal gap), so the limb moves freely. The message at the end tells you if every joint swings freely.
+Leave **Clear range of motion (anti-bind relief)** ticked before **Build Joints & Relief Cuts** in Step 4. Blender then swings every limb through its whole range. Wherever a limb would scrape the part it fits into, or loose armour beside the joint, a little material is shaved away (leaving the normal gap), so the limb moves freely. The message at the end tells you if every joint swings freely.
 
 ### Test the pose
 
-Click **✔ 5. Test & Export**, then click a limb in the view. Move the **Bend**, **Twist** and **Side** sliders to pose it. Parts that would bump into each other turn **red**. **Reset this joint** or **Reset whole pose** puts everything back.
+Click **✔ 5. Relief, Pose & Export**, then click a limb in the view. Move the **Bend**, **Twist** and **Side** sliders to pose it. Parts that would bump into each other turn **red**. **Reset this joint** or **Reset whole pose** puts everything back.
 
 ### Hollow parts for resin printing
 
@@ -288,8 +321,8 @@ Click **💾 Save project…** to keep your work (pictures, joints, settings) an
 
 ### Joints too loose or too tight
 
-- **Too tight / won't turn:** choose a bigger gap. In **4. Add Joints › Fit**, pick **Smooth** or **Loose**, or tick **Set the gap by hand** and add 0.05 mm. Then apply the joints again.
-- **Too loose / floppy:** pick **Tight / friction**, or lower the gap by 0.05 mm.
+- **Too tight / won't turn:** use a bigger gap. In **5. Relief, Pose & Export › Print profile**, raise the **Swivel gap** (pegs, balls) or **Hinge gap** (elbows, knees) by 0.05 mm. It always stays inside your material's range. Then build the joints again.
+- **Too loose / floppy:** lower that gap by 0.05 mm.
 - **Still loose after printing:** brush a thin coat of clear nail polish or floor polish on the peg and let it dry. This is an old toy-maker's trick.
 - Print the **📏 Tolerance Strip** once to find the gap your printer likes best.
 

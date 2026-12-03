@@ -899,6 +899,37 @@ def limb_width(a, b, point, normal):
     return centre, wa, wb
 
 
+def trim_seam(a, b, centre, radius):
+    """Separate-first seam trim: where part B overlaps part A near the joint (imported figures often
+    have limbs pushed into the body), cut A's shape out of B so the two only meet at the seam.
+    Guarded: kept only if B stays closed and loses under 35% of its volume. Returns mm^3 removed."""
+    zone = tool_object("ac_trimzone", lambda bm: lathe(bm, Matrix.Translation(centre), [(0, -radius)] + arc(radius, 0.0, 0.0)[1:], RADIAL, fillet=False))
+    cutter = bpy.data.objects.new("ac_trim", a.data.copy())
+    bpy.context.scene.collection.objects.link(cutter)
+    cutter.matrix_world = a.matrix_world.copy()
+    boolean(cutter, zone, 'INTERSECT')
+    zme = zone.data
+    bpy.data.objects.remove(zone, do_unlink=True)
+    bpy.data.meshes.remove(zme)
+    removed = 0.0
+    if cutter.data.polygons and part_volume(cutter) > 1e-3:
+        keep = b.data.copy()
+        v0 = part_volume(b)
+        boolean(b, cutter, 'DIFFERENCE')
+        v1 = part_volume(b) if b.data.polygons else 0.0
+        if not b.data.polygons or not manifold_report([b])["watertight"] or v1 < 0.65 * v0:
+            old = b.data
+            b.data = keep
+            bpy.data.meshes.remove(old)
+        else:
+            bpy.data.meshes.remove(keep)
+            removed = max(0.0, v0 - v1)
+    cme = cutter.data
+    bpy.data.objects.remove(cutter, do_unlink=True)
+    bpy.data.meshes.remove(cme)
+    return removed
+
+
 def build_joint(p, by_name):
     """Build one action-figure joint. Returns a report dict."""
     kind = p["kind"]
@@ -906,6 +937,9 @@ def build_joint(p, by_name):
     b = by_name.get(p["part_b"])
     if a is None or b is None:
         raise RuntimeError("Could not find parts %r / %r" % (p["part_a"], p["part_b"]))
+    trimmed = 0.0
+    if p.get("trim_seam"):
+        trimmed = trim_seam(a, b, Vector(p["point"]), max(6.0, min(20.0, 1.6 * float(p.get("diameter_mm", 5.0)))))
     normal = Vector(p["normal"]).normalized()
     # tolerance offset for every negative (socket / cup / pocket): held inside the material's range
     # (Resin 0.15-0.30 mm, Filament 0.25-0.45 mm)
@@ -921,7 +955,7 @@ def build_joint(p, by_name):
         centre, wA, wB = cs
         if p.get("recenter", True):
             point = centre
-        else:
+        elif not p.get("depth_exact"):  # (separate-first joints were centred in their own part by ActionCraft)
             warn.append("hand-placed: kept at your exact position (%.2f mm from the cut-face centre)" % (centre - point).length)
         # a reading far smaller than the other side is a stray sliver, not the limb
         if wA < 0.4 * wB:
@@ -934,6 +968,8 @@ def build_joint(p, by_name):
     width = min(wA, wB)
     frame = frame_matrix(point, normal, p.get("hinge_axis"))
     rep = {"label": p.get("label", b.name), "kind": kind, "width_mm": round(width, 2), "width_a_mm": round(wA, 2), "width_b_mm": round(wB, 2), "warnings": warn}
+    if trimmed > 0:
+        rep["seam_trimmed_mm3"] = round(trimmed, 2)
 
     rule = p.get("size_rule") or {}
 
@@ -986,11 +1022,31 @@ def build_joint(p, by_name):
 
     extras = []
     clevis_widen = None
+
+    def mushroom_min(r, rs):
+        """Shortest peg that still has its full snap head (taper + band + chamfer) plus a little shaft."""
+        return (r - rs) + max(0.6, 0.3 * r) + 0.4 + 0.6
+
+    def insertion(minimum, legacy):
+        """How deep the peg / ball goes into the mating part. Separate-first joints use the depth set in
+        the app (1/5 of the host part's thickness by default), only lengthened if the joint's head
+        wouldn't fit; older joints keep the classic proportional length."""
+        want = float(p.get("length_mm", 6))
+        if p.get("depth_exact"):
+            if want < minimum - 1e-6:
+                warn.append("%s: depth %.1f mm is too shallow for this joint's head, used %.1f mm" % (rep["label"], want, minimum))
+            L = max(want, minimum)
+            rep["depth_mm"] = round(L, 2)
+            if p.get("host_len_mm"):
+                rep["depth_pct"] = round(100.0 * L / max(float(p["host_len_mm"]), 1e-6), 1)
+            return L
+        return max(want, legacy)
+
     if kind in ("peg", "swivel"):
         # 1. Mushroom swivel peg + undercut socket
         r = size_round(c, wB, wA)
         rs = 0.62 * r
-        L = max(float(p.get("length_mm", 6)), 2.2 * r + 1.5)
+        L = insertion(mushroom_min(r, rs), 2.2 * r + 1.5)
         male, head = mushroom_male(r, rs, L)
         lip = min(0.25, max(0.1, 0.06 * 2 * r))
         sock, _ = mushroom_socket(r, rs, L, head, c, lip)
@@ -1010,7 +1066,7 @@ def build_joint(p, by_name):
             rep["diameter_mm"] = round(2 * r, 2)
             warn.append("ball stem limited by the %.1f mm neck at the cut" % wB)
         rs = 0.55 * r
-        L = max(float(p.get("length_mm", 6)), 2 * r + 1.0)
+        L = insertion(1.6 * r + 0.5, 2 * r + 1.0)
         male, zc = ball_male(r, rs, L)
         cut_with(a, lambda bm: lathe(bm, frame, male), "ac_ball", 'UNION')
         if p.get("hollow_bore", True) and rs > 1.0:
@@ -1085,7 +1141,7 @@ def build_joint(p, by_name):
         r = size_round(c, wA, 2 * R)
         r = min(r, R * 0.9)
         rs = 0.62 * r
-        Lp = max(float(p.get("length_mm", 6)), 2.2 * r + 1.5)
+        Lp = insertion(mushroom_min(r, rs), 2.2 * r + 1.5)
         male, head = mushroom_male(r, rs, Lp, z0=-(zd - R + 0.6))
         insert = new_part(b.name + " Disc Insert", lambda bm: add_disc(bm, frame, R, t, zd))
         cut_with(insert, lambda bm: lathe(bm, flip, male), "ac_peg", 'UNION')

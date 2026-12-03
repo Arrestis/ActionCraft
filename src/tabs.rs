@@ -135,7 +135,11 @@ impl App {
     }
 
     pub fn tab_sculpt(&mut self, ui: &mut egui::Ui) {
-        section(ui, "2 · Sculpt brushes");
+        section(ui, "2 · Scale & stand upright");
+        ui.label(RichText::new("Make the figure 5.5 in (140 mm) tall and stand it flat on the ground before separating it into parts.").size(12.0).color(Color32::from_gray(160)));
+        self.transform_ui(ui);
+        ui.separator();
+        section(ui, "Sculpt brushes");
         let label = if self.brush_on { "🖐 Stop sculpting (back to orbit)" } else { "✏ Start sculpting" };
         if big_button(ui, label).clicked() {
             self.brush_on = !self.brush_on;
@@ -220,11 +224,7 @@ impl App {
     }
 
     pub fn tab_cut(&mut self, ui: &mut egui::Ui) {
-        self.precision_panel(ui);
-        ui.separator();
-        self.suggestions_ui(ui);
-        ui.separator();
-        section(ui, "3 · Cut into parts");
+        section(ui, "One-off cuts");
         ui.label("Pick where to cut. Arms and legs are cut on both sides at once. Pick a part in the list to cut only that part.");
         let mut changed = false;
         egui::Grid::new("presets").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
@@ -302,10 +302,6 @@ impl App {
     }
 
     pub fn tab_joints(&mut self, ui: &mut egui::Ui) {
-        self.precision_panel(ui);
-        ui.separator();
-        self.suggestions_ui(ui);
-        ui.separator();
         self.section_ui(ui);
         ui.separator();
         section(ui, "4 · Joint type");
