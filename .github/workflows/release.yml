@@ -26,7 +26,7 @@ jobs:
           - { target: i686-pc-windows-msvc, arch: x86 }
           - { target: aarch64-pc-windows-msvc, arch: arm64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -41,7 +41,7 @@ jobs:
       - name: Build and package
         shell: pwsh
         run: ./scripts/build.ps1 -Target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: windows-${{ matrix.arch }}
           path: |
@@ -52,7 +52,7 @@ jobs:
 
   macos:
     name: macOS ${{ matrix.label }}
-    runs-on: macos-14
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
@@ -61,7 +61,7 @@ jobs:
           - { target: x86_64-apple-darwin, label: intel }
           - { target: universal-apple-darwin, label: universal }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
@@ -70,7 +70,7 @@ jobs:
           key: ${{ matrix.target }}
       - name: Build and package
         run: bash scripts/build.sh ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: macos-${{ matrix.label }}
           path: |
@@ -85,10 +85,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # built on Ubuntu 22.04 on purpose: an AppImage only runs on systems at least as new as the one it
+          # was built on, so the older base keeps it working on Debian 12, Ubuntu 22.04, Mint 21 and up
           - { runner: ubuntu-22.04, arch: x86_64 }
           - { runner: ubuntu-22.04-arm, arch: aarch64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: System libraries
         run: |
           sudo apt-get update
@@ -106,7 +108,7 @@ jobs:
       - name: Keep one copy of the PKGBUILD
         if: matrix.arch != 'x86_64'
         run: rm -f dist/PKGBUILD
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: linux-${{ matrix.arch }}
           path: |
@@ -122,7 +124,7 @@ jobs:
     needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: dist
           merge-multiple: true
