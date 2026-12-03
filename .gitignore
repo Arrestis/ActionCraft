@@ -78,3 +78,14 @@ node_modules/
 *.tar.xz
 /blender-*/
 /packaging/blender/
+
+# Local AI session logs, Craft Anything metadata, and reference attachments
+agent-session.jsonl
+attachments/
+references/
+craft.json
+feed.json
+inbox/
+investigation.cany/
+usage.json
+ACTIONCRAFT_SUMMARY.md
