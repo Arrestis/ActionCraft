@@ -17,16 +17,106 @@ pub struct PrintSettings {
     pub hinge: f32,
     pub pin_hole: f32,
     pub min_wall: f32,
+    /// Pinned hinges: a 1.5 mm craft rod (snipped and sealed) or 3D-printed pins.
+    #[serde(default)]
+    pub pin_source: PinSource,
+    /// Nominal craft rod size (mm).
+    #[serde(default = "d_rod")]
+    pub rod_mm: f32,
+    /// Printed hole diameter for the rod (mm): a little over the rod to make up for print shrinkage.
+    #[serde(default = "d_hole")]
+    pub hole_mm: f32,
+    /// Seal-cap recess depth on each outer side (mm), filled with UV resin over the rod's ends.
+    #[serde(default = "d_seal")]
+    pub seal_mm: f32,
+    /// Seal-cap counterbore diameter (mm).
+    #[serde(default = "d_cb")]
+    pub counterbore_mm: f32,
+    /// Printed pins are this much thinner than the hole (mm).
+    #[serde(default = "d_pin_clear")]
+    pub pin_print_clear: f32,
 }
 
-impl PrintSettings {
-    /// Resin defaults: 0.15-0.30 mm gaps, ~0.20 mm swivel, 0.25 mm hinge, 1.5 mm pin holes.
-    pub fn resin() -> Self {
-        Self { clearance_min: 0.15, clearance_max: 0.30, swivel: 0.20, hinge: 0.25, pin_hole: 1.5, min_wall: 1.5 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+pub enum PinSource {
+    #[default]
+    CraftRod,
+    Printed,
+}
+
+impl PinSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            PinSource::CraftRod => "Craft Rod (1.5 mm)",
+            PinSource::Printed => "3D Printed Pins",
+        }
     }
-    /// Filament defaults: 0.25-0.45 mm gaps, walls at least 1.6-2.0 mm.
+    pub fn bridge(self) -> &'static str {
+        match self {
+            PinSource::CraftRod => "rod",
+            PinSource::Printed => "printed",
+        }
+    }
+}
+
+fn d_rod() -> f32 {
+    1.5
+}
+fn d_hole() -> f32 {
+    1.60
+}
+fn d_seal() -> f32 {
+    0.40
+}
+fn d_cb() -> f32 {
+    2.40
+}
+fn d_pin_clear() -> f32 {
+    0.20
+}
+
+/// End play left when cutting a rod or printing a pin (mm).
+pub const PIN_END_PLAY: f32 = 0.15;
+
+impl PrintSettings {
+    /// Resin defaults: 0.15-0.30 mm gaps, ~0.20 mm swivel, 0.25 mm hinge, 1.60 mm holes for a 1.5 mm rod.
+    pub fn resin() -> Self {
+        Self {
+            clearance_min: 0.15,
+            clearance_max: 0.30,
+            swivel: 0.20,
+            hinge: 0.25,
+            pin_hole: 1.5,
+            min_wall: 1.5,
+            pin_source: PinSource::CraftRod,
+            rod_mm: 1.5,
+            hole_mm: 1.60,
+            seal_mm: 0.40,
+            counterbore_mm: 2.40,
+            pin_print_clear: 0.20,
+        }
+    }
+    /// Filament defaults: 0.25-0.45 mm gaps, walls at least 1.6-2.0 mm, 1.75 mm holes (filament holes
+    /// print small), printed pins 0.30 mm under the hole.
     pub fn filament() -> Self {
-        Self { clearance_min: 0.25, clearance_max: 0.45, swivel: 0.30, hinge: 0.35, pin_hole: 1.5, min_wall: 2.0 }
+        Self {
+            clearance_min: 0.25,
+            clearance_max: 0.45,
+            swivel: 0.30,
+            hinge: 0.35,
+            pin_hole: 1.5,
+            min_wall: 2.0,
+            pin_source: PinSource::CraftRod,
+            rod_mm: 1.5,
+            hole_mm: 1.75,
+            seal_mm: 0.40,
+            counterbore_mm: 2.60,
+            pin_print_clear: 0.30,
+        }
+    }
+    /// Rod (or printed pin) length for a joint `width` mm across its outer faces.
+    pub fn rod_length(&self, width: f32) -> f32 {
+        (width - 2.0 * self.seal_mm - PIN_END_PLAY).max(1.0)
     }
 }
 
@@ -174,23 +264,9 @@ impl Config {
 
 /// Ask nvidia-smi for the graphics card name and memory, if there is one.
 pub fn detect_vram() -> Option<String> {
-    let mut cmd = std::process::Command::new("nvidia-smi");
-    cmd.args(["--query-gpu=name,memory.total", "--format=csv,noheader"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().to_string();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s)
-    }
+    // the driver's own report (nvidia-smi on PATH or in its install folders), so a hybrid laptop's NVIDIA
+    // card is found even when the screen runs on the built-in graphics
+    crate::gpu::nvidia().first().map(|g| format!("{}, {} MiB, driver {}", g.name, g.vram_mib, g.driver))
 }
 
 pub fn vram_gb(s: &str) -> Option<f32> {

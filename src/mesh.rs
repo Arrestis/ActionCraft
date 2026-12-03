@@ -122,6 +122,27 @@ impl Part {
         nb
     }
 
+    /// Lossless import step: share only corners at bit-identical positions (STL repeats each corner per
+    /// triangle). Nothing moves and no triangle is dropped, so every original face and detail stays.
+    pub fn share_identical(&mut self) {
+        let mut map: HashMap<[u32; 3], u32> = HashMap::new();
+        let mut out: Vec<V3> = Vec::new();
+        let remap: Vec<u32> = self
+            .positions
+            .iter()
+            .map(|p| {
+                *map.entry([p[0].to_bits(), p[1].to_bits(), p[2].to_bits()]).or_insert_with(|| {
+                    out.push(*p);
+                    (out.len() - 1) as u32
+                })
+            })
+            .collect();
+        self.positions = out;
+        for t in self.tris.iter_mut() {
+            *t = [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]];
+        }
+    }
+
     /// Merge vertices closer than `eps` so the surface is connected.
     pub fn weld(&mut self, eps: f32) {
         // grid hash that also looks in the neighbouring cells, so two points a hair apart on either
@@ -597,7 +618,8 @@ pub fn load_stl(path: &Path) -> Result<Model, String> {
     if part.tris.is_empty() {
         return Err("No triangles found in STL file".into());
     }
-    part.weld(1e-4);
+    // zero-decimation import: keep every triangle exactly as in the file
+    part.share_identical();
     part.name = file_stem(path);
     Ok(Model { name: file_stem(path), parts: vec![part] })
 }

@@ -1,6 +1,6 @@
 name: Release
 
-# Push a version tag (e.g. `git tag v0.4.0 && git push origin v0.4.0`) to build every installer and
+# Push a version tag (e.g. v0.6.0) to build every installer (with Blender bundled where Blender has a build) and
 # attach them to a GitHub release. Can also be run by hand (Actions -> Release -> Run workflow) to test
 # the packaging without publishing.
 on:
@@ -30,6 +30,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Cache the Blender download
+        uses: actions/cache@v4
+        with:
+          path: dist/cache
+          key: blender-4.5-windows-${{ matrix.arch }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -40,7 +45,7 @@ jobs:
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
       - name: Build and package
         shell: pwsh
-        run: ./scripts/build.ps1 -Target ${{ matrix.target }}
+        run: ./scripts/build.ps1 -Target ${{ matrix.target }} -BundleBlender
       - uses: actions/upload-artifact@v5
         with:
           name: windows-${{ matrix.arch }}
@@ -65,10 +70,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Cache the Blender download
+        uses: actions/cache@v4
+        with:
+          path: dist/cache
+          key: blender-4.5-macos-${{ matrix.label }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
       - name: Build and package
+        env:
+          BUNDLE_BLENDER: "1"
         run: bash scripts/build.sh ${{ matrix.target }}
       - uses: actions/upload-artifact@v5
         with:
@@ -97,6 +109,11 @@ jobs:
           sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev libxcb-render0-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev pkg-config file desktop-file-utils
       - uses: dtolnay/rust-toolchain@stable
+      - name: Cache the Blender download
+        uses: actions/cache@v4
+        with:
+          path: dist/cache
+          key: blender-4.5-linux-${{ matrix.arch }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: linux-${{ matrix.arch }}
@@ -104,6 +121,8 @@ jobs:
         with:
           tool: cargo-deb,cargo-generate-rpm
       - name: Build and package (.AppImage .deb .rpm .tar.gz)
+        env:
+          BUNDLE_BLENDER: "1"
         run: bash scripts/build.sh
       - name: Keep one copy of the PKGBUILD
         if: matrix.arch != 'x86_64'
@@ -141,6 +160,6 @@ jobs:
             - **macOS:** `macos-universal.dmg` works on every Mac; `apple-silicon` / `intel` are smaller. First launch: right-click the app → **Open** (it isn't notarised).
             - **Linux:** `.AppImage` runs on any distro (`chmod +x`, needs FUSE 2), or `.deb` (Ubuntu/Debian/Mint/Zorin), `.rpm` (Fedora/RHEL/openSUSE), `.tar.gz`, and an Arch `PKGBUILD`.
 
-            ActionCraft uses your own **Blender** (4.2 or newer) in the background; it isn't included. Install it from blender.org.
+            **Blender is included** (4.5 LTS, in its own `blender` folder with its GPL licence): one download, nothing else to install. The exceptions: 32-bit Windows and Linux ARM64 (Blender makes no builds for them) and the `.rpm` (it uses your distribution's `blender` package) use your own Blender. You can always switch to another Blender with **Find Blender…**.
 
             New here? The plain-language **[User Manual](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/USER_MANUAL.md)** walks through every step. It's also inside the app: click **?** (or press F1).

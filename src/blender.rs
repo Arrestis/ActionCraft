@@ -11,7 +11,33 @@ use std::time::Instant;
 
 pub const BRIDGE_SCRIPT: &str = include_str!("../blender/actioncraft_bridge.py");
 
-/// Look for Blender: saved path, BLENDER_PATH, PATH, then the usual install folders.
+/// The Blender that ships inside the ActionCraft package (its own `blender/` folder), if this build has
+/// one: next to the program on Windows and in the Linux archive / AppImage, `Contents/Resources/blender`
+/// in the macOS app, `/usr/lib/actioncraft/blender` for .deb / .rpm installs.
+pub fn bundled() -> Option<PathBuf> {
+    let me = std::env::current_exe().ok()?;
+    let dir = me.parent()?.to_path_buf();
+    let exe = if cfg!(windows) { "blender.exe" } else { "blender" };
+    let mut c = vec![dir.join("blender").join(exe)];
+    if cfg!(target_os = "macos") {
+        // ActionCraft.app/Contents/MacOS/actioncraft -> ActionCraft.app/Contents/Resources/blender/Blender.app
+        // (the Universal app carries one Blender per processor: blender/arm64 and blender/x64)
+        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+        c.push(dir.join(format!("../Resources/blender/{arch}/Blender.app/Contents/MacOS/Blender")));
+        c.push(dir.join("../Resources/blender/Blender.app/Contents/MacOS/Blender"));
+    }
+    if cfg!(target_os = "linux") {
+        c.push(dir.join("../lib/actioncraft/blender/blender"));
+        c.push(PathBuf::from("/usr/lib/actioncraft/blender/blender"));
+        if let Some(appdir) = std::env::var_os("APPDIR") {
+            c.push(PathBuf::from(appdir).join("usr/lib/actioncraft/blender/blender"));
+        }
+    }
+    c.into_iter().find(|p| p.is_file())
+}
+
+/// Look for Blender: the path you picked (custom override), BLENDER_PATH, the Blender bundled with
+/// ActionCraft, then PATH and the usual install folders.
 pub fn detect(saved: Option<&str>) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(s) = saved {
@@ -19,6 +45,9 @@ pub fn detect(saved: Option<&str>) -> Option<PathBuf> {
     }
     if let Ok(p) = std::env::var("BLENDER_PATH") {
         candidates.push(PathBuf::from(p));
+    }
+    if let Some(b) = bundled() {
+        candidates.push(b);
     }
     let exe = if cfg!(windows) { "blender.exe" } else { "blender" };
     if let Some(path) = std::env::var_os("PATH") {
@@ -155,3 +184,28 @@ impl Bridge {
 
 /// Map a viewport (Y-up) point to Blender (Z-up) coordinates, matching the OBJ axis settings.
 pub fn to_blender(p: [f32; 3]) -> [f32; 3] { [p[0], -p[2], p[1]] }
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::*;
+
+    #[test]
+    fn bundled_blender_is_found_but_a_chosen_one_wins() {
+        // pretend this test program was installed with Blender in its own blender/ folder
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join("blender");
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(if cfg!(windows) { "blender.exe" } else { "blender" });
+        std::fs::write(&exe, b"stand-in").unwrap();
+        assert_eq!(bundled().as_deref(), Some(exe.as_path()));
+        if std::env::var_os("BLENDER_PATH").is_none() {
+            assert_eq!(detect(None).as_deref(), Some(exe.as_path()), "bundled Blender comes before PATH and installs");
+        }
+        // a Blender picked with Find Blender… (custom override) comes first
+        let custom = dir.join("custom-blender.bin");
+        std::fs::write(&custom, b"x").unwrap();
+        assert_eq!(detect(Some(&custom.to_string_lossy())).as_deref(), Some(custom.as_path()));
+        let _ = std::fs::remove_file(&custom);
+        let _ = std::fs::remove_file(&exe);
+        let _ = std::fs::remove_dir(&dir);
+    }
+}

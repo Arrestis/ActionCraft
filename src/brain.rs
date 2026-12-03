@@ -378,7 +378,7 @@ pub fn is_installed(dir: &Path, id: &str) -> bool {
     dir.join(id).join("installed.json").is_file()
 }
 
-fn venv_python(agent_dir: &Path) -> PathBuf {
+pub fn venv_python(agent_dir: &Path) -> PathBuf {
     if cfg!(windows) {
         agent_dir.join("venv").join("Scripts").join("python.exe")
     } else {

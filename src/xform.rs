@@ -206,6 +206,10 @@ pub fn mirror_joint(from: &Suggestion, to: &mut Suggestion) {
     to.rom2 = if from.kind == crate::settings::JointKind::TBar { from.rom2 } else { [-from.rom2[1], -from.rom2[0]] };
     to.cut_offset = from.cut_offset;
     to.cut_reach = from.cut_reach;
+    to.pin_source = from.pin_source;
+    to.garment_depth = from.garment_depth;
+    to.garment_core = from.garment_core;
+    to.garment_on_child = from.garment_on_child;
     to.linked = from.linked;
     to.cut_free = from.cut_free.map(|(p, n)| ([-p[0], p[1], p[2]], [-n[0], n[1], n[2]]));
     to.locked = true;
