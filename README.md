@@ -13,7 +13,7 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 - **macOS:** download the `.dmg`. The first time, right-click the app and choose **Open** (Gatekeeper).
 - **Linux:** download the `.AppImage`, `.deb`, `.rpm` or `.tar.gz`.
 
-All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). You also need [Blender](https://www.blender.org/download/) 4.2+; ActionCraft runs it headless in the background ([setup](#running-blender-headless)).
+All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time with **Find Blender…**.
 
 ## The five steps
 
@@ -105,6 +105,22 @@ Booleans use Blender's **Manifold** solver. Afterwards every part is triangulate
   - Every cut is checked for closed geometry and redone or skipped if it would remove too much. Before the parts come back to the viewport, each one is checked, saved, re-opened and re-checked.
   - On the 19-joint test figure, all 14 moving joints swing freely through their full ranges and every part is watertight. A loose knee armour plate in the swing path got its own relief.
 
+### Collector-kit construction (shells, rods, assembly sheets)
+Built to the same patterns as printed 5.5" collector figure kits:
+- **Front / back clamshell torso and pelvis** (Step 5):
+  - The shells split on a plane facing the front, and the joint sockets stay inside as cavities, so shoulder discs, the neck post and hip T-bars are sandwiched when the shells close.
+  - 2–4 (default 3) **registration pins** (1.50 mm × 2.20 mm, 45° bullet tip) sit on the back seam. They're placed asymmetrically in solid areas clear of the cavities, so the shells close only one way.
+  - The front shell gets chamfered sockets (+0.15 mm radial / +0.25 mm axial for resin, +0.25 / +0.35 mm for filament) and optional glue relief rings.
+- **Garment-preserving recesses** (per joint): a collar, cuff, robe hem or boot-top rim past the seam stays whole on its shell. The limb keeps a core plug of the set diameter, with a matching well and the running gap.
+- **Pins: 1.5 mm craft rod or 3D-printed pins** (globally and per joint):
+  - Rod settings: printed hole diameter (1.60 mm default for resin, 1.45–2.20 mm, presets 1.55 / 1.60 / 1.65 / 1.75), seal-cap counterbores (0.40 mm deep per outer side; diameter adjustable).
+  - Blender measures each joint's true outer width, giving the rod cut length = width − 2 × seal depth − 0.15 mm.
+  - Printed pins are 64-segment chamfered barrels sized to the material's clearance. **Export printable pin pack** lays them all on one STL plate (upright for resin, flat for filament).
+- **Assembly sheet** (PNG / JPG): numbered steps (left / right share a number) on colour-blocked zones, arrows, red **+** pin marks, and a step list with exact rod lengths or printed-pin sizes and clamshell notes. Exploded / assembled, shading and background toggles.
+- **Joint & Shell Reference Viewer** (📚 References): your own reference sheets at native resolution (only limited by the GPU's largest texture), sRGB with mipmapped filtering, zoom and pan, beside the 3D view. Pictures stay in your local references folder.
+- **Zero-decimation imports:** STL / OBJ / GLB / glTF / FBX / .blend load with every vertex and face (only exactly identical STL corners are shared). Fixing and remeshing are opt-in, with a **Before / After triangle count**.
+- **GPU diagnostics for hybrid laptops:** NVIDIA driver (nvidia-smi / NVML, also its default install folders), all display adapters (Windows WMI/DXGI, lspci, system_profiler), Vulkan devices, the OpenGL renderer drawing the window, PyTorch CUDA in each AI agent, and Blender Cycles devices. Includes **Copy GPU Diagnostics** and Windows *Graphics settings › High performance* guidance.
+
 ### Always available
 - **Real-time 3D viewport:** orbit, zoom and pan; Solid, Wireframe and X-Ray views; show or hide each part; explode view; a 140 mm scale bar.
 - **📐 Resize & Orient:** Rotate X/Y/Z buttons (±90°, 180°) and fine rotation, *Auto-align to ground & centre* (lowest point on Z = 0), height presets for **5.5" (140 mm)**, **6" (152 mm)** and **3.75" (95 mm)** or any size in mm or inches (aspect ratio locked), a live **W × D × H** ruler, and *Apply transforms in Blender* (`transform_apply`).
@@ -125,9 +141,9 @@ Booleans use Blender's **Manifold** solver. Afterwards every part is triangulate
 
 ## Getting started
 
-### 1. Install Blender (the background engine)
-ActionCraft does **not** bundle Blender. It uses your own copy, running quietly in the background for importing, joints, remeshing and export.
-- Install [Blender](https://www.blender.org/download/) **4.2 or newer** (tested with 5.3). Any install method works: the installer, the Microsoft Store, the Mac App Store or `.dmg`, Steam, Snap, Flatpak, or a distro package.
+### 1. Blender (bundled; the background engine)
+The release packages include **Blender 4.5 LTS** in their own `blender/` folder (unchanged, with Blender's GPL licence and notices), so there is nothing else to install. The exceptions are Windows x86 and Linux ARM64, which have no Blender builds, and the `.rpm` / Arch packages, which use the distribution's `blender` package. A Blender you pick with **Find Blender…** (or `BLENDER_PATH`) always takes priority; **↺ Use bundled Blender** switches back. Build scripts: `scripts/build.ps1 -BundleBlender` and `BUNDLE_BLENDER=1 scripts/build.sh` (optionally `-BlenderSeries` / `BLENDER_SERIES`, or a local `-BlenderDir` / `BLENDER_DIR` / `BLENDER_APP`).
+- Using your own Blender instead: install [Blender](https://www.blender.org/download/) **4.2 or newer** (tested with 4.5 and 5.3). Any install method works: the installer, the Microsoft Store, the Mac App Store or `.dmg`, Steam, Snap, Flatpak, or a distro package.
 - ActionCraft looks in the usual install folders, on `PATH`, and in the `BLENDER_PATH` environment variable. If it can't find Blender, click **Find Blender…** in the top bar and pick `blender.exe` (Windows), `Blender.app` → `Contents/MacOS/Blender` (macOS) or the `blender` program (Linux). The choice is remembered.
 - The built-in tools (viewport, sculpting, cutting, anatomy scan, STL/OBJ import and export) work without Blender. Joints, remeshing, hollowing, `.glb`/`.blend` import and `.blend` export need it.
 
@@ -193,7 +209,7 @@ To make the installers on your own machine (output goes to `dist/`):
 
 ### Releases (GitHub Actions)
 - **`.github/workflows/ci.yml`** builds and tests on Windows, macOS and Linux for every pull request and push to `main`, and compile-checks Windows x86 / ARM64 and Intel macOS.
-- **`.github/workflows/release.yml`** runs when you push a version tag: `git tag -a v0.6.0 -m "ActionCraft v0.6.0"`, then push the tag to `origin`. It builds Windows x64 / x86 / ARM64 (`.msi`, `-setup.exe`, `.zip`), macOS Apple Silicon / Intel / Universal (`.dmg`, `.app`) and Linux x86_64 / ARM64 (`.AppImage`, `.deb`, `.rpm`, `.tar.gz` + `PKGBUILD`, on native ARM64 runners). It then attaches everything, with `SHA256SUMS.txt`, to a GitHub release. You can also start it by hand (Actions → Release → Run workflow) to test the packaging without publishing.
+- **`.github/workflows/release.yml`** runs when you push a version tag: `git tag -a v0.7.0 -m "ActionCraft v0.7.0"`, then push the tag to `origin`. It builds Windows x64 / x86 / ARM64 (`.msi`, `-setup.exe`, `.zip`), macOS Apple Silicon / Intel / Universal (`.dmg`, `.app`) and Linux x86_64 / ARM64 (`.AppImage`, `.deb`, `.rpm`, `.tar.gz` + `PKGBUILD`, on native ARM64 runners). It then attaches everything, with `SHA256SUMS.txt`, to a GitHub release. You can also start it by hand (Actions → Release → Run workflow) to test the packaging without publishing.
 
 ### Command-line options
 - `--screenshot <file.png>`: start, draw about 120 frames (and wait for the Blender check), save a picture of the window and exit. Used for automated checks.

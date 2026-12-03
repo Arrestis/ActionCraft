@@ -145,6 +145,14 @@ pub struct Suggestion {
     pub parts: Option<(String, String)>,
     /// The host part's thickness along the insertion axis (mm, 0 = not measured): depth defaults to 1/5 of it.
     pub host_len: f32,
+    /// This joint's pin choice (None = the print profile's setting): craft rod or 3D-printed pins.
+    pub pin_source: Option<crate::settings::PinSource>,
+    /// Garment-preserving recess: how far past the seam the outfit rim (collar, cuff, robe, boot top) is
+    /// kept whole on its shell (mm, 0 = plain cut), the limb core plug diameter (0 = auto) and which
+    /// side keeps the rim.
+    pub garment_depth: f32,
+    pub garment_core: f32,
+    pub garment_on_child: bool,
 }
 
 impl Suggestion {
@@ -174,6 +182,10 @@ impl Suggestion {
             depth: 0.0,
             parts: None,
             host_len: 0.0,
+            pin_source: None,
+            garment_depth: 0.0,
+            garment_core: 0.0,
+            garment_on_child: false,
         };
         s.rom = s.default_rom();
         s.rom2 = s.default_rom2();
@@ -691,6 +703,15 @@ pub fn seam_joints(model: &Model, min_wall: f32, clearance: f32, fig_scale: f32)
 }
 
 impl Suggestion {
+    /// Garment recess limb-core plug diameter: as set, or big enough to hold the joint with its wall.
+    pub fn garment_core_d(&self, min_wall: f32, clearance: f32) -> f32 {
+        if self.garment_core > 0.0 {
+            self.garment_core
+        } else {
+            self.diameter + 2.0 * (min_wall + clearance)
+        }
+    }
+
     /// Socket / peg depth actually used (mm).
     pub fn effective_depth(&self) -> f32 {
         if self.depth > 0.0 {

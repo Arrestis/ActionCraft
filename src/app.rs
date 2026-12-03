@@ -130,6 +130,19 @@ pub struct App {
     pub place_mode: bool,
     /// Step 3's "one-off cuts" section is open (only then is its preview plane drawn).
     pub oneoff_open: bool,
+    /// Triangle count when an opt-in remesh was started, for the Before / After readout.
+    pub remesh_before: Option<usize>,
+    /// The Joint & Shell Reference Viewer.
+    pub refs: crate::references::RefViewer,
+    /// GPU diagnostics (hybrid-laptop-safe probes).
+    pub gpu: crate::gpu::GpuState,
+    /// Pins / craft rods from the last joint build (joint, length, source…), for the assembly sheet.
+    pub pins_built: Vec<serde_json::Value>,
+    /// Clamshell split settings (Step 5).
+    pub clam: crate::shells_ui::ClamSettings,
+    /// Exploded assembly sheet view and export.
+    pub sheet: crate::sheet::SheetState,
+    pub sheet_exit_after_save: bool,
     pub brain_task: Option<crate::brain::Task>,
     pub brain_agent: &'static str,
     pub voxel_mm: f32,
@@ -236,10 +249,17 @@ impl App {
             solo: None,
             place_mode: false,
             oneoff_open: false,
+            remesh_before: None,
+            refs: Default::default(),
+            gpu: Default::default(),
+            pins_built: Vec::new(),
+            clam: Default::default(),
+            sheet: Default::default(),
+            sheet_exit_after_save: false,
             brain_task: None,
             brain_agent: "hunyuan2mini",
             voxel_mm: 0.35,
-            fix_on_import: true,
+            fix_on_import: false,
             brush_on: false,
             brush: Brush::Smooth,
             radius: 6.0,
@@ -339,6 +359,14 @@ impl App {
             }
             if let Some(e) = args.iter().position(|a| a == "--explode").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f32>().ok()) {
                 app.explode = e;
+            }
+            if let Some(path) = args.iter().position(|a| a == "--sheet").and_then(|i| args.get(i + 1)) {
+                app.sheet.open = true;
+                app.sheet.save_to = Some(std::path::PathBuf::from(path));
+                app.sheet_exit_after_save = true;
+            }
+            if args.iter().any(|a| a == "--refs") {
+                app.refs.open = true;
             }
             if args.iter().any(|a| a == "--seam-joints") {
                 app.suggest_seam_joints();
@@ -550,6 +578,16 @@ impl App {
             self.anatomy_blender_result(&r);
             return;
         }
+        if r.tag == "joints" {
+            // rods to cut / printed pins, for the assembly sheet
+            if let Some(p) = r.report.get("pins").and_then(|v| v.as_array()) {
+                self.pins_built = p.clone();
+            }
+        }
+        if r.tag == "gpu" {
+            self.gpu.cycles = Some(r.message.trim_start_matches("Cycles devices: ").to_string());
+            return;
+        }
         if r.tag == "export" {
             self.good(format!("{} ({:.1} s)", r.message, r.seconds));
             return;
@@ -577,7 +615,12 @@ impl App {
                     let merged = merge_back(self.model.as_ref(), new_model);
                     self.model = Some(merged);
                     self.manifold = self.model.as_ref().map(|m| m.manifold_report());
-                    let msg = if r.tag == "startup-check" { format!("Test Figure checked by Blender: {}", r.message) } else { format!("{} ({:.1} s)", r.message, r.seconds) };
+                    let mut msg = if r.tag == "startup-check" { format!("Test Figure checked by Blender: {}", r.message) } else { format!("{} ({:.1} s)", r.message, r.seconds) };
+                    if r.tag == "remesh" {
+                        if let (Some(before), Some(m)) = (self.remesh_before.take(), self.model.as_ref()) {
+                            msg += &format!(" · Triangles: before {before} → after {}", m.tri_count());
+                        }
+                    }
                     self.good(msg);
                 }
                 self.blender_note = note;
@@ -1153,7 +1196,7 @@ pub fn point_inside(pos: &[V3], tris: &[[u32; 3]], p: V3) -> bool {
 }
 
 /// Carry names, colours, pivots and the pose hierarchy over to a mesh that came back from Blender.
-fn merge_back(old: Option<&Model>, mut new: Model) -> Model {
+pub fn merge_back(old: Option<&Model>, mut new: Model) -> Model {
     let Some(old) = old else { return new };
     let old_by_key: HashMap<String, usize> = old.parts.iter().enumerate().map(|(i, p)| (p.name.replace(' ', "_"), i)).collect();
     // keep the original part order (Blender sorts objects by name)
@@ -1163,6 +1206,8 @@ fn merge_back(old: Option<&Model>, mut new: Model) -> Model {
     };
     new.parts.sort_by_key(|p| rank(p));
     let mut new_index_of_old: HashMap<usize, usize> = HashMap::new();
+    // parts Blender made from an old part ("Torso_Front", "Torso_Back", "Forearm_L_Knuckle", "… Pin 1")
+    let mut derived: Vec<(usize, usize, String)> = Vec::new();
     for (ni, p) in new.parts.iter_mut().enumerate() {
         let k = p.name.split('.').next().unwrap_or(&p.name).to_string();
         if let Some(&oi) = old_by_key.get(&k) {
@@ -1174,11 +1219,36 @@ fn merge_back(old: Option<&Model>, mut new: Model) -> Model {
             p.visible = o.visible;
             new_index_of_old.insert(oi, ni);
         } else {
+            // the longest old name it starts with
+            let base = old_by_key.iter().filter(|(key, _)| k.starts_with(&format!("{key}_"))).max_by_key(|(key, _)| key.len()).map(|(key, &oi)| (key.len(), oi));
+            if let Some((len, oi)) = base {
+                let o = &old.parts[oi];
+                let suffix = k[len + 1..].to_string();
+                p.color = if suffix.starts_with("Front") { [o.color[0].saturating_add(28), o.color[1].saturating_add(28), o.color[2].saturating_add(28)] } else { o.color };
+                p.pivot = o.pivot;
+                p.pose = o.pose;
+                p.visible = o.visible;
+                derived.push((ni, oi, suffix));
+            }
             p.name = p.name.replace('_', " ");
+        }
+    }
+    // a clamshell's back shell takes the original part's place (its limbs now hang from it)
+    for (ni, oi, suffix) in &derived {
+        if suffix.starts_with("Back") && !new_index_of_old.contains_key(oi) {
+            new_index_of_old.insert(*oi, *ni);
         }
     }
     for (&oi, &ni) in &new_index_of_old {
         new.parts[ni].parent = old.parts[oi].parent.and_then(|op| new_index_of_old.get(&op).copied());
+    }
+    // the front shell, pins, knuckles and inserts hang from the part they came from
+    for (ni, oi, _) in &derived {
+        if let Some(&base) = new_index_of_old.get(oi) {
+            if base != *ni {
+                new.parts[*ni].parent = Some(base);
+            }
+        }
     }
     new.name = old.name.clone();
     new

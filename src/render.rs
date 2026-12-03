@@ -211,6 +211,8 @@ pub struct DrawOptions {
     pub section: Option<(V3, V3)>,
     /// Smooth (per-vertex) shading instead of flat facets.
     pub smooth: bool,
+    /// Assembly-sheet drawing: no background gradient or floor grid (the sheet paints its own).
+    pub sheet: bool,
 }
 
 /// A suggested cut plane + joint marker shown before it is applied.
@@ -235,9 +237,10 @@ pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Opti
     bg.colored_vertex(rect.left_bottom(), bottom);
     bg.add_triangle(0, 1, 2);
     bg.add_triangle(0, 2, 3);
-    painter.add(Shape::mesh(bg));
-
-    draw_grid(painter, &view);
+    if !opt.sheet {
+        painter.add(Shape::mesh(bg));
+        draw_grid(painter, &view);
+    }
 
     let Some(model) = model else { return 0 };
     let xfs = part_transforms(model, opt.explode);
@@ -432,7 +435,9 @@ pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Opti
             }
         }
     }
-    draw_axis_gizmo(painter, &view, cam);
+    if !opt.sheet {
+        draw_axis_gizmo(painter, &view, cam);
+    }
     drawn
 }
 

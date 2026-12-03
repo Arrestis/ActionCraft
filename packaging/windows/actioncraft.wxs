@@ -3,7 +3,8 @@
   ActionCraft Windows Installer (WiX Toolset v4/v5).
   Build:  wix build packaging/windows/actioncraft.wxs -arch x64|x86|arm64
             -d Version=0.4.0 -d BinDir=<folder with ActionCraft.exe> -d RepoDir=<repo root> -o ActionCraft.msi
-  Blender is not bundled: ActionCraft finds the user's own Blender at start-up (or they pick it).
+  -d Blender=yes adds the bundled Blender folder (BinDir/blender); otherwise ActionCraft finds the
+  user's own Blender at start-up (or they pick it).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="ActionCraft"
@@ -21,7 +22,9 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/Arrestis/ActionCraft" />
 
     <StandardDirectory Id="ProgramFiles6432Folder">
-      <Directory Id="INSTALLFOLDER" Name="ActionCraft" />
+      <Directory Id="INSTALLFOLDER" Name="ActionCraft">
+        <Directory Id="BLENDERFOLDER" Name="blender" />
+      </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
 
@@ -44,8 +47,18 @@
       </Component>
     </ComponentGroup>
 
+    <?if $(var.Blender) = "yes" ?>
+    <!-- the bundled Blender (with its own GPL licence and notices), harvested from the staged folder -->
+    <ComponentGroup Id="BlenderFiles" Directory="BLENDERFOLDER">
+      <Files Include="$(var.BinDir)\blender\**" />
+    </ComponentGroup>
+    <?endif?>
+
     <Feature Id="Main" Title="ActionCraft" Level="1">
       <ComponentGroupRef Id="AppFiles" />
+      <?if $(var.Blender) = "yes" ?>
+      <ComponentGroupRef Id="BlenderFiles" />
+      <?endif?>
     </Feature>
   </Package>
 </Wix>

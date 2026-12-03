@@ -48,7 +48,18 @@ pub fn mm(v: &mut f32, lo: f32, hi: f32) -> egui::DragValue<'_> {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.gpu.gl_renderer.is_empty() {
+            // which graphics chip draws this window (the desktop counterpart of WebGL's UNMASKED_RENDERER)
+            self.gpu.gl_renderer = match frame.gl() {
+                Some(gl) => {
+                    use eframe::glow::HasContext;
+                    let (vendor, renderer) = unsafe { (gl.get_parameter_string(eframe::glow::VENDOR), gl.get_parameter_string(eframe::glow::RENDERER)) };
+                    format!("{renderer} ({vendor})")
+                }
+                None => "not OpenGL (wgpu)".into(),
+            };
+        }
         ctx.request_repaint();
         self.poll_blender();
         self.poll_brain();
@@ -77,6 +88,11 @@ impl eframe::App for App {
             self.import_path(&p);
         }
 
+        if self.sheet.open {
+            // the assembly sheet takes the whole window while it is open (and while it is being saved)
+            self.sheet_ui(ctx);
+            return;
+        }
         self.top_bar(ctx);
         self.status_bar(ctx);
         egui::SidePanel::left("tools").resizable(true).default_width(340.0).min_width(290.0).show(ctx, |ui| {
@@ -93,6 +109,7 @@ impl eframe::App for App {
 
         self.brain_window(ctx);
         self.manual_window(ctx);
+        self.reference_window(ctx);
         self.template_window(ctx);
         self.handle_screenshot(ctx);
     }
@@ -123,12 +140,24 @@ impl App {
                         self.manual.open = !self.manual.open;
                     }
                     ui.separator();
+                    if ui.selectable_label(self.refs.open, "📚 References").on_hover_text("Joint & Shell Reference Viewer: your assembly sheets and breakdowns at full resolution, beside the 3D view").clicked() {
+                        self.refs.open = !self.refs.open;
+                    }
                     let brain_label = if self.brain_task.is_some() { "💡 AI Brain (working…)" } else { "💡 AI Brain" };
                     if ui.selectable_label(self.brain_open, RichText::new(brain_label).strong()).on_hover_text("Download free offline AI agents that make 3D models from pictures").clicked() {
                         self.brain_open = !self.brain_open;
                     }
                     ui.separator();
-                    if ui.button("📂 Find Blender…").on_hover_text("Pick the Blender program by hand").clicked() {
+                    // a Blender comes inside the ActionCraft package; "Find Blender…" overrides it
+                    let bundled = crate::blender::bundled();
+                    if let Some(b) = bundled.as_ref().filter(|b| self.blender_path.as_ref() != Some(*b)) {
+                        if ui.button("↺ Use bundled Blender").on_hover_text(format!("Switch back to the Blender that came with ActionCraft:\n{}", b.display())).clicked() {
+                            self.config.blender_path = None;
+                            self.save_config();
+                            self.connect_blender(Some(b.clone()));
+                        }
+                    }
+                    if ui.button("📂 Find Blender…").on_hover_text("Use another Blender you have installed (custom path override)").clicked() {
                         if let Some(p) = rfd::FileDialog::new().set_title("Pick the Blender program").pick_file() {
                             self.connect_blender(Some(p));
                         }
@@ -354,7 +383,7 @@ impl App {
         let painter = ui.painter_at(rect);
         let cut_plane = (self.tab == Tab::Cut && self.oneoff_open).then_some((self.cut_point, self.cut_normal));
         let joint_marker = if self.tab == Tab::Joints { self.selected.and_then(|s| self.joint_list().into_iter().find(|j| j.1 == s)).map(|j| j.2) } else { None };
-        let opts = DrawOptions { shading: self.shading, explode: self.explode, selected: self.selected, highlight: self.collisions.clone(), cut_plane, joint_marker, brush: self.brush_hover, ghosts: vec![], section: self.section_plane(), smooth: self.smooth_shading };
+        let opts = DrawOptions { shading: self.shading, explode: self.explode, selected: self.selected, highlight: self.collisions.clone(), cut_plane, joint_marker, brush: self.brush_hover, ghosts: vec![], section: self.section_plane(), smooth: self.smooth_shading, sheet: false };
         let drawn = render::draw_scene(&painter, &self.cam, rect, self.model.as_ref(), &opts);
         self.draw_joint_overlays(&painter, &view);
         self.draw_xform_overlays(&painter, &view);

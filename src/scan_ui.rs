@@ -512,6 +512,18 @@ impl App {
         let mut snap = false;
         let mut align = false;
         let mut apply_one = false;
+        let st = self.settings().clone();
+        // how wide the pinned part is across the pin line (outer face to outer face), for the rod readout
+        let pin_width = self.model.as_ref().and_then(|m| {
+            let s = &self.suggestions[i];
+            let part = match &s.parts {
+                Some((pa, _)) => m.parts.iter().find(|p| &p.name == pa),
+                None => find_target(m, s.point, s.diameter.max(4.0)).map(|ti| &m.parts[ti]),
+            }?;
+            let (c, ax) = (s.pivot(), s.hinge_axis());
+            let w = anatomy::extent_along(part, c, ax, 1.0) + anatomy::extent_along(part, c, scale(ax, -1.0), 1.0);
+            (w > 0.5).then_some(w)
+        });
         let s = &mut self.suggestions[i];
         let before = (s.point, s.normal, s.hinge_deg, s.cut_offset);
         ui.group(|ui| {
@@ -636,6 +648,52 @@ impl App {
                     "Diameter {:.2} mm = 50–60% of the local part width, held to {:.1}–{:.1} mm for a 5.5\" {}",
                     s.diameter, cap_lo * fscale, cap_hi * fscale, s.region.label().to_lowercase()
                 )).size(11.5).color(Color32::from_gray(160)));
+            }
+            // garment-preserving recess (collar, cuff, robe hem, boot top)
+            let mut keep = s.garment_depth > 0.0;
+            if ui.checkbox(&mut keep, "👕 Keep the outfit rim whole (collar / cuff / robe / boot top)")
+                .on_hover_text("Instead of slicing through a collar or cuff, the rim past the seam stays on its shell and the limb plugs into a well inside it")
+                .changed()
+            {
+                s.garment_depth = if keep { 3.0 } else { 0.0 };
+            }
+            if s.garment_depth > 0.0 {
+                ui.horizontal(|ui| {
+                    ui.label("Rim depth");
+                    ui.add(egui::DragValue::new(&mut s.garment_depth).range(0.5..=30.0).speed(0.05).fixed_decimals(2).suffix(" mm"));
+                    ui.label("Limb plug Ø");
+                    let mut core = s.garment_core_d(min_wall, clearance);
+                    if ui.add(egui::DragValue::new(&mut core).range(2.0..=40.0).speed(0.05).fixed_decimals(2).suffix(" mm")).changed() {
+                        s.garment_core = core;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Rim stays on");
+                    ui.selectable_value(&mut s.garment_on_child, false, "the body side (collar, cuff, robe)");
+                    ui.selectable_value(&mut s.garment_on_child, true, "the limb side (boot top)");
+                });
+            }
+            // pinned hinges: craft rod or printed pin, and how long to cut the rod
+            if matches!(s.kind, JointKind::Hinge | JointKind::DoublePin | JointKind::SwivelHinge) {
+                let mut src = s.pin_source.unwrap_or(st.pin_source);
+                ui.horizontal(|ui| {
+                    ui.label("Pin");
+                    for p in [crate::settings::PinSource::CraftRod, crate::settings::PinSource::Printed] {
+                        if ui.selectable_value(&mut src, p, p.label()).changed() {
+                            s.pin_source = Some(src);
+                        }
+                    }
+                });
+                let pins = if s.kind == JointKind::DoublePin { 2 } else { 1 };
+                let text = match pin_width {
+                    Some(w) => format!(
+                        "{pins} × {} ≈ {:.1} mm long (joint {w:.1} mm wide − 2 × {:.2} mm seal caps − 0.15 mm end play; exact after building). Holes {:.2} mm.",
+                        if src == crate::settings::PinSource::CraftRod { format!("{:.1} mm craft rod cut", st.rod_mm) } else { "printed pin".into() },
+                        st.rod_length(w), st.seal_mm, st.hole_mm
+                    ),
+                    None => "Rod / pin length is measured when the joint is built.".into(),
+                };
+                ui.label(RichText::new(text).size(11.5).color(Color32::from_gray(170)));
             }
             // insertion depth: mm and % of the host part's thickness along the joint axis (default 1/5)
             let mut depth = s.effective_depth();
@@ -1039,6 +1097,28 @@ pub fn plan_cuts_and_joints(model: &Model, suggestions: &[anatomy::Suggestion], 
             "host_len_mm": s.host_len,
             "trim_seam": s.parts.is_some(),
         }));
+        // garment-preserving recess: keep the collar / cuff / robe / boot-top rim whole on its shell
+        if s.garment_depth > 0.0 {
+            let j = plan.joints.last_mut().unwrap();
+            j["garment"] = json!({
+                "depth_mm": s.garment_depth,
+                "core_d_mm": s.garment_core_d(st.min_wall, clearance),
+                "keep_on": if s.garment_on_child { "child" } else { "parent" },
+            });
+        }
+        // pinned hinges: craft rod (snug hole, seal-cap counterbores, cut-length) or printed pins
+        if matches!(s.kind, JointKind::Hinge | JointKind::DoublePin | JointKind::SwivelHinge) {
+            let src = s.pin_source.unwrap_or(st.pin_source);
+            let j = plan.joints.last_mut().unwrap();
+            j["pin"] = json!({
+                "source": src.bridge(),
+                "rod_mm": st.rod_mm,
+                "hole_mm": st.hole_mm,
+                "seal_mm": st.seal_mm,
+                "counterbore_mm": st.counterbore_mm,
+                "print_clear_mm": st.pin_print_clear,
+            });
+        }
         // a custom joint from My Templates replaces the built-in shape
         if let Some(t) = s.template.as_ref().and_then(|id| templates.iter().find(|t| &t.id == id)) {
             let j = plan.joints.last_mut().unwrap();

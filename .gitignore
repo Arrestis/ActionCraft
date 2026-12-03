@@ -72,3 +72,9 @@ node_modules/
 /action_test/
 /pinned/
 /reference/
+
+# downloaded Blender builds (bundled into packages at release time, never committed)
+*.dmg
+*.tar.xz
+/blender-*/
+/packaging/blender/

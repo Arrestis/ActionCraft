@@ -401,6 +401,40 @@ def add_pin(bm, frame, radius, length, z):
     lathe(bm, slab_frame(frame, z), [(0, -length / 2), (radius, -length / 2), (radius, length / 2), (0, length / 2)], RADIAL)
 
 
+def add_pin_seg(bm, frame, radius, x0, x1, z):
+    """A round bar along the pin (local X) axis from x0 to x1, at local z."""
+    lathe(bm, slab_frame(frame, z), [(0, x0), (radius, x0), (radius, x1), (0, x1)], RADIAL)
+
+
+def add_printed_pin(bm, frame, radius, x0, x1, z, ch=0.2):
+    """A printable hinge pin: smooth 64-sided barrel with small chamfers at both ends."""
+    ch = min(ch, radius * 0.4, (x1 - x0) * 0.2)
+    lathe(bm, slab_frame(frame, z), [(0, x0), (radius - ch, x0), (radius, x0 + ch), (radius, x1 - ch), (radius - ch, x1), (0, x1)], RADIAL, fillet=False)
+
+
+def ray_far(ob, origin, direction, limit):
+    """Farthest point where a ray from `origin` leaves the part within `limit` mm (walks through
+    pockets and holes to the outer skin). Returns the distance, or None."""
+    from mathutils.bvhtree import BVHTree
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bm.transform(ob.matrix_world)
+    tree = BVHTree.FromBMesh(bm)
+    bm.free()
+    d = Vector(direction).normalized()
+    o = Vector(origin)
+    far, t = None, 0.0
+    for _ in range(64):
+        hit = tree.ray_cast(o + d * (t + 1e-4), d, limit - t)
+        if hit[0] is None:
+            break
+        t = (hit[0] - o).dot(d)
+        far = t
+        if t >= limit:
+            break
+    return far
+
+
 def cross_section(ob, point, normal, offset):
     """Centroid and inscribed radius of the limb loop nearest `point`, on a plane shifted by `offset` along the normal."""
     n = Vector(normal).normalized()
@@ -749,6 +783,209 @@ def boolean(target, cutter, op, solver='MANIFOLD'):
 
 # ---------------------------------------------------------------- operations
 
+def section_polys(ob, co, n):
+    """The part's outline where the plane (co, n) slices it, as closed 2D loops in the plane's own
+    (u, v) axes. Returns (loops, u, v); the biggest loop is the outside, the others are cavities."""
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bm.transform(ob.matrix_world)
+    res = bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=co, plane_no=n)
+    edges = [e for e in res["geom_cut"] if isinstance(e, bmesh.types.BMEdge)]
+    adj = {}
+    for e in edges:
+        a, b = e.verts
+        adj.setdefault(a.index, set()).add(b.index)
+        adj.setdefault(b.index, set()).add(a.index)
+    bm.verts.ensure_lookup_table()
+    u = n.orthogonal().normalized()
+    v = n.cross(u).normalized()
+    loops, used = [], set()
+    for s in adj:
+        if s in used:
+            continue
+        loop, prev, cur = [s], None, s
+        used.add(s)
+        while True:
+            nxt = [j for j in adj[cur] if j != prev and j not in used]
+            if not nxt:
+                break
+            prev, cur = cur, nxt[0]
+            used.add(cur)
+            loop.append(cur)
+        if len(loop) >= 3:
+            loops.append([((bm.verts[i].co - co).dot(u), (bm.verts[i].co - co).dot(v)) for i in loop])
+    bm.free()
+    return loops, u, v
+
+
+def _poly_area(l):
+    return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(l, l[1:] + l[:1]))) / 2
+
+
+def _inside(l, x, y):
+    hit = False
+    for (x1, y1), (x2, y2) in zip(l, l[1:] + l[:1]):
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            hit = not hit
+    return hit
+
+
+def _edge_dist(l, x, y):
+    best = 1e9
+    for (x1, y1), (x2, y2) in zip(l, l[1:] + l[:1]):
+        ex, ey = x2 - x1, y2 - y1
+        L2 = ex * ex + ey * ey
+        t = 0.0 if L2 < 1e-12 else max(0.0, min(1.0, ((x - x1) * ex + (y - y1) * ey) / L2))
+        dx, dy = x1 + ex * t - x, y1 + ey * t - y
+        best = min(best, math.sqrt(dx * dx + dy * dy))
+    return best
+
+
+def pick_pin_spots(loops, count, margin, sym_x=0.0):
+    """Registration pin spots on the seam: inside the outside loop, out of every cavity, at least
+    `margin` from any edge; spread far apart (farthest-point picking) and never mirror-symmetric, so
+    the front shell only fits one way round."""
+    if not loops:
+        return []
+    outer = max(loops, key=_poly_area)
+    holes = [l for l in loops if l is not outer]
+    xs = [p[0] for p in outer]
+    ys = [p[1] for p in outer]
+    step = max(0.4, min(max(xs) - min(xs), max(ys) - min(ys)) / 40.0)
+    cands = []
+    y = min(ys)
+    while y <= max(ys):
+        x = min(xs)
+        while x <= max(xs):
+            if _inside(outer, x, y) and not any(_inside(h, x, y) for h in holes):
+                d = min([_edge_dist(outer, x, y)] + [_edge_dist(h, x, y) for h in holes])
+                if d >= margin:
+                    cands.append((x, y, d))
+            x += step
+        y += step
+    if not cands:
+        return []
+    # start at the roomiest spot, then keep adding the spot farthest from those picked
+    picked = [max(cands, key=lambda c: c[2])]
+    while len(picked) < count:
+        nxt = max(cands, key=lambda c: min((c[0] - p[0]) ** 2 + (c[1] - p[1]) ** 2 for p in picked))
+        if min((nxt[0] - p[0]) ** 2 + (nxt[1] - p[1]) ** 2 for p in picked) < (2 * margin) ** 2:
+            break
+        picked.append(nxt)
+    pts = [(p[0], p[1]) for p in picked]
+
+    def mirrored(ps):
+        return all(any(abs((2 * sym_x - a[0]) - b[0]) < step * 1.5 and abs(a[1] - b[1]) < step * 1.5 for b in ps) for a in ps)
+    if len(pts) >= 2 and mirrored(pts):
+        # anti-reverse: nudge the last pin to the roomy spot that breaks the mirror image
+        others = pts[:-1]
+        alts = sorted(cands, key=lambda c: -min((c[0] - p[0]) ** 2 + (c[1] - p[1]) ** 2 for p in others))
+        for c in alts:
+            trial = others + [(c[0], c[1])]
+            if not mirrored(trial):
+                pts = trial
+                break
+    return pts
+
+
+def op_clamshell(job):
+    """Front/back clamshell shells: split a body part (torso, pelvis) on a plane facing the figure's
+    front. Joint cavities stay inside, so the pegs, discs and T-bars they hold are sandwiched when the
+    shells close. Bullet-tipped registration pins go on the back shell's seam, with chamfered sockets
+    (and optional glue relief rings) in the front shell, placed in solid areas clear of every cavity."""
+    reset_scene()
+    import_any(job["input"])
+    apply_transforms(mesh_objects())
+    p = job["params"]
+    objs = {o.name: o for o in mesh_objects()}
+    reports = []
+    for spec in p["parts"]:
+        ob = objs.get(spec["part"])
+        if ob is None:
+            reports.append({"part": spec["part"], "error": "part not found"})
+            continue
+        n = Vector(spec["normal"]).normalized()  # pointing to the figure's front
+        lo, hi = bounds([ob])
+        centre = (lo + hi) / 2
+        co = Vector(spec.get("point") or centre) + n * float(spec.get("offset_mm", 0.0))
+        r = float(spec.get("pin_d", 1.5)) / 2
+        h = float(spec.get("pin_h", 2.2))
+        rad = float(spec.get("radial", 0.15))
+        ax = float(spec.get("axial", 0.25))
+        count = int(spec.get("pins", 3))
+        size = (hi - lo).length * 2 + 10
+        # the front half-space as a big box beyond the plane
+        frame = Matrix.Translation(co) @ n.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+        front = bpy.data.objects.new(ob.name + "_Front", ob.data.copy())
+        bpy.context.scene.collection.objects.link(front)
+        cut_with(front, lambda bm: add_box(bm, frame, size, size, -size, 0.0), "ac_back_half")
+        cut_with(ob, lambda bm: add_box(bm, frame, size, size, 0.0, size), "ac_front_half")
+        back = ob
+        back.name = ob.name + "_Back"
+        back.data.name = back.name
+        # where the pins can go: the seam outline, clear of cavities by the socket wall
+        loops, u, v = section_polys(back, co - n * 0.05, n)
+        margin = r + rad + 0.3 + 1.0
+        sym_x = (centre - co).dot(u)
+        spots = pick_pin_spots(loops, count, margin, sym_x)
+        made = []
+        for (x, y) in spots:
+            at = co + u * x + v * y
+            # the front shell must be deep enough here for the socket, and the back for the pin's root
+            deep_f = ray_far(front, at - n * 0.05, n, 20.0) or 0.0
+            if deep_f < h + ax + 0.6:
+                continue
+            pf = Matrix.Translation(at) @ n.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+            tip = min(r, 0.8 * h)
+            pin_prof = [(0, -0.6), (r, -0.6), (r, h - tip), (0, h)]
+            rr = r + rad
+            sock_prof = [(0, -0.5), (rr + 0.8, -0.5), (rr + 0.3, 0.0), (rr, 0.3), (rr, h + ax - tip), (0, h + ax + 0.05)]
+            cut_with(back, lambda bm, pf=pf: lathe(bm, pf, pin_prof, RADIAL), "ac_regpin", 'UNION')
+            cut_with(front, lambda bm, pf=pf: lathe(bm, pf, sock_prof, RADIAL), "ac_regsocket")
+            if spec.get("glue_groove", True):
+                cut_with(front, lambda bm, pf=pf: lathe(bm, pf, [(rr + 0.55, -0.5), (rr + 0.85, -0.5), (rr + 0.85, 0.3), (rr + 0.55, 0.3)], RADIAL, closed=True), "ac_glue")
+            made.append([round(x, 2), round(y, 2)])
+        for o in (front, back):
+            repair_small(o)
+        reports.append({"part": spec["part"], "front": front.name, "back": back.name, "pins": made,
+                        "pin_d": 2 * r, "pin_h": h, "watertight": manifold_report([front, back])["watertight"]})
+    validate(mesh_objects())
+    export_obj(job["output"])
+    report, _ = verify_export(job["output"])
+    ok = [x for x in reports if "error" not in x]
+    msg = "Clamshell: " + "; ".join("%s split into front/back with %d registration pin(s)" % (x["part"].replace("_", " "), len(x["pins"])) for x in ok)
+    if not ok:
+        msg = "Clamshell: nothing split (%s)" % "; ".join(x.get("error", "") for x in reports)
+    msg += "; %s" % ("watertight" if report["watertight"] else "%d open edges" % report["open_edges"])
+    return {"ok": bool(ok), "output": job["output"], "message": msg, "clamshell": reports, "manifold": report}
+
+
+def op_gpu(job):
+    """Blender Cycles' view of the graphics cards (OptiX / CUDA / HIP / Metal / oneAPI)."""
+    found = []
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        for kind in ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI"):
+            try:
+                prefs.compute_device_type = kind
+            except Exception:
+                continue
+            try:
+                prefs.refresh_devices()
+            except Exception:
+                try:
+                    prefs.get_devices()
+                except Exception:
+                    pass
+            for d in prefs.devices:
+                if d.type == kind:
+                    found.append("%s (%s)" % (d.name, kind))
+    except Exception as e:
+        return {"ok": True, "message": "Cycles devices: not available (%s)" % e, "devices": []}
+    found = list(dict.fromkeys(found))
+    return {"ok": True, "message": "Cycles devices: " + (", ".join(found) if found else "processor only"), "devices": found}
+
+
 def op_ping(job):
     return {"ok": True, "message": "Blender %s ready" % bpy.app.version_string,
             "version": bpy.app.version_string}
@@ -930,6 +1167,39 @@ def trim_seam(a, b, centre, radius):
     return removed
 
 
+def garment_recess(host, other, point, n, depth, r_core, c):
+    """Garment-preserving recess at a seam: the outfit rim of `other` within `depth` mm past the seam
+    (along n, measured from the seam plane) and outside the limb core (radius r_core) moves onto `host`
+    (a collar onto the torso, a cuff onto the sleeve, a robe hem onto the pelvis, a boot top onto the
+    boot), leaving a well. `other` keeps only its core plug there, with the running gap c all round.
+    Guarded: undone unless both parts stay closed. Returns mm^3 of rim moved."""
+    R = 200.0
+    frame = Matrix.Translation(point) @ n.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+    ring_prof = lambda r0: [(r0, 0.0), (R, 0.0), (R, depth), (r0, depth)]
+    keep_h, keep_o = host.data.copy(), other.data.copy()
+    rim = bpy.data.objects.new("ac_rim", other.data.copy())
+    bpy.context.scene.collection.objects.link(rim)
+    rim.matrix_world = other.matrix_world.copy()
+    cut_with(rim, lambda bm: lathe(bm, frame, ring_prof(r_core + c), RADIAL, closed=True, fillet=False), "ac_rimzone", 'INTERSECT')
+    moved = part_volume(rim) if rim.data.polygons else 0.0
+    ok = moved > 1e-3
+    if ok:
+        cut_with(other, lambda bm: lathe(bm, frame, ring_prof(r_core), RADIAL, closed=True, fillet=False), "ac_rimcut")
+        boolean(host, rim, 'UNION')
+        ok = all(o.data.polygons and manifold_report([o])["watertight"] for o in (host, other))
+    rme = rim.data
+    bpy.data.objects.remove(rim, do_unlink=True)
+    bpy.data.meshes.remove(rme)
+    for o, keep in ((host, keep_h), (other, keep_o)):
+        if ok:
+            bpy.data.meshes.remove(keep)
+        else:
+            old = o.data
+            o.data = keep
+            bpy.data.meshes.remove(old)
+    return moved if ok else 0.0
+
+
 def build_joint(p, by_name):
     """Build one action-figure joint. Returns a report dict."""
     kind = p["kind"]
@@ -940,6 +1210,15 @@ def build_joint(p, by_name):
     trimmed = 0.0
     if p.get("trim_seam"):
         trimmed = trim_seam(a, b, Vector(p["point"]), max(6.0, min(20.0, 1.6 * float(p.get("diameter_mm", 5.0)))))
+    rim_moved = 0.0
+    g = p.get("garment")
+    if g and float(g.get("depth_mm", 0)) > 0:
+        n_ab = Vector(p["normal"]).normalized()
+        cl = float(p.get("clearance_mm", 0.2))
+        if g.get("keep_on") == "child":
+            rim_moved = garment_recess(b, a, Vector(p["point"]), -n_ab, float(g["depth_mm"]), float(g["core_d_mm"]) / 2, cl)
+        else:
+            rim_moved = garment_recess(a, b, Vector(p["point"]), n_ab, float(g["depth_mm"]), float(g["core_d_mm"]) / 2, cl)
     normal = Vector(p["normal"]).normalized()
     # tolerance offset for every negative (socket / cup / pocket): held inside the material's range
     # (Resin 0.15-0.30 mm, Filament 0.25-0.45 mm)
@@ -947,7 +1226,16 @@ def build_joint(p, by_name):
     c = min(max(float(p["clearance_mm"]), float(c_lo)), float(c_hi))
     min_wall = float(p.get("min_wall_mm", 1.5))
     pin_d = float(p.get("pin_mm", 1.5))
-    pin_r, pin_clear_r = pin_d / 2, (pin_d + 0.1) / 2
+    # pinned hinges: a 1.5 mm craft rod (snipped short and sealed under resin caps) or 3D-printed pins
+    pin = p.get("pin") or {}
+    pin_src = pin.get("source", "printed")
+    hole_d = float(pin.get("hole_mm", pin_d))
+    seal = float(pin.get("seal_mm", 0.0))
+    cb_d = float(pin.get("counterbore_mm", hole_d + 0.8))
+    print_clear = float(pin.get("print_clear_mm", 0.2))
+    end_play = 0.15
+    pin_r, pin_clear_r = hole_d / 2, (hole_d + 0.1) / 2
+    pins_report = []
     cs = limb_width(a, b, p["point"], normal) if p.get("auto_size", True) else None
     point = Vector(p["point"])
     warn = []
@@ -970,6 +1258,10 @@ def build_joint(p, by_name):
     rep = {"label": p.get("label", b.name), "kind": kind, "width_mm": round(width, 2), "width_a_mm": round(wA, 2), "width_b_mm": round(wB, 2), "warnings": warn}
     if trimmed > 0:
         rep["seam_trimmed_mm3"] = round(trimmed, 2)
+    if rim_moved > 0:
+        rep["garment_rim_mm3"] = round(rim_moved, 2)
+    elif g and float(g.get("depth_mm", 0)) > 0:
+        warn.append("%s: no outfit rim found past the seam to keep (or it would open the shell), cut left as is" % rep["label"])
 
     rule = p.get("size_rule") or {}
 
@@ -1022,6 +1314,32 @@ def build_joint(p, by_name):
 
     extras = []
     clevis_widen = None
+
+    def pin_through(outer, inners, z, n):
+        """Pin line at local z: a snug hole through the outer part (the rod is glued there), a
+        free-turning hole through the moving piece(s), seal-cap counterbores on both outer faces, and
+        the rod / printed pin cut to: total width - 2 x seal-cap depth - 0.15 mm end play."""
+        big = width * 3 + 10
+        cut_with(outer, lambda bm: add_pin(bm, frame, pin_r, big, z), "ac_pinhole")
+        for inn in inners:
+            cut_with(inn, lambda bm: add_pin(bm, frame, pin_clear_r, big, z), "ac_pinhole")
+        centre = frame @ Vector((0, 0, z))
+        X = (frame.to_3x3() @ Vector((1, 0, 0))).normalized()
+        lim = width * 1.2 + 4.0
+        dp = ray_far(outer, centre, X, lim) or width / 2
+        dn = ray_far(outer, centre, -X, lim) or width / 2
+        if seal > 0:
+            cut_with(outer, [lambda bm: add_pin_seg(bm, frame, cb_d / 2, dp - seal, dp + 1.0, z),
+                             lambda bm: add_pin_seg(bm, frame, cb_d / 2, -dn - 1.0, -dn + seal, z)], "ac_sealcap")
+        L = max(1.0, dp + dn - 2 * seal - end_play)
+        x0 = -dn + seal + end_play / 2
+        entry = {"joint": rep["label"], "pin": n, "length_mm": round(L, 2), "width_mm": round(dp + dn, 2),
+                 "rod_mm": float(pin.get("rod_mm", 1.5)), "hole_mm": round(hole_d, 2), "seal_mm": seal, "source": pin_src}
+        if pin_src == "printed":
+            pr = max(0.3, (hole_d - print_clear) / 2)
+            extras.append(new_part("%s Pin %d" % (b.name, n), lambda bm: add_printed_pin(bm, frame, pr, x0, x0 + L, z)))
+            entry["pin_diameter_mm"] = round(2 * pr, 2)
+        pins_report.append(entry)
 
     def mushroom_min(r, rs):
         """Shortest peg that still has its full snap head (taper + band + chamfer) plus a little shaft."""
@@ -1097,24 +1415,17 @@ def build_joint(p, by_name):
         def pocket(z):
             return lambda bm: add_pocket(bm, frame, R + c, t + 2 * side, z, big)
         cut_with(a, pocket(zA), "ac_pocket")
-        cut_with(a, lambda bm: add_pin(bm, frame, pin_r, big, zA), "ac_pinhole")
         if kind == "hinge":
             tongue = lambda bm: add_stadium(bm, frame, R, t, zA, 1.0)
             cut_with(b, tongue, "ac_tongue", 'UNION')
-            cut_with(b, lambda bm: add_pin(bm, frame, pin_clear_r, big, zA), "ac_pinhole")
-            pins = [zA]
+            pin_through(a, [b], zA, 1)
         else:
             zB = R + c
             cut_with(b, pocket(zB), "ac_pocket")
-            cut_with(b, lambda bm: add_pin(bm, frame, pin_r, big, zB), "ac_pinhole")
-
             k = new_part(b.name + " Knuckle", lambda bm: add_stadium(bm, frame, R, t, zA, zB))
-            for z in (zA, zB):
-                cut_with(k, lambda bm, z=z: add_pin(bm, frame, pin_clear_r, big, z), "ac_pinhole")
             extras.append(k)
-            pins = [zA, zB]
-        for i, z in enumerate(pins):
-            extras.append(new_part("%s Pin %d" % (b.name, i + 1), lambda bm, z=z: add_pin(bm, frame, pin_r - 0.02, width - 0.6, z)))
+            pin_through(a, [k], zA, 1)
+            pin_through(b, [k], zB, 2)
 
         def widen(extra, kind=kind):
             """Clevis clearance adjustment: open the pocket(s) a little more where the tongue binds."""
@@ -1135,7 +1446,6 @@ def build_joint(p, by_name):
 
         slot = lambda bm: add_pocket(bm, frame, R + c, t + 2 * side, zd, big)
         cut_with(b, slot, "ac_slot")
-        cut_with(b, lambda bm: add_pin(bm, frame, pin_r, big, zd), "ac_pinhole")
         # peg points back into A: frame flipped at the cut plane
         flip = frame @ Matrix.Rotation(math.pi, 4, 'X')
         r = size_round(c, wA, 2 * R)
@@ -1145,12 +1455,11 @@ def build_joint(p, by_name):
         male, head = mushroom_male(r, rs, Lp, z0=-(zd - R + 0.6))
         insert = new_part(b.name + " Disc Insert", lambda bm: add_disc(bm, frame, R, t, zd))
         cut_with(insert, lambda bm: lathe(bm, flip, male), "ac_peg", 'UNION')
-        cut_with(insert, lambda bm: add_pin(bm, frame, pin_clear_r, big, zd), "ac_pinhole")
         lip = min(0.25, max(0.1, 0.12 * r))
         sock, _ = mushroom_socket(r, rs, Lp, head, c, lip)
         cut_with(a, lambda bm: lathe(bm, flip, sock), "ac_socket")
         extras.append(insert)
-        extras.append(new_part(b.name + " Pin", lambda bm: add_pin(bm, frame, pin_r - 0.02, width - 0.6, zd)))
+        pin_through(b, [insert], zd, 1)
     elif kind == "custom":
         # user's own joint from the template library (template space: origin = pivot on the cut plane,
         # +Z = insertion direction into B, +X = hinge axis)
@@ -1254,6 +1563,8 @@ def build_joint(p, by_name):
             rep["_rom"] = {"a": a.name, "b": b.name, "sweeps": sweeps, "centre": centre, "zone": zone, "clearance": c,
                            "clearance_max": float(c_hi), "widen": clevis_widen, "kind": kind}
     rep["extras"] = [e.name for e in extras]
+    if pins_report:
+        rep["pins"] = pins_report
     return rep
 
 
@@ -1743,12 +2054,20 @@ def op_joints(job):
                 "%s free %s" % (x["label"], " / ".join("%+.0f..%+.0f°" % tuple(f) for f in x["free_range"])) for x in stuck[:3]))
         else:
             msg += ", all swing freely"
+    pins = [x for r in reports for x in r.get("pins", [])]
+    if pins:
+        rods = [x for x in pins if x["source"] != "printed"]
+        printed = [x for x in pins if x["source"] == "printed"]
+        if rods:
+            msg += "; %d craft rod(s) to cut: %s" % (len(rods), ", ".join("%s %.1f mm" % (x["joint"], x["length_mm"]) for x in rods[:6]))
+        if printed:
+            msg += "; %d printed pin(s)" % len(printed)
     if failed:
         msg += "; %d failed (%s)" % (len(failed), "; ".join(failed[:3]))
     if warns:
         msg += ". Note: " + "; ".join(warns[:2])
     return {"ok": True, "output": job["output"], "manifold": report, "message": msg,
-            "joints": reports, "failed": failed, "validation": checks}
+            "joints": reports, "failed": failed, "validation": checks, "pins": pins}
 
 
 def op_transform(job):
@@ -2037,7 +2356,7 @@ def op_template_save(job):
             "watertight": checks, "made_cutter": made_cutter, "dir": out_dir}
 
 
-OPS = {"ping": op_ping, "import": op_import, "check": op_import, "remesh": op_remesh,
+OPS = {"ping": op_ping, "gpu": op_gpu, "clamshell": op_clamshell, "import": op_import, "check": op_import, "remesh": op_remesh,
        "hollow": op_hollow, "joint": op_joint, "joints": op_joints, "transform": op_transform,
        "anatomy": op_anatomy, "skeleton": op_skeleton, "export": op_export,
        "template_import": op_template_import, "template_save": op_template_save}

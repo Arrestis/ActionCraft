@@ -16,29 +16,35 @@ You don't need to know 3D modelling. This guide walks you through every step in 
 ### What you need
 
 - A Windows 10/11, macOS or Linux computer.
-- **Blender**, a free 3D program, version 4.2 or newer, from [blender.org](https://www.blender.org/download/). ActionCraft uses it quietly in the background for the heavy jobs (cutting, joints, hollowing, saving). You never have to open Blender yourself.
+- That's it for software: **Blender** (the free 3D program ActionCraft uses quietly in the background for cutting, joints, hollowing and saving) **comes inside the ActionCraft download**. You never have to open Blender yourself.
 - A resin or filament (FDM) 3D printer, if you want to print the figure.
 
 ### Install ActionCraft
 
-1. Download the file for your computer from the project's **Releases** page on GitHub.
-   - **Windows:** the `.msi` or `-setup.exe` file installs it. The `-portable.zip` file runs without installing: unzip it and double-click `actioncraft.exe`. Most PCs want **x64**. Pick **arm64** for Snapdragon / ARM laptops and **x86** for old 32-bit Windows.
-   - **macOS:** open the `.dmg` and drag ActionCraft into **Applications**. The **universal** file works on every Mac. The first time, right-click the app and choose **Open**, then **Open** again. This is needed because the app isn't signed by Apple.
-   - **Linux:** the `.AppImage` runs on any distribution. Make it runnable (`chmod +x ActionCraft-*.AppImage`), then double-click it. You can also use the `.deb` (Ubuntu, Debian, Mint), the `.rpm` (Fedora, openSUSE), the `.tar.gz`, or the Arch `PKGBUILD`.
-2. Install Blender from blender.org if you haven't already.
-3. Start ActionCraft.
+1. Download the file for your computer from the project's **Releases** page on GitHub. It's a big download (about 400 MB) because Blender is included.
+   - **Windows:** the `.msi` or `-setup.exe` file installs it. The `-portable.zip` file runs without installing: unzip it and double-click `ActionCraft.exe`. Most PCs want **x64**. Pick **arm64** for Snapdragon / ARM laptops. (**x86** is for old 32-bit Windows; Blender doesn't run there, so install your own Blender if you can.)
+   - **macOS:** open the `.dmg` and drag ActionCraft into **Applications**. The **universal** file works on every Mac (it carries Blender for both Apple Silicon and Intel). The first time, right-click the app and choose **Open**, then **Open** again. This is needed because the app isn't signed by Apple.
+   - **Linux:** the `.AppImage` runs on any distribution. Make it runnable (`chmod +x ActionCraft-*.AppImage`), then double-click it. The `.deb` (Ubuntu, Debian, Mint) and the `.tar.gz` also include Blender. The `.rpm` (Fedora, openSUSE), the Arch `PKGBUILD` and the ARM64 packages use your system's Blender (`sudo dnf install blender`, `sudo apt install blender`).
+2. Start ActionCraft.
 
 ### Connect Blender
 
-ActionCraft looks for Blender by itself when it starts. Look at the top-right corner of the window:
+ActionCraft starts its built-in Blender by itself. Look at the top-right corner of the window:
 
 - **✔ Blender 4.x connected** (green): you're ready.
-- **⚠ Blender not found** (red): click **📂 Find Blender…** and pick the Blender program:
+- Already have a different Blender you'd rather use? Click **📂 Find Blender…** and pick its program. ActionCraft remembers it. **↺ Use bundled Blender** switches back.
+- **⚠ Blender not found** (red, only on packages without Blender): install Blender from [blender.org](https://www.blender.org/download/), then click **📂 Find Blender…** and pick it:
   - **Windows:** usually `C:\Program Files\Blender Foundation\Blender 4.x\blender.exe`
   - **macOS:** `Applications › Blender.app`
   - **Linux:** usually `/usr/bin/blender`, or wherever you unpacked it
 
-ActionCraft remembers your choice. Without Blender you can still look at models, sculpt, cut and pose, but building joints, hollowing and some file types need it.
+Without Blender you can still look at models, sculpt, cut and pose, but building joints, hollowing and some file types need it.
+
+### Your graphics card
+
+AI agents run much faster on an NVIDIA graphics card. In **📷 1. Pics to 3D**, open **🖥 GPU diagnostics**. It shows every graphics chip ActionCraft finds, including the NVIDIA card in gaming laptops that also have built-in graphics. Click **📋 Copy GPU Diagnostics** to paste the details into a help request.
+
+> **Tip:** On a Windows laptop, open **Settings › System › Display › Graphics**, add ActionCraft and choose **High performance (NVIDIA)** to run ActionCraft itself on the NVIDIA card.
 
 ### Choose Resin or Filament
 
@@ -105,7 +111,7 @@ Click **📥 Import…** in the Scene panel, or drag a file onto the window. Act
 - **.stl**, **.obj** and **.glb** files directly.
 - **.blend**, **.ply** and **.fbx** files through Blender.
 
-Every import is scaled to 140 mm tall and checked for holes. Leave **Fix holes and loose bits when importing** ticked to clean up messy AI models automatically. If a model still has holes, click **Make watertight (Blender remesh)**.
+Every import is scaled to 140 mm tall and checked for holes, and nothing else is changed: every point and face of your model is kept exactly as it is (no thinning out or smoothing). If a messy AI model needs cleaning, tick **Fix holes and loose bits when importing** before importing, or click **Make watertight (Blender remesh)** afterwards. The remesh shows the triangle count **Before / After** so you can see what changes.
 
 ## Step 2 — Sculpting & Scaling
 
@@ -249,6 +255,25 @@ Click **📥 Import Custom Joint Template…** and pick your joint parts (.stl, 
 2. Choose **Auto-fit to limb** or **Exact 1:1**, then click **💾 Save to My Templates**.
 3. Your template now appears in every joint's type list under **My Templates** (marked ★).
 
+### Keep collars, cuffs and robes whole
+
+A straight cut through a collar, a sleeve cuff, a robe hem or a boot top would slice the outfit apart. In a joint's settings, tick **👕 Keep the outfit rim whole**:
+
+- **Rim depth:** how far past the seam the outfit reaches.
+- **Limb plug Ø:** the thickness of the neck, wrist or leg that goes inside (set automatically).
+- **Rim stays on:** the body side (collars, cuffs, robes) or the limb side (boot tops).
+
+When the joints are built, the rim stays whole on its shell with a well inside it, and the limb plugs into that well with the normal gap.
+
+### Reference pictures beside your work
+
+Click **📚 References** in the top bar to open the **Joint & Shell Reference Viewer**: your own assembly sheets, breakdowns and finished figures, shown at full resolution next to the 3D view.
+
+- **➕ Add pictures…** copies pictures into your references folder.
+- Use **Fit**, **100%** or the zoom slider, and drag to look around.
+
+The pictures stay on your computer.
+
 ### Build the joints
 
 Everything above is a quick preview. Nothing is cut until you click **🛠 Build Joints & Relief Cuts**. Blender then works in the background (the top bar shows a spinner; a full figure takes several minutes):
@@ -317,6 +342,42 @@ Under **Export**:
 
 Click **💾 Save project…** to keep your work (pictures, joints, settings) and **📂 Open project…** to carry on later.
 
+### Front and back clamshell shells
+
+Many collector figures have a torso (and pelvis) made of a **front** and a **back** shell that close around the shoulder discs, the neck post and the hip T-bar. To do the same, build the joints first, then under **Clamshell shells**:
+
+1. Tick the parts to split (usually **Torso** and **Pelvis**).
+2. Choose how many **registration pins** (2–4, normally 3), their size (1.5 mm wide, 2.2 mm tall) and, if you like, move the **Seam** forwards or backwards.
+3. Click **🐚 Split into front & back shells**.
+
+The joint sockets inside become cavities in both halves, so the pegs are sandwiched when you close the shells. The pins sit on the back shell with pointed tips. They're placed unevenly, so the front only fits one way round, and their sockets in the front shell are slightly larger: +0.15 mm around and +0.25 mm deeper for resin (+0.25 / +0.35 mm for filament). A small ring around each socket holds a drop of glue.
+
+### Craft rods or printed pins
+
+Hinges (elbows, knees, shoulders, wrists, ankles) need a pin. Under **Pins & craft rods** choose:
+
+- **Craft Rod (1.5 mm)**, the classic kit way: ActionCraft prints the holes at **1.60 mm** (resin shrinks a little; use the 1.55 / 1.65 / 1.75 buttons to suit your printer) and makes a shallow **seal-cap recess** (0.40 mm) on both outer sides. After building, the message tells you exactly how long to cut each rod: the joint's width, minus the two recesses, minus 0.15 mm.
+- **3D Printed Pins:** ActionCraft makes smooth pins a little thinner than the hole, with rounded ends. **💾 Export printable pin pack** puts them all on one build plate (standing up for resin, lying down for filament).
+
+You can also switch a single joint in its settings in Step 4.
+
+<!-- diagram: pin -->
+```
+   [cap]===|=====|=====|===[cap]   rod through all three layers,
+           | cheek | tongue | cheek |  sealed with UV resin in the caps
+```
+
+### Assembly sheet
+
+Click **🗺 Assembly sheet** to see an exploded picture of your figure:
+
+- A big number for each step (left and right parts share one).
+- Coloured areas for each step, and arrows showing where each part goes.
+- Red **+** marks at the pins.
+- A step list with the exact rod lengths (or printed-pin sizes) and the clamshell notes.
+
+Choose **Exploded** or **Assembled**, smooth shading, a blue or white background and the viewing angle, then **💾 Save .png** or **.jpg** to print it or share it with your kit.
+
 ## Quick Troubleshooting & Printing Tips
 
 ### Joints too loose or too tight
@@ -328,17 +389,9 @@ Click **💾 Save project…** to keep your work (pictures, joints, settings) an
 
 ### Pins (1.5 mm)
 
-Elbow and knee hinges use **1.5 mm pins**:
-
-- Use the printed pins ActionCraft makes (parts named "Pin").
-- Or cut **1.5 mm brass or steel rod** to length with side cutters, and file the ends smooth.
-- Push the pin through all three layers of the hinge. A drop of glue on one end only keeps it in place.
-
-<!-- diagram: pin -->
-```
-   ===|=====|=====|===   1.5 mm pin through all three layers
-      | cheek | tongue | cheek |
-```
+- **Craft rod:** cut **1.5 mm** brass, steel or plastic rod to the length on the assembly sheet with side cutters (a hair short is better than long). Push it through all three layers, then fill the small recess at each end with UV resin and cure it, so the rod can't slide out.
+- **Rod too tight in the hole:** raise **Printed hole** to 1.65 or 1.75 mm and build again. **Too loose:** lower it to 1.55 mm.
+- **Printed pins:** print the pin pack, then push each pin in. If one is stiff, roll it between two files or a little sandpaper.
 
 ### Messages you might see
 

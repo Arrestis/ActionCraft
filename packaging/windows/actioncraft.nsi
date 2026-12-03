@@ -1,7 +1,7 @@
 ; ActionCraft .exe installer (NSIS 3).
 ; Build:  makensis /DVERSION=0.4.0 /DARCH=x64|x86|arm64 /DBINDIR=<folder with ActionCraft.exe>
 ;                  /DREPODIR=<repo root> /DOUTFILE=<installer .exe> packaging\windows\actioncraft.nsi
-; Blender is not bundled: ActionCraft finds the user's own Blender at start-up (or they pick it).
+; /DBLENDER adds the bundled Blender folder (BINDIR/blender); otherwise ActionCraft finds the user's own.
 
 Unicode true
 !include "MUI2.nsh"
@@ -56,6 +56,12 @@ Section "ActionCraft" SecMain
   File /oname=LICENSE.txt "${REPODIR}\LICENSE"
   File "${REPODIR}\README.md"
   File "${REPODIR}\USER_MANUAL.md"
+  !ifdef BLENDER
+    ; the bundled Blender, with its own GPL licence and notices
+    SetOutPath "$INSTDIR\blender"
+    File /r "${BINDIR}\blender\*.*"
+    SetOutPath "$INSTDIR"
+  !endif
   CreateShortcut "$SMPROGRAMS\ActionCraft.lnk" "$INSTDIR\ActionCraft.exe"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKLM "Software\ActionCraft" "InstallDir" "$INSTDIR"
@@ -74,6 +80,7 @@ Section "Uninstall"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\USER_MANUAL.md"
   Delete "$INSTDIR\Uninstall.exe"
+  RMDir /r "$INSTDIR\blender"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\ActionCraft.lnk"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ActionCraft"

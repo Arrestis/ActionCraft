@@ -34,9 +34,8 @@ impl App {
                     if let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp"]).pick_file() {
                         match image::open(&path) {
                             Ok(img) => {
-                                let img = img.thumbnail(512, 512).to_rgba8();
-                                let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-                                let tex = ui.ctx().load_texture(format!("photo{i}"), ci, egui::TextureOptions::LINEAR);
+                                // full resolution (never downscaled or recompressed; the AI reads the file itself)
+                                let (tex, _, _) = crate::references::full_res_texture(ui.ctx(), &format!("photo{i}"), &img);
                                 self.photos[i] = Some(Photo { tex, path: path.clone() });
                                 self.good(format!("{} picture added: {}", names[i], path.display()));
                             }
@@ -50,6 +49,7 @@ impl App {
             }
         });
         section(ui, "AI 3D generator");
+        self.gpu_panel(ui);
         match &self.vram {
             Some(v) => {
                 ui.label(format!("Graphics card: {v}"));
@@ -119,7 +119,7 @@ impl App {
             self.warn(format!("Sending pictures to {} isn't connected in this version yet. Run the generator, then use 'Import generated model' below.", self.generator.label()));
         }
         section(ui, "Clean up the generated model");
-        ui.checkbox(&mut self.fix_on_import, "Fix holes and loose bits when importing");
+        ui.checkbox(&mut self.fix_on_import, "Fix holes and loose bits when importing (off: keep the file exactly as it is)").on_hover_text("Off by default: imports keep 100% of the original vertices and faces. Remeshing or fixing only happens when you ask for it.");
         ui.label(RichText::new("Every import is scaled to 140 mm (5.5 in) tall and checked for holes.").size(12.5));
         if big_button(ui, "📥 Import generated model…").clicked() {
             self.import_dialog();
@@ -128,7 +128,9 @@ impl App {
             ui.label("Remesh detail");
             ui.add(egui::Slider::new(&mut self.voxel_mm, 0.15..=1.5).suffix(" mm").logarithmic(true));
         });
+        self.remesh_readout(ui);
         if wide_button(ui, self.blender_ready(), "Make watertight (Blender remesh)") {
+            self.remesh_before = self.model.as_ref().map(|m| m.tri_count());
             self.send_model_job("remesh", json!({"voxel_mm": self.voxel_mm}), "remesh");
             self.info("Blender is remeshing…");
         }
@@ -192,7 +194,9 @@ impl App {
             (Some(s), Some(m)) => vec![m.parts[s].name.replace(' ', "_")],
             _ => vec![],
         };
+        self.remesh_readout(ui);
         if wide_button(ui, ready, "Remesh (selected part, or all)") {
+            self.remesh_before = self.model.as_ref().map(|m| m.tri_count());
             self.send_model_job("remesh", json!({"voxel_mm": self.voxel_mm, "parts": parts, "preserve": self.remesh_preserve}), "remesh");
             self.info("Blender is remeshing…");
         }
@@ -498,6 +502,9 @@ impl App {
             ui.add(mm(&mut self.calib_to, 0.1, 0.8));
         });
 
+        self.pins_ui(ui);
+        self.clamshell_ui(ui);
+
         if self.material == Material::Resin {
             section(ui, "Hollow for resin");
             ui.add(egui::Slider::new(&mut self.wall_mm, 1.2..=4.0).text("Wall").suffix(" mm"));
@@ -513,6 +520,9 @@ impl App {
         }
 
         section(ui, "Export");
+        if ui.button(RichText::new("🗺 Assembly sheet (numbered exploded view)…").strong()).on_hover_text("A printable picture with numbered steps, arrows, rod / pin lengths and clamshell notes").clicked() {
+            self.sheet.open = true;
+        }
         let label = match self.material {
             Material::Resin => "Resin",
             Material::Filament => "Filament",
@@ -546,7 +556,131 @@ impl App {
     }
 }
 
+impl App {
+    /// Pins & craft rods: what goes through elbow / knee / shoulder / wrist hinges, for the whole figure
+    /// (each joint can switch in Step 4).
+    fn pins_ui(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Pins & craft rods");
+        let (lo, hi) = if self.material == Material::Resin { (0.15, 0.25) } else { (0.25, 0.40) };
+        let st = match self.material {
+            Material::Resin => &mut self.resin,
+            Material::Filament => &mut self.filament,
+        };
+        ui.horizontal(|ui| {
+            ui.label("Pin source");
+            for p in [crate::settings::PinSource::CraftRod, crate::settings::PinSource::Printed] {
+                ui.selectable_value(&mut st.pin_source, p, p.label());
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Nominal craft rod");
+            ui.add(mm(&mut st.rod_mm, 0.8, 3.0));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Printed hole");
+            ui.add(egui::DragValue::new(&mut st.hole_mm).range(1.45..=2.20).speed(0.01).fixed_decimals(2).suffix(" mm"));
+            for v in [1.55f32, 1.60, 1.65, 1.75] {
+                if ui.selectable_label((st.hole_mm - v).abs() < 1e-3, format!("{v:.2}")).clicked() {
+                    st.hole_mm = v;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Seal-cap recess");
+            ui.add(mm(&mut st.seal_mm, 0.0, 1.5));
+            ui.label("per side, Ø");
+            ui.add(mm(&mut st.counterbore_mm, 1.6, 4.0));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Printed pins");
+            ui.add(egui::DragValue::new(&mut st.pin_print_clear).range(lo..=hi).speed(0.01).fixed_decimals(2).suffix(" mm"));
+            ui.label(RichText::new(format!("thinner than the hole ({lo:.2}–{hi:.2})")).size(11.5).color(Color32::from_gray(150)));
+        });
+        let st = self.settings().clone();
+        ui.label(
+            RichText::new(format!(
+                "Rod cut length = joint width − 2 × {:.2} mm seal caps − 0.15 mm end play (e.g. an 8.0 mm elbow takes a {:.2} mm rod). Snip the rod, push it in, then fill each recess with UV resin.",
+                st.seal_mm,
+                st.rod_length(8.0)
+            ))
+            .size(11.5)
+            .color(Color32::from_gray(160)),
+        );
+        let pins = self.model.as_ref().map(|m| m.parts.iter().filter(|p| p.name.contains(" Pin")).count()).unwrap_or(0);
+        if ui.add_enabled(pins > 0, egui::Button::new(format!("💾 Export printable pin pack ({pins} pins, one STL plate)"))).on_hover_text("All 3D-printed pins laid side by side on one build plate").clicked() {
+            self.export_pin_pack();
+        }
+    }
+
+    /// Lay every printed pin flat, side by side, on one plate and save it as an STL.
+    fn export_pin_pack(&mut self) {
+        let Some(m) = &self.model else { return };
+        let pins: Vec<Part> = m.parts.iter().filter(|p| p.name.contains(" Pin")).cloned().collect();
+        let Some(path) = rfd::FileDialog::new().set_file_name("pin_pack.stl").add_filter("STL", &["stl"]).save_file() else { return };
+        let plate = pin_plate(&pins, self.material == Material::Resin);
+        match mesh::save_stl(&[&plate], &path) {
+            Ok(_) => self.good(format!("Saved {} printed pins on one plate: {}", pins.len(), path.display())),
+            Err(e) => self.warn(format!("Could not save the pin pack: {e}")),
+        }
+    }
+
+    /// Live Before / After triangle count for the opt-in remesh (imports are never remeshed or decimated).
+    fn remesh_readout(&self, ui: &mut egui::Ui) {
+        let now = self.model.as_ref().map(|m| m.tri_count()).unwrap_or(0);
+        ui.label(
+            RichText::new(format!("Before: {now} triangles · After (estimate at {:.2} mm): ≈ {} k triangles", self.voxel_mm, estimate_tris_k(self.voxel_mm)))
+                .size(11.5)
+                .color(Color32::from_gray(170)),
+        );
+    }
+}
+
 /// Rough triangle count (thousands) a voxel remesh gives a 140 mm figure (~25,000 mm² of surface).
 fn estimate_tris_k(voxel_mm: f32) -> u32 {
     (50.0 / (voxel_mm * voxel_mm)).round() as u32
+}
+
+/// All printed pins on one build plate: upright for resin, lying flat for filament (stronger pins
+/// along the layers), in a grid 4 mm apart, standing on the plate.
+pub fn pin_plate(pins: &[Part], upright: bool) -> Part {
+    let mut plate = Part::new("Pin pack", [230, 230, 235]);
+    let target: V3 = if upright { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+    let cols = (pins.len() as f32).sqrt().ceil().max(1.0) as usize;
+    for (k, pin) in pins.iter().enumerate() {
+        let (c, axis, _) = crate::anatomy::part_axis(pin);
+        let mut p = pin.clone();
+        for v in p.positions.iter_mut() {
+            *v = rotate_onto(sub(*v, c), axis, target);
+        }
+        let (lo, hi) = p.bounds();
+        let size = sub(hi, lo);
+        let shift = if upright {
+            // a square grid of standing pins
+            let step = 4.0 + size[0].max(size[2]);
+            [(k % cols) as f32 * step - lo[0], -lo[1], (k / cols) as f32 * step - lo[2]]
+        } else {
+            // a row of pins lying side by side
+            let step = 4.0 + size[2].max(size[1]);
+            [-lo[0], -lo[1], k as f32 * step - lo[2]]
+        };
+        for v in p.positions.iter_mut() {
+            *v = add(*v, shift);
+        }
+        plate.append(&p);
+    }
+    plate
+}
+
+/// Rotate `v` by the rotation that turns direction `from` onto `to`.
+fn rotate_onto(v: V3, from: V3, to: V3) -> V3 {
+    let (a, b) = (normalize(from), normalize(to));
+    let c = dot(a, b);
+    if c > 0.9999 {
+        return v;
+    }
+    if c < -0.9999 {
+        return scale(v, -1.0);
+    }
+    let axis = normalize(cross(a, b));
+    rotate_axis(v, axis, c.clamp(-1.0, 1.0).acos())
 }
