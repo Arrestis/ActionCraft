@@ -1,0 +1,15 @@
+{
+  "id": "unk_9591db948c07fc11",
+  "revision": 3,
+  "question": "Sending reference pictures straight to the AI generators (Hunyuan3D, TRELLIS.2, ComfyUI, Meshy/Tripo/Rodin) and removing picture backgrounds aren't built yet. The person imports the generator's output by hand instead.",
+  "severity": "medium",
+  "domain": "features",
+  "status": "open",
+  "probes": [
+    "Install Python 3.11 from the AI Brain, install an agent and run it",
+    "Install UniRig on Linux and scan a figure"
+  ],
+  "evidence_for": [],
+  "evidence_against": [],
+  "resolution": "Offline agents (model makers and the UniRig / Instance-Rig anatomy scanners) download and run through the AI Brain, but none has been run end to end on this PC: Python isn't installed. UniRig's and Instance-Rig's run commands follow their documented usage and haven't been tested. Cloud generators and ComfyUI are still not connected. The built-in and Blender anatomy scanners are tested and work."
+}
