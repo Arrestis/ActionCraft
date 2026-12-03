@@ -53,3 +53,22 @@ Thumbs.db
 
 # developer debug scripts
 /blender/debug_*.py
+
+# JavaScript tooling (not used by ActionCraft, kept out in case a helper adds it)
+node_modules/
+
+# Craft / AI-assistant workspace files (session logs, notes and reference pictures stay private)
+/agent-session.jsonl
+/ACTIONCRAFT_SUMMARY.md
+/attachments/
+/capture/
+/craft.json
+/feed.json
+/inbox/
+/investigation.cany/
+/usage.json
+/build-activity.log
+/summary.txt
+/action_test/
+/pinned/
+/reference/
