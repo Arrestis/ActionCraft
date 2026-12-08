@@ -240,7 +240,8 @@ impl App {
                 };
                 match input {
                     Ok(p) => {
-                        self.brain_task = Some(brain::start_run(spec, &dir, [Some(p), None, None], out, None));
+                        let mem = self.config.brain_memory.resolve(spec, self.sys.as_ref().and_then(|s| s.vram_gb));
+                        self.brain_task = Some(brain::start_run(spec, &dir, [Some(p), None, None], out, None, mem));
                         notes.push(format!("{} is refining the joints…", spec.name));
                     }
                     Err(e) => notes.push(format!("Could not prepare the AI scan: {e}")),

@@ -105,6 +105,15 @@ Booleans use Blender's **Manifold** solver. Afterwards every part is triangulate
   - Every cut is checked for closed geometry and redone or skipped if it would remove too much. Before the parts come back to the viewport, each one is checked, saved, re-opened and re-checked.
   - On the 19-joint test figure, all 14 moving joints swing freely through their full ranges and every part is watertight. A loose knee armour plate in the swing path got its own relief.
 
+### Full quality, live status and bigger AI models
+- **Imports keep the original quality**: every vertex and face, with no decimation, welding or remesh unless you ask. Built-in STL/OBJ loading runs in the background.
+- **Status bar** at the bottom: a spinner, what's running (loading, Blender jobs, AI Brain steps), elapsed time and a progress bar.
+- **AI Brain memory modes**:
+  - **Auto**, **Graphics card only**, **Share graphics card + RAM** (CPU offload, so models bigger than the card run, more slowly), **Spread over all NVIDIA cards**, and **Processor + RAM only**.
+  - Auto shares straight away when an agent needs more VRAM than the card has, and retries with RAM sharing after a CUDA out-of-memory error.
+  - Agents that fit only by sharing are marked "Runs by sharing graphics card + RAM".
+  - Agents always run at full quality (no mesh simplification; 512 octree / 2048 textures).
+
 ### Collector-kit construction (shells, rods, assembly sheets)
 Built to the same patterns as printed 5.5" collector figure kits:
 - **Front / back clamshell torso and pelvis** (Step 5):
@@ -209,7 +218,7 @@ To make the installers on your own machine (output goes to `dist/`):
 
 ### Releases (GitHub Actions)
 - **`.github/workflows/ci.yml`** builds and tests on Windows, macOS and Linux for every pull request and push to `main`, and compile-checks Windows x86 / ARM64 and Intel macOS.
-- **`.github/workflows/release.yml`** runs when you push a version tag: `git tag -a v0.7.0 -m "ActionCraft v0.7.0"`, then push the tag to `origin`. It builds Windows x64 / x86 / ARM64 (`.msi`, `-setup.exe`, `.zip`), macOS Apple Silicon / Intel / Universal (`.dmg`, `.app`) and Linux x86_64 / ARM64 (`.AppImage`, `.deb`, `.rpm`, `.tar.gz` + `PKGBUILD`, on native ARM64 runners). It then attaches everything, with `SHA256SUMS.txt`, to a GitHub release. You can also start it by hand (Actions → Release → Run workflow) to test the packaging without publishing.
+- **`.github/workflows/release.yml`** runs when you push a version tag: `git tag -a v0.7.1 -m "ActionCraft v0.7.1"`, then push the tag to `origin`. It builds Windows x64 / x86 / ARM64 (`.msi`, `-setup.exe`, `.zip`), macOS Apple Silicon / Intel / Universal (`.dmg`, `.app`) and Linux x86_64 / ARM64 (`.AppImage`, `.deb`, `.rpm`, `.tar.gz` + `PKGBUILD`, on native ARM64 runners). It then attaches everything, with `SHA256SUMS.txt`, to a GitHub release. You can also start it by hand (Actions → Release → Run workflow) to test the packaging without publishing.
 
 ### Command-line options
 - `--screenshot <file.png>`: start, draw about 120 frames (and wait for the Blender check), save a picture of the window and exit. Used for automated checks.

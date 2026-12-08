@@ -238,6 +238,9 @@ pub struct Config {
     pub brain_agent: Option<String>,
     #[serde(default)]
     pub hf_token: String,
+    /// AI Brain: graphics card only, share with RAM, several cards, or processor only.
+    #[serde(default)]
+    pub brain_memory: crate::brain::MemoryMode,
 }
 
 pub fn config_path() -> PathBuf {
