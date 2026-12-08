@@ -98,7 +98,9 @@ Click **📷 1. Pics to 3D**. You have three ways to get a 3D figure.
 4. Pick an agent marked **Runs well here** and click its download button. Agents are big (several GB), so you can choose where they're stored. You only download each one once.
 5. Click **Make 3D model from pictures**. When it's done, the model appears in the view, scaled to 140 mm.
 
-> **Note:** AI agents work best with an NVIDIA graphics card. Without one, pick a "light" agent. It runs more slowly on the processor.
+> **Note:** AI agents work best with an NVIDIA graphics card. Without one, pick a "light" agent; it runs more slowly on the processor. If an agent is bigger than your graphics card, open **Graphics memory and RAM** in the AI Brain window and choose **Share graphics card + RAM**: the parts it isn't using wait in RAM, so bigger models run (more slowly). **Auto** does this by itself when needed. Models are always made at full quality, never simplified.
+
+> **Tip:** The bar at the bottom of the window shows what ActionCraft is doing (loading, building joints, the AI making a model…), how long it has taken, and a progress bar.
 
 ### B. Use an online generator
 

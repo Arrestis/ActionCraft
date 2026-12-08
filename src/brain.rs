@@ -45,12 +45,62 @@ sys.path.insert(0, SRC)
 OUT = sys.argv[1]
 VIEWS = {k: (v if v != "-" else None) for k, v in zip(["front", "side", "back"], sys.argv[2:5])}
 os.makedirs(OUT, exist_ok=True)
+# Memory mode from ActionCraft: auto | gpu | offload | multi | cpu
+#  gpu     = everything on the graphics card
+#  offload = share: model parts wait in RAM and move to the graphics card only while they work
+#            (bigger models fit; slower)
+#  multi   = spread the model over every NVIDIA card
+#  auto    = graphics card first, and on "out of memory" try again sharing with RAM
+AC_MODE = os.environ.get("AC_MEMORY_MODE", "auto")
+# full quality: never simplify or thin out what the AI makes
+AC_OCTREE = int(os.environ.get("AC_OCTREE", "512"))
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 try:
     import torch
-    DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+    DEVICE = "cuda" if torch.cuda.is_available() and AC_MODE != "cpu" else "cpu"
+    NGPU = torch.cuda.device_count() if DEVICE == "cuda" else 0
 except ImportError:
-    DEVICE = "cpu"
-print("ActionCraft agent on", DEVICE, flush=True)
+    torch = None
+    DEVICE, NGPU = "cpu", 0
+print("ActionCraft agent on", DEVICE, "| memory mode", AC_MODE, "| NVIDIA cards", NGPU, flush=True)
+
+
+def ac_place(pipe, mode=None):
+    """Put a pipeline where the memory mode says: on the graphics card, shared with RAM (offload), or
+    spread over several NVIDIA cards. Works with any pipeline that offers these switches."""
+    mode = mode or AC_MODE
+    if DEVICE != "cuda":
+        return pipe
+    try:
+        if mode == "offload":
+            for name in ("enable_model_cpu_offload", "enable_sequential_cpu_offload"):
+                if hasattr(pipe, name):
+                    getattr(pipe, name)()
+                    print("ActionCraft: sharing graphics memory with RAM (" + name + ")", flush=True)
+                    return pipe
+            print("ActionCraft: this agent can't move parts to RAM itself; the driver's shared memory is used", flush=True)
+        elif mode == "multi" and NGPU > 1:
+            if hasattr(pipe, "models") and isinstance(pipe.models, dict):
+                for i, m in enumerate(pipe.models.values()):
+                    m.to("cuda:%d" % (i % NGPU))
+                print("ActionCraft: spread over", NGPU, "graphics cards", flush=True)
+    except Exception as e:
+        print("ActionCraft: memory placement skipped:", e, flush=True)
+    return pipe
+
+
+def ac_generate(make, pipe=None):
+    """Run the generation; in auto mode a graphics-card 'out of memory' retries with RAM sharing."""
+    try:
+        return make()
+    except Exception as e:
+        oom = "out of memory" in str(e).lower()
+        if not (oom and AC_MODE == "auto" and pipe is not None and torch is not None):
+            raise
+        print("ActionCraft: the graphics card ran out of memory - trying again with RAM sharing", flush=True)
+        torch.cuda.empty_cache()
+        ac_place(pipe, "offload")
+        return make()
 "#;
 
 pub const AGENTS: [AgentSpec; 8] = [
@@ -72,7 +122,7 @@ pub const AGENTS: [AgentSpec; 8] = [
         pip_extra: &["rembg[cpu]"],
         prefetch: "from huggingface_hub import snapshot_download; snapshot_download('stabilityai/TripoSR')",
         runner: r#"import subprocess, glob
-cmd = [sys.executable, os.path.join(SRC, "run.py"), VIEWS["front"], "--output-dir", OUT, "--model-save-format", "obj", "--device", "cuda:0" if DEVICE == "cuda" else "cpu"]
+cmd = [sys.executable, os.path.join(SRC, "run.py"), VIEWS["front"], "--output-dir", OUT, "--model-save-format", "obj", "--device", "cuda:0" if DEVICE == "cuda" else "cpu", "--mc-resolution", str(max(256, AC_OCTREE * 3 // 4))]
 subprocess.check_call(cmd, cwd=SRC)
 found = sorted(glob.glob(os.path.join(OUT, "**", "mesh.obj"), recursive=True))
 print("RESULT", found[-1], flush=True)
@@ -101,7 +151,8 @@ from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
 img = Image.open(VIEWS["front"]).convert("RGBA")
 img = BackgroundRemover()(img.convert("RGB"))
 pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained("tencent/Hunyuan3D-2mini", subfolder="hunyuan3d-dit-v2-mini", use_safetensors=True, device=DEVICE)
-mesh = pipe(image=img, num_inference_steps=30, octree_resolution=380, num_chunks=20000)[0]
+ac_place(pipe)
+mesh = ac_generate(lambda: pipe(image=img, num_inference_steps=30, octree_resolution=AC_OCTREE, num_chunks=20000)[0], pipe)
 out = os.path.join(OUT, "mesh.glb"); mesh.export(out)
 print("RESULT", out, flush=True)
 "#,
@@ -130,7 +181,8 @@ rem = BackgroundRemover()
 names = {"front": "front", "side": "left", "back": "back"}
 images = {names[k]: rem(Image.open(v).convert("RGB")) for k, v in VIEWS.items() if v}
 pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained("tencent/Hunyuan3D-2mv", subfolder="hunyuan3d-dit-v2-mv", use_safetensors=True, device=DEVICE)
-mesh = pipe(image=images, num_inference_steps=30, octree_resolution=380, num_chunks=20000)[0]
+ac_place(pipe)
+mesh = ac_generate(lambda: pipe(image=images, num_inference_steps=30, octree_resolution=AC_OCTREE, num_chunks=20000)[0], pipe)
 out = os.path.join(OUT, "mesh.glb"); mesh.export(out)
 print("RESULT", out, flush=True)
 "#,
@@ -158,7 +210,8 @@ from hy3dshape.rembg import BackgroundRemover
 from hy3dshape.pipelines import Hunyuan3DDiTFlowMatchingPipeline
 img = BackgroundRemover()(Image.open(VIEWS["front"]).convert("RGB"))
 pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained("tencent/Hunyuan3D-2.1")
-mesh = pipe(image=img)[0]
+ac_place(pipe)
+mesh = ac_generate(lambda: pipe(image=img, octree_resolution=AC_OCTREE)[0], pipe)
 out = os.path.join(OUT, "mesh.glb"); mesh.export(out)
 print("RESULT", out, flush=True)
 "#,
@@ -181,7 +234,7 @@ print("RESULT", out, flush=True)
         pip_extra: &[],
         prefetch: "from huggingface_hub import snapshot_download; snapshot_download('stabilityai/stable-fast-3d')",
         runner: r#"import subprocess, glob
-subprocess.check_call([sys.executable, os.path.join(SRC, "run.py"), VIEWS["front"], "--output-dir", OUT], cwd=SRC)
+subprocess.check_call([sys.executable, os.path.join(SRC, "run.py"), VIEWS["front"], "--output-dir", OUT, "--texture-resolution", "2048", "--remesh_option", "none"], cwd=SRC)
 found = sorted(glob.glob(os.path.join(OUT, "**", "mesh.glb"), recursive=True))
 print("RESULT", found[-1], flush=True)
 "#,
@@ -207,9 +260,10 @@ print("RESULT", found[-1], flush=True)
 from PIL import Image
 from trellis.pipelines import TrellisImageTo3DPipeline
 from trellis.utils import postprocessing_utils
-pipe = TrellisImageTo3DPipeline.from_pretrained("microsoft/TRELLIS-image-large"); pipe.cuda()
+pipe = TrellisImageTo3DPipeline.from_pretrained("microsoft/TRELLIS-image-large")
+if DEVICE == "cuda": pipe.cuda()  # TRELLIS needs the graphics card; the driver can still spill into shared RAM
 outputs = pipe.run(Image.open(VIEWS["front"]), seed=1)
-glb = postprocessing_utils.to_glb(outputs["gaussian"][0], outputs["mesh"][0], simplify=0.9, texture_size=1024)
+glb = postprocessing_utils.to_glb(outputs["gaussian"][0], outputs["mesh"][0], simplify=0.0, texture_size=2048)  # full quality: no simplification
 out = os.path.join(OUT, "mesh.glb"); glb.export(out)
 print("RESULT", out, flush=True)
 "#,
@@ -297,6 +351,8 @@ pub struct SystemInfo {
     pub vram_gb: Option<f32>,
     pub python: Option<(Vec<String>, String)>,
     pub git: Option<String>,
+    /// Total RAM (GB): big models can share it with the graphics card.
+    pub ram_gb: Option<f32>,
 }
 
 fn quiet(cmd: &mut Command) -> &mut Command {
@@ -328,13 +384,15 @@ pub fn detect_system() -> SystemInfo {
     };
     let python = candidates.into_iter().find_map(|c| version_of(&c).filter(|v| v.starts_with("Python 3")).map(|v| (c, v)));
     let git = version_of(&["git".to_string()]);
-    SystemInfo { gpu, vram_gb, python, git }
+    SystemInfo { gpu, vram_gb, python, git, ram_gb: system_ram_gb() }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FitLevel {
     Great,
     Ok,
+    /// Too big for the graphics card alone, but fits when it shares the computer's RAM (slower).
+    Shared,
     SlowCpu,
     TooBig,
     WrongOs,
@@ -347,6 +405,8 @@ pub fn fit(spec: &AgentSpec, sys: &SystemInfo) -> FitLevel {
     match sys.vram_gb {
         Some(v) if v + 0.5 >= spec.min_vram_gb + 4.0 => FitLevel::Great,
         Some(v) if v + 0.5 >= spec.min_vram_gb => FitLevel::Ok,
+        // an NVIDIA card plus half the RAM for the parts waiting their turn
+        Some(v) if v >= 2.0 && v + sys.ram_gb.unwrap_or(0.0) * 0.5 >= spec.min_vram_gb => FitLevel::Shared,
         _ if spec.cpu_ok => FitLevel::SlowCpu,
         _ => FitLevel::TooBig,
     }
@@ -555,7 +615,7 @@ else: print('no requirements.txt')"]).current_dir(&src);
 }
 
 /// Generate a model from the pictures; returns the mesh file it made.
-pub fn start_run(spec: &'static AgentSpec, brain_dir: &Path, views: [Option<PathBuf>; 3], out_dir: PathBuf, hf_token: Option<String>) -> Task {
+pub fn start_run(spec: &'static AgentSpec, brain_dir: &Path, views: [Option<PathBuf>; 3], out_dir: PathBuf, hf_token: Option<String>, memory: MemoryMode) -> Task {
     let dir = brain_dir.join(spec.id);
     spawn_task(spec.id, "run", move |tx, child, _| {
         let front = views[0].clone().or_else(|| views.iter().flatten().next().cloned()).ok_or("Add a Front picture first")?;
@@ -565,6 +625,7 @@ pub fn start_run(spec: &'static AgentSpec, brain_dir: &Path, views: [Option<Path
         let arg = |p: &Option<PathBuf>| p.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "-".into());
         let mut c = Command::new(venv_python(&dir));
         c.arg(dir.join("run_actioncraft.py")).arg(&out_dir).arg(front).arg(arg(&views[1])).arg(arg(&views[2])).current_dir(&dir);
+        c.env("AC_MEMORY_MODE", memory.env());
         if let Some(t) = &hf_token {
             c.env("HF_TOKEN", t);
         }
@@ -586,4 +647,77 @@ pub fn start_setup(what: &'static str, program: &str, args: &[&str]) -> Task {
         run_streaming(tx, child, c)?;
         Ok(None)
     })
+}
+
+/// Where an AI agent keeps its model while it works.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum MemoryMode {
+    /// Graphics card first; if it runs out of memory, try again sharing with RAM.
+    #[default]
+    Auto,
+    /// Everything on the graphics card (fastest, needs the most graphics memory).
+    GpuOnly,
+    /// Share the graphics card with the computer's RAM: model parts wait in RAM and move to the card
+    /// only while they work. Bigger models fit; slower.
+    Offload,
+    /// Spread the model over every NVIDIA card in the computer.
+    MultiGpu,
+    /// Processor and RAM only (no graphics card; slowest).
+    CpuOnly,
+}
+
+impl MemoryMode {
+    pub const ALL: [MemoryMode; 5] = [MemoryMode::Auto, MemoryMode::GpuOnly, MemoryMode::Offload, MemoryMode::MultiGpu, MemoryMode::CpuOnly];
+    pub fn label(self) -> &'static str {
+        match self {
+            MemoryMode::Auto => "Auto (graphics card, share with RAM if it runs out)",
+            MemoryMode::GpuOnly => "Graphics card only (fastest)",
+            MemoryMode::Offload => "Share graphics card + RAM (bigger models, slower)",
+            MemoryMode::MultiGpu => "Spread over all NVIDIA cards",
+            MemoryMode::CpuOnly => "Processor + RAM only (slowest)",
+        }
+    }
+    pub fn env(self) -> &'static str {
+        match self {
+            MemoryMode::Auto => "auto",
+            MemoryMode::GpuOnly => "gpu",
+            MemoryMode::Offload => "offload",
+            MemoryMode::MultiGpu => "multi",
+            MemoryMode::CpuOnly => "cpu",
+        }
+    }
+    /// The mode actually used for an agent: Auto shares with RAM straight away when the agent needs more
+    /// graphics memory than the card has.
+    pub fn resolve(self, spec: &AgentSpec, vram_gb: Option<f32>) -> MemoryMode {
+        match (self, vram_gb) {
+            (MemoryMode::Auto, Some(v)) if v + 0.5 < spec.min_vram_gb => MemoryMode::Offload,
+            (m, _) => m,
+        }
+    }
+}
+
+/// Total RAM in GB (for sharing big models between the graphics card and RAM).
+pub fn system_ram_gb() -> Option<f32> {
+    #[cfg(windows)]
+    {
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"]);
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+        let out = c.output().ok()?;
+        let bytes: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+        return Some((bytes / 1073741824.0) as f32);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+        let bytes: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+        return Some((bytes / 1073741824.0) as f32);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let s = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb: f64 = s.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?;
+        Some((kb / 1048576.0) as f32)
+    }
 }

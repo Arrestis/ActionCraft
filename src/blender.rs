@@ -117,6 +117,8 @@ pub struct Bridge {
     tx: Sender<(Job, String)>,
     pub rx: Receiver<JobResult>,
     pub busy: usize,
+    /// Jobs waiting or running, oldest first: (what it is, when it was sent), for the status bar.
+    pub running: Vec<(String, std::time::Instant)>,
     pub work_dir: PathBuf,
 }
 
@@ -167,12 +169,14 @@ impl Bridge {
                 }
             }
         });
-        Ok(Self { tx, rx, busy: 0, work_dir })
+        Ok(Self { tx, rx, busy: 0, running: Vec::new(), work_dir })
     }
 
     pub fn submit(&mut self, job: Job, tag: &str) {
+        let what = job_label(&job.op, tag);
         if self.tx.send((job, tag.to_string())).is_ok() {
             self.busy += 1;
+            self.running.push((what, std::time::Instant::now()));
         }
     }
 
@@ -207,5 +211,25 @@ mod bundle_tests {
         let _ = std::fs::remove_file(&custom);
         let _ = std::fs::remove_file(&exe);
         let _ = std::fs::remove_dir(&dir);
+    }
+}
+
+/// Plain words for a Blender job, shown in the status bar while it runs.
+pub fn job_label(op: &str, tag: &str) -> String {
+    match op {
+        "ping" => "Starting Blender".into(),
+        "import" => "Loading the model (full quality)".into(),
+        "check" if tag == "fix" => "Closing holes".into(),
+        "check" => "Checking the model".into(),
+        "remesh" => "Remeshing".into(),
+        "hollow" => "Hollowing parts".into(),
+        "joint" | "joints" => "Building joints and relief cuts".into(),
+        "clamshell" => "Splitting front / back shells".into(),
+        "anatomy" | "skeleton" => "Scanning the anatomy".into(),
+        "export" => "Saving the file".into(),
+        "transform" => "Applying transforms".into(),
+        "gpu" => "Checking graphics cards".into(),
+        "template_import" | "template_save" => "Working on the joint template".into(),
+        other => format!("Blender: {other}"),
     }
 }

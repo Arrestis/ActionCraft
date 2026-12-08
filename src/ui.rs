@@ -63,6 +63,7 @@ impl eframe::App for App {
         ctx.request_repaint();
         self.poll_blender();
         self.poll_brain();
+        self.poll_loading();
         self.xform_keys(ctx);
         let (undo, redo, frame_key) = ctx.input(|i| {
             let cmd = i.modifiers.command;
@@ -202,8 +203,39 @@ impl App {
     }
 
     fn status_bar(&mut self, ctx: &egui::Context) {
+        // what the system is doing right now: Blender jobs (oldest first) and the AI Brain
+        let mut work: Vec<(String, f32, Option<f32>)> = Vec::new();
+        if let Some(b) = &self.bridge {
+            for (i, (what, t)) in b.running.iter().enumerate() {
+                let label = if i == 0 { what.clone() } else { format!("{what} (waiting)") };
+                work.push((label, t.elapsed().as_secs_f32(), None));
+            }
+        }
+        if let Some((name, t, _, _)) = &self.loading {
+            work.insert(0, (format!("Loading {name} (full quality)"), t.elapsed().as_secs_f32(), None));
+        }
+        if matches!(self.blender_state, BlenderState::Starting) && work.is_empty() {
+            work.push(("Starting Blender".into(), 0.0, None));
+        }
+        if let Some(t) = &self.brain_task {
+            let (i, n, s) = &t.step;
+            let frac = (*n > 0).then(|| ((*i as f32 - 0.5).max(0.0) / *n as f32).clamp(0.0, 1.0));
+            let what = if s.is_empty() { format!("AI Brain: {}", t.kind) } else { format!("AI Brain: {s}") };
+            work.insert(0, (what, t.started.elapsed().as_secs_f32(), frac));
+        }
         egui::TopBottomPanel::bottom("status").exact_height(26.0).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
+                if let Some((what, secs, frac)) = work.first() {
+                    ui.spinner();
+                    let more = if work.len() > 1 { format!(" · +{} more", work.len() - 1) } else { String::new() };
+                    ui.label(RichText::new(format!("Working: {what} · {:.0} s{more}", secs)).color(Color32::from_rgb(255, 205, 120)).strong());
+                    let bar = match frac {
+                        Some(f) => egui::ProgressBar::new(*f).show_percentage(),
+                        None => egui::ProgressBar::new(((secs * 0.35).sin() * 0.5 + 0.5).clamp(0.05, 0.95)).animate(true),
+                    };
+                    ui.add_sized([150.0, 14.0], bar);
+                    ui.separator();
+                }
                 if let Some((c, msg)) = self.log.last() {
                     ui.label(RichText::new(msg).color(*c));
                 }

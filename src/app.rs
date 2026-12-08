@@ -132,6 +132,8 @@ pub struct App {
     pub oneoff_open: bool,
     /// Triangle count when an opt-in remesh was started, for the Before / After readout.
     pub remesh_before: Option<usize>,
+    /// A model loading in the background: (file name, started, path, result).
+    pub loading: Option<(String, std::time::Instant, std::path::PathBuf, std::sync::mpsc::Receiver<Result<Model, String>>)>,
     /// The Joint & Shell Reference Viewer.
     pub refs: crate::references::RefViewer,
     /// GPU diagnostics (hybrid-laptop-safe probes).
@@ -250,6 +252,7 @@ impl App {
             place_mode: false,
             oneoff_open: false,
             remesh_before: None,
+            loading: None,
             refs: Default::default(),
             gpu: Default::default(),
             pins_built: Vec::new(),
@@ -529,6 +532,9 @@ impl App {
         if let Some(b) = self.bridge.as_mut() {
             while let Ok(r) = b.rx.try_recv() {
                 b.busy = b.busy.saturating_sub(1);
+                if !b.running.is_empty() {
+                    b.running.remove(0);
+                }
                 results.push(r);
             }
         }
@@ -764,16 +770,36 @@ impl App {
             self.info(format!("Blender is converting {} and scaling it to 140 mm…", path.display()));
             return;
         }
-        let loaded = match ext.as_str() {
-            "stl" => mesh::load_stl(path),
-            "obj" => mesh::load_obj(path),
-            _ => Err(format!(".{ext} files need Blender to open. Use 'Find Blender…' in the top bar.")),
-        };
-        match loaded {
+        // load in the background (big files take a while) so the window stays live and the status bar
+        // shows the loading; every triangle is kept, nothing is simplified
+        let p = path.to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let res = match ext.as_str() {
+                "stl" => mesh::load_stl(&p),
+                "obj" => mesh::load_obj(&p),
+                _ => Err(format!(".{ext} files need Blender to open. Use 'Find Blender…' in the top bar.")),
+            };
+            let _ = tx.send(res);
+        });
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        self.loading = Some((name, std::time::Instant::now(), path.to_path_buf(), rx));
+        let _ = ext;
+    }
+
+    /// Pick up a model that finished loading in the background.
+    pub fn poll_loading(&mut self) {
+        let Some((_, _, path, rx)) = &self.loading else { return };
+        let Ok(res) = rx.try_recv() else { return };
+        let path = path.clone();
+        self.loading = None;
+        match res {
             Ok(mut m) => {
                 let s = m.normalize_height(FIGURE_HEIGHT_MM);
                 self.push_undo();
-                self.load_model(m, &format!("Imported {} (scaled ×{s:.3} to 140 mm, without Blender)", path.display()));
+                let tris = m.tri_count();
+                self.load_model(m, &format!("Imported {} at full quality ({tris} triangles, scaled ×{s:.3} to 140 mm, without Blender)", path.display()));
             }
             Err(e) => self.warn(e),
         }
