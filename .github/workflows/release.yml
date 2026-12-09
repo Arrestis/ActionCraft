@@ -125,6 +125,14 @@ jobs:
           set -euo pipefail
           sed -e "s|{{VERSION}}|$VERSION|g" -e "s|{{TAG}}|$TAG|g" -e "s|{{REPO}}|$GITHUB_REPOSITORY|g" \
             .github/release-notes.md > notes.md
+          # With "immutable releases" on (repository settings), a PUBLISHED release's tag and files are
+          # locked by GitHub and can't be overwritten: stop now with a clear message instead of failing
+          # later. Drafts (re-running jobs before publishing) can always be overwritten.
+          state="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '"\(.draft) \(.immutable // false)"' 2>/dev/null || true)"
+          if [[ "$state" == "false true" ]]; then
+            echo "::error::Release $TAG is published and immutable (Settings -> General -> Releases -> immutable releases), so GitHub won't let its files be replaced. Release a new version (bump Cargo.toml and push a new tag) instead."
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             # re-run or re-pushed tag: keep the release, refresh its text; the jobs overwrite its files
             echo "Release $TAG exists: its files will be overwritten."

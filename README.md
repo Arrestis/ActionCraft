@@ -226,7 +226,7 @@ To make the installers on your own machine (output goes to `dist/`):
 
   The run creates the release (as a draft) if it doesn't exist, builds every target, and **force-uploads** each file with its `.sha256` the moment it is built (`gh release upload --clobber`, with the built-in `GITHUB_TOKEN`, `permissions: contents: write`). It then reads the release back and checks every file is there at this run's size, rebuilds `SHA256SUMS.txt` and publishes. Tags with a dash (`v1.0.0-beta.1`) are published as pre-releases.
 
-  **Re-running is safe:** re-run a failed job, re-run the whole workflow, or move the tag and push it again (`git tag -f v1.0.0 && git push -f origin v1.0.0`): files with the same name are replaced, never duplicated, and the release text is refreshed. Start it by hand (Actions → Release → Run workflow) to test everything without publishing: the files are kept as workflow artifacts for 7 days.
+  **Re-running is safe:** re-run a failed job, re-run the whole workflow, or move the tag and push it again (`git tag -f v1.0.0 && git push -f origin v1.0.0`): files with the same name are replaced, never duplicated, and the release text is refreshed. **Exception:** this repository has GitHub's *immutable releases* setting on, which locks a release's tag and files the moment it is published. Overwriting then works only while the release is still a draft (e.g. re-running a failed job); for a published version the workflow stops with a clear message, and you release a new version number instead. Start it by hand (Actions → Release → Run workflow) to test everything without publishing: the files are kept as workflow artifacts for 7 days.
 
   | Files | Rust target | Runner | Format |
   |---|---|---|---|
