@@ -183,22 +183,24 @@ Download the file for your computer from the [Releases page](https://github.com/
 | **Windows 10 / 11, 32-bit** | `…-windows-x86.msi` / `-setup.exe` / `-portable.zip` | For older 32-bit Windows. |
 | **Windows 11 on ARM** (Snapdragon etc.) | `…-windows-arm64.msi` / `-setup.exe` / `-portable.zip` | Native ARM64 build. |
 | **macOS, any Mac** | `…-macos-universal.dmg` | One app for Apple Silicon and Intel. `…-macos-apple-silicon.dmg` and `…-macos-intel.dmg` are smaller. |
-| **Linux, any distro** | `…-linux-x86_64.AppImage` / `…-linux-aarch64.AppImage` | `chmod +x` it and run. Works on Ubuntu, Debian, Fedora, Arch, openSUSE, Mint, Zorin and others. |
-| **Debian / Ubuntu / Mint / Zorin** | `…-linux-<arch>.deb` | `sudo apt install ./ActionCraft-…deb` |
-| **Fedora / RHEL / openSUSE** | `…-linux-<arch>.rpm` | `sudo dnf install ./ActionCraft-…rpm` (or `zypper install`) |
+| **Linux, any distro** | `…-linux-x64.AppImage` / `…-linux-arm64.AppImage` | `chmod +x` it and run. Works on Ubuntu, Debian, Fedora, Arch, openSUSE, Mint, Zorin and others (glibc 2.35+). |
+| **Debian / Ubuntu / Mint / Zorin** | `…-linux-x64.deb` / `…-linux-arm64.deb` | `sudo apt install ./ActionCraft-…deb` (pulls in the graphics and window libraries it needs) |
+| **Fedora / RHEL / openSUSE** | `…-linux-x64.rpm` / `…-linux-arm64.rpm` | `sudo dnf install ./ActionCraft-…rpm` (or `zypper install`) |
 | **Arch / Manjaro** | `PKGBUILD` | `makepkg -si` in a folder with the PKGBUILD (builds from the tagged source). |
-| **Any Linux, no install** | `…-linux-<arch>.tar.gz` | Unpack and run `./actioncraft`. |
+| **Any Linux, just the program** | `…-linux-x64.tar.gz` / `…-linux-arm64.tar.gz` | Unpack and run `./actioncraft`. |
 
-`SHA256SUMS.txt` lists checksums for every file.
+**Program-only archives** (small, no Blender inside; ActionCraft uses the Blender you already have): `…-windows-x64.zip`, `…-windows-x86.zip`, `…-windows-arm64.zip`, `…-macos-arm64.tar.gz`, `…-macos-x64.tar.gz`, `…-linux-x64.tar.gz` and `…-linux-arm64.tar.gz`. Each holds just the program, `LICENSE`, `README.md` and `USER_MANUAL.md` (Linux adds its desktop entry and icon). The Linux x64 `.deb` and `.AppImage` include Blender 4.5 LTS; the `.rpm` and ARM64 packages use your distribution's Blender.
+
+Every file has a matching `.sha256`, and `SHA256SUMS.txt` lists them all (`sha256sum -c SHA256SUMS.txt --ignore-missing`).
 
 **Windows notes:** the builds aren't code-signed yet, so SmartScreen may say *Windows protected your PC*. Click **More info → Run anyway**. The installers put ActionCraft in *Program Files* and add a Start-menu shortcut; uninstall it from *Settings → Apps*.
 
 **macOS Gatekeeper:** the app is ad-hoc signed but not notarised. The first time, **right-click ActionCraft.app → Open → Open** (or go to *System Settings → Privacy & Security → Open Anyway*). If macOS says the app is *damaged*, run `xattr -dr com.apple.quarantine /Applications/ActionCraft.app` once.
 
-**Linux AppImage / FUSE:** AppImages need FUSE 2. On Ubuntu 22.04+ install `libfuse2` (`sudo apt install libfuse2`, or `libfuse2t64` on 24.04+); on Fedora, `fuse-libs`. Without FUSE, run `./ActionCraft-….AppImage --appimage-extract-and-run`. ActionCraft also needs GTK 3 (for file dialogs) and a working OpenGL driver, which every desktop distro has.
+**Linux AppImage / FUSE:** AppImages need FUSE 2. On Ubuntu 22.04+ install `libfuse2` (`sudo apt install libfuse2`, or `libfuse2t64` on 24.04+); on Fedora, `fuse-libs`. Without FUSE, run `./ActionCraft-….AppImage --appimage-extract-and-run`. ActionCraft also needs a working OpenGL driver and the desktop's file-chooser service (`xdg-desktop-portal`), which every desktop distro has.
 
 ### 3. Build it yourself
-You need [Rust](https://rustup.rs/) (stable). On Linux you also need the windowing and GTK development packages: `sudo apt install libgtk-3-dev libxkbcommon-dev libwayland-dev` (Debian/Ubuntu) or `sudo dnf install gtk3-devel libxkbcommon-devel wayland-devel` (Fedora).
+You need [Rust](https://rustup.rs/) (stable). On Linux you also need the windowing development packages: `sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev libegl1-mesa-dev` (Debian/Ubuntu) or `sudo dnf install gcc libxkbcommon-devel wayland-devel libX11-devel mesa-libGL-devel mesa-libEGL-devel` (Fedora).
 
 ```bash
 git clone https://github.com/Arrestis/ActionCraft.git
@@ -214,11 +216,37 @@ To make the installers on your own machine (output goes to `dist/`):
 | Windows x64 | `pwsh scripts/build.ps1` | `.msi`, `-setup.exe`, `-portable.zip` | [WiX](https://wixtoolset.org/) (`dotnet tool install --global wix`) for `.msi`, [NSIS](https://nsis.sourceforge.io/) for `-setup.exe` |
 | Windows x86 / ARM64 | `pwsh scripts/build.ps1 -Target i686-pc-windows-msvc` · `-Target aarch64-pc-windows-msvc` | same | the Visual Studio C++ build tools for that CPU (*MSVC … ARM64 build tools* for ARM64) |
 | macOS | `scripts/build.sh aarch64-apple-darwin` · `x86_64-apple-darwin` · `universal-apple-darwin` | `.app` (zipped) + `.dmg` | Xcode command-line tools |
-| Linux (x64 or ARM64, built natively) | `scripts/build.sh` | `.AppImage`, `.deb`, `.rpm`, `.tar.gz`, `PKGBUILD` | `cargo install cargo-deb cargo-generate-rpm` (installed automatically if missing). `appimagetool` is downloaded automatically. |
+| Linux (x64 or ARM64, built natively) | `scripts/build.sh` | `.AppImage`, `.deb`, `.rpm`, `-portable.tar.gz`, `PKGBUILD` | `cargo install cargo-deb cargo-generate-rpm` (installed automatically if missing). `appimagetool` is downloaded automatically. |
 
 ### Releases (GitHub Actions)
-- **`.github/workflows/ci.yml`** builds and tests on Windows, macOS and Linux for every pull request and push to `main`, and compile-checks Windows x86 / ARM64 and Intel macOS.
-- **`.github/workflows/release.yml`** runs when you push a version tag: `git tag -a v0.7.1 -m "ActionCraft v0.7.1"`, then push the tag to `origin`. It builds Windows x64 / x86 / ARM64 (`.msi`, `-setup.exe`, `.zip`), macOS Apple Silicon / Intel / Universal (`.dmg`, `.app`) and Linux x86_64 / ARM64 (`.AppImage`, `.deb`, `.rpm`, `.tar.gz` + `PKGBUILD`, on native ARM64 runners). It then attaches everything, with `SHA256SUMS.txt`, to a GitHub release. You can also start it by hand (Actions → Release → Run workflow) to test the packaging without publishing.
+- **`.github/workflows/ci.yml`** builds and tests on Windows, macOS and Linux for every pull request and push, and compile-checks Windows x86 / ARM64 and Intel macOS.
+- **`.github/workflows/release.yml`** makes the whole release by itself; there is no release script to run. Every build command, Linux system library and packaging step is written out in that one file. To release:
+  1. set `version = "1.0.0"` in `Cargo.toml` and commit it (the workflow stops if the tag and this version differ);
+  2. `git tag v1.0.0` and `git push origin v1.0.0`.
+
+  The run creates the release (as a draft) if it doesn't exist, builds every target, and **force-uploads** each file with its `.sha256` the moment it is built (`gh release upload --clobber`, with the built-in `GITHUB_TOKEN`, `permissions: contents: write`). It then reads the release back and checks every file is there at this run's size, rebuilds `SHA256SUMS.txt` and publishes. Tags with a dash (`v1.0.0-beta.1`) are published as pre-releases.
+
+  **Re-running is safe:** re-run a failed job, re-run the whole workflow, or move the tag and push it again (`git tag -f v1.0.0 && git push -f origin v1.0.0`): files with the same name are replaced, never duplicated, and the release text is refreshed. Start it by hand (Actions → Release → Run workflow) to test everything without publishing: the files are kept as workflow artifacts for 7 days.
+
+  | Files | Rust target | Runner | Format |
+  |---|---|---|---|
+  | `windows-x64` | `x86_64-pc-windows-msvc` | `windows-latest` | `.zip` |
+  | `windows-x86` | `i686-pc-windows-msvc` | `windows-latest` | `.zip` |
+  | `windows-arm64` | `aarch64-pc-windows-msvc` | `windows-latest` (cross-compiled) | `.zip` |
+  | `macos-x64` | `x86_64-apple-darwin` | `macos-latest` (cross-compiled) | `.tar.gz` |
+  | `macos-arm64` | `aarch64-apple-darwin` | `macos-latest` | `.tar.gz` |
+  | `linux-x64` | `x86_64-unknown-linux-gnu` | `ubuntu-22.04` | `.tar.gz`, `.deb`, `.rpm`, `.AppImage` |
+  | `linux-arm64` | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm` | `.tar.gz`, `.deb`, `.rpm`, `.AppImage` |
+
+  The Linux job also installs its own `.deb` on the clean runner and opens the window on a virtual screen, as a check that the package brings every graphics library the program needs (the picture is kept as `linux-*-launch-test`). The same run also tries to make the Windows and macOS installers with Blender inside (`.msi`, `-setup.exe`, `-portable.zip`, `.dmg` incl. Universal) and an Arch `PKGBUILD`; if one of those fails, the release still goes out.
+
+#### Platform limits
+- **Windows 10 and 11.** Rust's standard Windows targets (`x86_64`/`i686`/`aarch64-pc-windows-msvc`) need Windows 10 or newer since Rust 1.78; Windows 7/8 would need the experimental `*-win7-windows-msvc` targets, which the release doesn't use.
+- **Windows C runtime** is linked statically (`.cargo/config.toml`), so the `.exe` doesn't need the Visual C++ Redistributable.
+- **Linux builds are dynamically linked against glibc** and built on Ubuntu 22.04, so they run on glibc 2.35 and newer. The window's OpenGL/EGL, Wayland and X11 libraries are loaded from the system at run time (that is what makes each computer's graphics driver work), so the `.deb` and `.rpm` list them as dependencies and install them if missing.
+- **macOS** archives need macOS 10.12+ (Intel) or 11+ (Apple Silicon), Rust's defaults. They are ad-hoc signed, not notarised.
+- **Linux file dialogs** go through `xdg-desktop-portal` (rfd's default), not GTK, so no GTK libraries are needed to build or run.
+
 
 ### Command-line options
 - `--screenshot <file.png>`: start, draw about 120 frames (and wait for the Blender check), save a picture of the window and exit. Used for automated checks.

@@ -136,8 +136,9 @@ linux_package() {
   rm -rf "$stage" && mkdir -p "$stage"
   cp "$bin" packaging/linux/actioncraft.desktop packaging/icons/actioncraft.png LICENSE README.md USER_MANUAL.md "$stage/"
   if [ -n "$bdir" ]; then cp -a "$bdir" "$stage/blender"; blender_notice "$stage/blender"; fi
-  tar -C "$DIST" -czf "$DIST/$name.tar.gz" "$name"
-  echo "    $DIST/$name.tar.gz"
+  # "-portable" keeps it apart from the release's program-only ...-linux-<arch>-musl.tar.gz archives
+  tar -C "$DIST" -czf "$DIST/$name-portable.tar.gz" "$name"
+  echo "    $DIST/$name-portable.tar.gz"
 
   # .deb (cargo-deb) and .rpm (cargo-generate-rpm)
   command -v cargo-deb >/dev/null || cargo install cargo-deb --locked

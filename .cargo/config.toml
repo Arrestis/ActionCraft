@@ -1,0 +1,4 @@
+# Link the Microsoft C runtime statically into ActionCraft.exe (x64, x86 and ARM64), so the program
+# runs on a fresh Windows install without the "Visual C++ Redistributable" being installed first.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

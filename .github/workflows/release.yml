@@ -1,8 +1,25 @@
 name: Release
 
-# Push a version tag (e.g. v0.6.0) to build every installer (with Blender bundled where Blender has a build) and
-# attach them to a GitHub release. Can also be run by hand (Actions -> Release -> Run workflow) to test
-# the packaging without publishing.
+# Push a version tag (git tag v1.2.3 && git push origin v1.2.3) and this workflow does the whole
+# release by itself, no manual script:
+#
+#   1. prepare    checks the tag matches Cargo.toml's version; creates the GitHub release (as a draft)
+#                 if it doesn't exist yet
+#   2. build jobs compile every target, package it, write a .sha256 for every file and FORCE-UPLOAD
+#                 everything to the release straight away (gh release upload --clobber): re-running a
+#                 job, re-running the workflow or re-pushing the tag replaces files with the same name
+#                 instead of failing. After each upload the job reads the release back and checks every
+#                 file is there with the new size.
+#   3. publish    rebuilds SHA256SUMS.txt from all .sha256 files and publishes the release
+#
+#   Windows 10/11  x86_64-pc-windows-msvc  i686-pc-windows-msvc  aarch64-pc-windows-msvc  -> .zip
+#   macOS          x86_64-apple-darwin     aarch64-apple-darwin                           -> .tar.gz
+#   Linux (glibc)  x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu  -> .tar.gz + .deb + .rpm + .AppImage
+# Extras (best effort, never block the release): Windows .msi / -setup.exe / -portable.zip and macOS
+# .dmg (incl. universal) with Blender bundled, and an Arch PKGBUILD.
+#
+# Run it by hand (Actions -> Release -> Run workflow) to test everything without publishing:
+# the files are kept as workflow artifacts for 7 days instead.
 on:
   push:
     tags: ["v*"]
@@ -11,12 +28,118 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Checksum + force-upload, shared by every job: `bash -c "$PUBLISH_ASSETS" publish <folder>`.
+  # Needs RELEASE_TAG (empty = test run: checksums only), GH_TOKEN and GH_REPO in the step's env.
+  PUBLISH_ASSETS: |
+    set -euo pipefail
+    shopt -s nullglob
+    cd "$1"
+    files=()
+    for f in *; do [[ -f "$f" && "$f" != *.sha256 ]] && files+=("$f"); done
+    (( ${#files[@]} )) || { echo "::error::nothing to publish in $1"; exit 1; }
+    for f in "${files[@]}"; do
+      # "<hash>  <file>", the format `sha256sum -c` reads (written by hand: no "*" from Git Bash)
+      if command -v sha256sum >/dev/null; then h="$(sha256sum "$f" | cut -d' ' -f1)"; else h="$(shasum -a 256 "$f" | cut -d' ' -f1)"; fi
+      printf '%s  %s\n' "$h" "$f" > "$f.sha256"
+      cat "$f.sha256"
+    done
+    if [[ -z "${RELEASE_TAG:-}" ]]; then echo "Test run: checksums written, nothing published."; exit 0; fi
+
+    # create the release if it's missing (e.g. deleted while this run was going)
+    if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+      echo "Release $RELEASE_TAG not found: creating it as a draft"
+      gh release create "$RELEASE_TAG" --draft --title "ActionCraft $RELEASE_TAG" --notes "Release in progress..." \
+        || gh release view "$RELEASE_TAG" >/dev/null
+    fi
+
+    # force-upload: --clobber deletes an existing asset with the same name first, then uploads
+    all=()
+    for f in *; do [[ -f "$f" ]] && all+=("$f"); done
+    for attempt in 1 2 3; do
+      if gh release upload "$RELEASE_TAG" "${all[@]}" --clobber; then break; fi
+      if [[ $attempt == 3 ]]; then echo "::error::upload failed 3 times"; exit 1; fi
+      echo "upload failed (attempt $attempt), retrying in 20 s"; sleep 20
+    done
+
+    # read the release back: every file must be there, fully uploaded, with this run's size
+    listing="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[] | "\(.name)\t\(.size)\t\(.state)"')"
+    bad=0
+    for f in "${all[@]}"; do
+      size="$(wc -c < "$f" | tr -d ' ')"
+      line="$(awk -F'\t' -v n="$f" '$1 == n' <<<"$listing")"
+      if [[ "$line" == "$f"$'\t'"$size"$'\t'"uploaded" ]]; then
+        echo "ok  $f ($size bytes)"
+      else
+        echo "::error::$f was not replaced cleanly (release has '${line:-nothing}', this run made $size bytes)"
+        bad=1
+      fi
+    done
+    exit $bad
 
 jobs:
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version from the tag and Cargo.toml
+        id: v
+        run: |
+          set -euo pipefail
+          cargo_version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="$GITHUB_REF_NAME"
+            version="${tag#v}"
+            if [[ "$version" != "$cargo_version" ]]; then
+              echo "::error::Tag $tag does not match Cargo.toml version $cargo_version. Set version = \"$version\" in Cargo.toml, commit, and tag that commit."
+              exit 1
+            fi
+          else
+            tag=""            # manual test run: build everything, publish nothing
+            version="$cargo_version"
+          fi
+          prerelease=false
+          [[ "$version" == *-* ]] && prerelease=true   # e.g. 1.0.0-beta.1
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "Version $version, tag '${tag:-none (test run)}', prerelease $prerelease"
+      - name: Create the release if it doesn't exist
+        if: steps.v.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed -e "s|{{VERSION}}|$VERSION|g" -e "s|{{TAG}}|$TAG|g" -e "s|{{REPO}}|$GITHUB_REPOSITORY|g" \
+            .github/release-notes.md > notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # re-run or re-pushed tag: keep the release, refresh its text; the jobs overwrite its files
+            echo "Release $TAG exists: its files will be overwritten."
+            gh release edit "$TAG" --title "ActionCraft $TAG" --notes-file notes.md
+            exit 0
+          fi
+          pre=()
+          [[ "${{ steps.v.outputs.prerelease }}" == "true" ]] && pre=(--prerelease)
+          gh release create "$TAG" --draft --verify-tag --title "ActionCraft $TAG" \
+            --notes-file notes.md --generate-notes "${pre[@]}"
+
+  # ------------------------------------------------------------------------------------------ Windows
   windows:
-    name: Windows ${{ matrix.arch }}
+    name: Windows ${{ matrix.arch }} (${{ matrix.target }})
+    needs: prepare
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -24,142 +147,342 @@ jobs:
         include:
           - { target: x86_64-pc-windows-msvc, arch: x64 }
           - { target: i686-pc-windows-msvc, arch: x86 }
+          # cross-compiled with the MSVC ARM64 tools that ship on the windows-latest image
           - { target: aarch64-pc-windows-msvc, arch: arm64 }
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Cache the Blender download
-        uses: actions/cache@v4
-        with:
-          path: dist/cache
-          key: blender-4.5-windows-${{ matrix.arch }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - name: Install WiX (msi) and NSIS (exe installer)
+      # the MSVC C runtime is linked statically (.cargo/config.toml): no Visual C++ redistributable needed
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package the .zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $name = "ActionCraft-v$env:VERSION-windows-${{ matrix.arch }}"
+          $stage = "pkg/$name"
+          New-Item -ItemType Directory -Force $stage, out | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/actioncraft.exe" "$stage/ActionCraft.exe"
+          Copy-Item LICENSE "$stage/LICENSE.txt"
+          Copy-Item README.md, USER_MANUAL.md $stage
+          Compress-Archive -Path $stage -DestinationPath "out/$name.zip" -CompressionLevel Optimal
+          Get-ChildItem out
+      - name: Checksums and force-upload
+        shell: bash
+        run: bash -c "$PUBLISH_ASSETS" publish out
+      - name: Keep as a workflow artifact (test run)
+        if: env.RELEASE_TAG == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: out
+          retention-days: 7
+
+      # ---- extras: installers with Blender bundled (best effort)
+      - name: "Extras: install WiX (msi) and NSIS (exe installer)"
+        continue-on-error: true
         shell: pwsh
         run: |
           dotnet tool install --global wix --version 5.0.2
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
-      - name: Build and package
-        shell: pwsh
-        run: ./scripts/build.ps1 -Target ${{ matrix.target }} -BundleBlender
-      - uses: actions/upload-artifact@v5
+      - name: "Extras: cache the Blender download"
+        uses: actions/cache@v4
         with:
-          name: windows-${{ matrix.arch }}
-          path: |
-            dist/*.zip
-            dist/*.msi
-            dist/*-setup.exe
-          if-no-files-found: error
+          path: dist/cache
+          key: blender-4.5-windows-${{ matrix.arch }}
+      - name: "Extras: build the installers"
+        id: extras
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          ./scripts/build.ps1 -Target ${{ matrix.target }} -BundleBlender
+          New-Item -ItemType Directory -Force extras | Out-Null
+          Move-Item dist/*-portable.zip, dist/*.msi, dist/*-setup.exe extras -ErrorAction SilentlyContinue
+          if (-not (Get-ChildItem extras)) { throw "no installers were made" }
+      - name: "Extras: checksums and force-upload"
+        if: steps.extras.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: bash -c "$PUBLISH_ASSETS" publish extras
 
+  # -------------------------------------------------------------------------------------------- macOS
   macos:
-    name: macOS ${{ matrix.label }}
-    runs-on: macos-latest
+    name: macOS ${{ matrix.arch }} (${{ matrix.target }})
+    needs: prepare
+    runs-on: macos-latest    # Apple Silicon runner; the Intel build is cross-compiled
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-darwin, label: apple-silicon }
-          - { target: x86_64-apple-darwin, label: intel }
-          - { target: universal-apple-darwin, label: universal }
+          - { target: aarch64-apple-darwin, arch: arm64, core: true }
+          - { target: x86_64-apple-darwin, arch: x64, core: true }
+          # installers only: one .app containing both CPU builds
+          - { target: universal-apple-darwin, arch: universal, core: false }
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
-      - name: Cache the Blender download
-        uses: actions/cache@v4
-        with:
-          path: dist/cache
-          key: blender-4.5-macos-${{ matrix.label }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - name: Build and package
+      - name: Build
+        if: matrix.core
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package the .tar.gz
+        if: matrix.core
+        run: |
+          set -euo pipefail
+          name="ActionCraft-v$VERSION-macos-${{ matrix.arch }}"
+          mkdir -p "pkg/$name" out
+          cp "target/${{ matrix.target }}/release/actioncraft" "pkg/$name/actioncraft"
+          # ad-hoc signature: Apple Silicon refuses to run unsigned code (not notarised)
+          codesign --force --sign - "pkg/$name/actioncraft"
+          cp LICENSE README.md USER_MANUAL.md "pkg/$name/"
+          tar -C pkg -czf "out/$name.tar.gz" "$name"
+          lipo -info "pkg/$name/actioncraft"
+          ls -l out
+      - name: Checksums and force-upload
+        if: matrix.core
+        run: bash -c "$PUBLISH_ASSETS" publish out
+      - name: Keep as a workflow artifact (test run)
+        if: matrix.core && env.RELEASE_TAG == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: out
+          retention-days: 7
+
+      # ---- extras: .dmg / -app.zip with Blender bundled (best effort)
+      - name: "Extras: cache the Blender download"
+        uses: actions/cache@v4
+        with:
+          path: dist/cache
+          key: blender-4.5-macos-${{ matrix.arch }}
+      - name: "Extras: build the .dmg"
+        id: extras
+        continue-on-error: true
         env:
           BUNDLE_BLENDER: "1"
-        run: bash scripts/build.sh ${{ matrix.target }}
-      - uses: actions/upload-artifact@v5
-        with:
-          name: macos-${{ matrix.label }}
-          path: |
-            dist/*.dmg
-            dist/*-app.zip
-          if-no-files-found: error
+        run: |
+          set -euo pipefail
+          bash scripts/build.sh ${{ matrix.target }}
+          mkdir -p extras
+          mv dist/*.dmg dist/*-app.zip extras/
+      - name: "Extras: checksums and force-upload"
+        if: steps.extras.outcome == 'success'
+        continue-on-error: true
+        run: bash -c "$PUBLISH_ASSETS" publish extras
 
+  # -------------------------------------------------------------------------------------------- Linux
+  # Dynamically linked glibc builds, made on Ubuntu 22.04 (glibc 2.35) so they run on that and every
+  # newer distribution: Ubuntu 22.04+, Debian 12+, Fedora 36+, Mint 21+, openSUSE Leap 15.5+/Tumbleweed,
+  # Arch. The window's OpenGL/EGL, Wayland and X11 libraries come from the user's system at run time
+  # (that is what makes the graphics drivers work), so the .deb/.rpm list them as dependencies.
   linux:
-    name: Linux ${{ matrix.arch }}
+    name: Linux ${{ matrix.arch }} (${{ matrix.target }})
+    needs: prepare
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # built on Ubuntu 22.04 on purpose: an AppImage only runs on systems at least as new as the one it
-          # was built on, so the older base keeps it working on Debian 12, Ubuntu 22.04, Mint 21 and up
-          - { runner: ubuntu-22.04, arch: x86_64 }
-          - { runner: ubuntu-22.04-arm, arch: aarch64 }
+          - { target: x86_64-unknown-linux-gnu, arch: x64, runner: ubuntu-22.04, appimage_arch: x86_64 }
+          - { target: aarch64-unknown-linux-gnu, arch: arm64, runner: ubuntu-22.04-arm, appimage_arch: aarch64 }
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TARGET: ${{ matrix.target }}
+      NAME: ActionCraft-v${{ needs.prepare.outputs.version }}-linux-${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v5
-      - name: System libraries
+      - uses: actions/checkout@v4
+      - name: System libraries (build + packaging + test launch)
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev libxcb-render0-dev \
-            libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev pkg-config file desktop-file-utils
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config file desktop-file-utils \
+            libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev libegl1-mesa-dev \
+            xvfb xauth libgl1-mesa-dri
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cache the Blender download
-        uses: actions/cache@v4
         with:
-          path: dist/cache
-          key: blender-4.5-linux-${{ matrix.arch }}
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: linux-${{ matrix.arch }}
+          key: ${{ matrix.target }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deb,cargo-generate-rpm
-      - name: Build and package (.AppImage .deb .rpm .tar.gz)
+
+      - name: Build
+        run: |
+          cargo build --release --locked --target "$TARGET"
+          # cargo-deb / cargo-generate-rpm read the binary from target/release (Cargo.toml metadata)
+          mkdir -p target/release
+          cp "target/$TARGET/release/actioncraft" target/release/actioncraft
+          file target/release/actioncraft
+          echo "glibc symbols needed:"; objdump -T target/release/actioncraft | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -3
+
+      - name: Portable .tar.gz (program, licence, docs, desktop entry, icon)
+        run: |
+          set -euo pipefail
+          mkdir -p "pkg/$NAME" out
+          install -m755 target/release/actioncraft "pkg/$NAME/actioncraft"
+          cp LICENSE README.md USER_MANUAL.md packaging/linux/actioncraft.desktop packaging/icons/actioncraft.png "pkg/$NAME/"
+          tar -C pkg --owner=0 --group=0 -czf "out/$NAME.tar.gz" "$NAME"
+
+      - name: Blender 4.5 LTS for the installers (x64 only; Blender makes no Linux ARM64 build)
+        id: blender
+        if: matrix.arch == 'x64'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          index="https://download.blender.org/release/Blender4.5/"
+          file="$(curl -fsSL "$index" | grep -oE 'blender-4\.5\.[0-9]+-linux-x64\.tar\.xz' | sort -Vu | tail -1)"
+          mkdir -p blender-cache
+          [ -f "blender-cache/$file" ] || curl -fL -o "blender-cache/$file" "$index$file"
+          dir="blender-cache/${file%.tar.xz}"
+          [ -d "$dir" ] || tar -C blender-cache -xJf "blender-cache/$file"
+          cat > "$dir/BUNDLED_WITH_ACTIONCRAFT.txt" <<'TXT'
+          This folder is Blender (https://www.blender.org), included unchanged so ActionCraft works out of the box.
+          Blender is free software under the GNU GPL; its licence and notices are inside it. Source code:
+          https://download.blender.org/source/ . Pick another Blender any time with 'Find Blender...' in ActionCraft.
+          TXT
+          echo "dir=$PWD/$dir" >> "$GITHUB_OUTPUT"
+
+      - name: .deb (Ubuntu, Debian, Mint, Pop!_OS, Zorin)
         env:
-          BUNDLE_BLENDER: "1"
-        run: bash scripts/build.sh
-      - name: Keep one copy of the PKGBUILD
-        if: matrix.arch != 'x86_64'
-        run: rm -f dist/PKGBUILD
-      - uses: actions/upload-artifact@v5
+          BLENDER_DIR: ${{ steps.blender.outputs.dir }}
+        run: |
+          set -euo pipefail
+          cargo deb --no-build --no-strip --output "out/$NAME.deb"
+          if [ -n "$BLENDER_DIR" ]; then
+            root="$(mktemp -d)"
+            dpkg-deb -R "out/$NAME.deb" "$root"
+            mkdir -p "$root/usr/lib/actioncraft"
+            cp -a "$BLENDER_DIR" "$root/usr/lib/actioncraft/blender"
+            sed -i "s/^Installed-Size:.*/Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)/" "$root/DEBIAN/control"
+            dpkg-deb --root-owner-group -Zxz -b "$root" "out/$NAME.deb" >/dev/null
+          fi
+          dpkg-deb --info "out/$NAME.deb" | grep -E 'Package|Version|Architecture|Depends'
+
+      - name: .rpm (Fedora, RHEL, openSUSE; uses the distribution's own Blender)
+        run: |
+          cargo generate-rpm --output "out/$NAME.rpm"
+          ls -l "out/$NAME.rpm"
+
+      - name: .AppImage (any distribution, no install)
+        env:
+          BLENDER_DIR: ${{ steps.blender.outputs.dir }}
+          ARCH: ${{ matrix.appimage_arch }}
+        run: |
+          set -euo pipefail
+          app=ActionCraft.AppDir
+          rm -rf "$app"
+          install -Dm755 target/release/actioncraft "$app/usr/bin/actioncraft"
+          install -Dm644 packaging/linux/actioncraft.desktop "$app/usr/share/applications/actioncraft.desktop"
+          install -Dm644 packaging/icons/actioncraft-256.png "$app/usr/share/icons/hicolor/256x256/apps/actioncraft.png"
+          cp packaging/linux/actioncraft.desktop "$app/actioncraft.desktop"
+          cp packaging/icons/actioncraft-256.png "$app/actioncraft.png"
+          ln -sf usr/bin/actioncraft "$app/AppRun"
+          if [ -n "$BLENDER_DIR" ]; then mkdir -p "$app/usr/lib/actioncraft"; cp -a "$BLENDER_DIR" "$app/usr/lib/actioncraft/blender"; fi
+          desktop-file-validate "$app/actioncraft.desktop" || echo "::warning::desktop-file-validate reported problems"
+          curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage"
+          chmod +x appimagetool
+          ./appimagetool --appimage-extract-and-run "$app" "out/$NAME.AppImage"
+          chmod +x "out/$NAME.AppImage"
+
+      - name: Arch PKGBUILD (one copy)
+        if: matrix.arch == 'x64'
+        run: sed "s/^pkgver=.*/pkgver=$VERSION/" packaging/arch/PKGBUILD > out/PKGBUILD
+
+      # install the .deb on this clean runner and open the window on a virtual screen: proves the
+      # package's dependencies pull in every graphics/windowing library the program loads
+      - name: Test launch of the installed .deb (virtual screen)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y "./out/$NAME.deb"
+          LIBGL_ALWAYS_SOFTWARE=1 timeout 240 xvfb-run -a -s "-screen 0 1600x1000x24" \
+            /usr/bin/actioncraft --screenshot "$PWD/launch-test.png"
+          test -s launch-test.png && echo "window opened and drew a picture"
+      - name: Keep the test-launch picture
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}-launch-test
+          path: launch-test.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Checksums and force-upload
+        run: bash -c "$PUBLISH_ASSETS" publish out
+      - name: Keep as a workflow artifact (test run)
+        if: env.RELEASE_TAG == ''
+        uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.arch }}
-          path: |
-            dist/*.AppImage
-            dist/*.deb
-            dist/*.rpm
-            dist/*.tar.gz
-            dist/PKGBUILD
-          if-no-files-found: error
+          path: out
+          retention-days: 7
 
-  release:
+  # ------------------------------------------------------------------------------------------ Publish
+  publish:
     name: Publish release
-    needs: [windows, macos, linux]
+    needs: [prepare, windows, macos, linux]
+    if: >-
+      ${{ !cancelled() && needs.prepare.outputs.tag != '' &&
+          needs.windows.result == 'success' && needs.macos.result == 'success' &&
+          needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/download-artifact@v5
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
-        with:
-          files: dist/*
-          generate_release_notes: true
-          body: |
-            **Downloads** — pick the file for your computer:
-            - **Windows 10/11:** `windows-x64` (most PCs), `windows-x86` (32-bit), `windows-arm64` (Snapdragon/ARM). `.msi` or `-setup.exe` installs it; `-portable.zip` runs without installing.
-            - **macOS:** `macos-universal.dmg` works on every Mac; `apple-silicon` / `intel` are smaller. First launch: right-click the app → **Open** (it isn't notarised).
-            - **Linux:** `.AppImage` runs on any distro (`chmod +x`, needs FUSE 2), or `.deb` (Ubuntu/Debian/Mint/Zorin), `.rpm` (Fedora/RHEL/openSUSE), `.tar.gz`, and an Arch `PKGBUILD`.
-
-            **Blender is included** (4.5 LTS, in its own `blender` folder with its GPL licence): one download, nothing else to install. The exceptions: 32-bit Windows and Linux ARM64 (Blender makes no builds for them) and the `.rpm` (it uses your distribution's `blender` package) use your own Blender. You can always switch to another Blender with **Find Blender…**.
-
-            New here? The plain-language **[User Manual](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/USER_MANUAL.md)** walks through every step. It's also inside the app: click **?** (or press F1).
+      - name: Check every required file was uploaded
+        run: |
+          set -euo pipefail
+          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          echo "$assets"
+          missing=0
+          for f in windows-x64.zip windows-x86.zip windows-arm64.zip macos-x64.tar.gz macos-arm64.tar.gz \
+                   linux-x64.tar.gz linux-x64.deb linux-x64.rpm linux-x64.AppImage \
+                   linux-arm64.tar.gz linux-arm64.deb linux-arm64.rpm linux-arm64.AppImage; do
+            name="ActionCraft-v$VERSION-$f"
+            grep -qxF "$name" <<<"$assets" || { echo "::error::missing $name"; missing=1; }
+            grep -qxF "$name.sha256" <<<"$assets" || { echo "::error::missing $name.sha256"; missing=1; }
+          done
+          exit $missing
+      - name: SHA256SUMS.txt for every file in the release (overwritten on every run)
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --pattern '*.sha256' --dir sums --clobber
+          cat sums/*.sha256 | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber
+      - name: Publish
+        run: |
+          if [ "${{ needs.prepare.outputs.prerelease }}" = "true" ]; then
+            gh release edit "$TAG" --draft=false --prerelease
+          else
+            gh release edit "$TAG" --draft=false --latest
+          fi
+          echo "Published: https://github.com/$GH_REPO/releases/tag/$TAG"

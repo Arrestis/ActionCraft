@@ -8,8 +8,10 @@ pkgdesc="Turn reference pictures into articulated, print-ready 5.5-inch (140 mm)
 arch=('x86_64' 'aarch64')
 url="https://github.com/Arrestis/ActionCraft"
 license=('GPL-3.0-or-later')
-depends=('gtk3' 'libxkbcommon' 'hicolor-icon-theme')
-optdepends=('blender: background mesh engine for import, joints, remesh and export')
+# the window libraries are loaded at run time (dlopen), so they are listed by hand
+depends=('libxkbcommon' 'libglvnd' 'wayland' 'libx11' 'libxcursor' 'libxrandr' 'libxi' 'hicolor-icon-theme')
+optdepends=('blender: background mesh engine for import, joints, remesh and export'
+            'xdg-desktop-portal: open/save file dialogs')
 makedepends=('cargo')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Arrestis/ActionCraft/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
