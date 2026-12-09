@@ -380,7 +380,7 @@ pub fn diagram(ui: &mut egui::Ui, name: &str) {
     let cyan = Color32::from_rgb(70, 220, 235);
     match name {
         "steps" => {
-            let names = ["1 Pics to 3D", "2 Sculpt & Scale", "3 Separate Parts", "4 Place Joints", "5 Relief, Pose & Export"];
+            let names = ["1 Pics to 3D", "2 Sculpt & Fix", "3 Cut", "4 Add Joints", "5 Test & Export"];
             let gap = 16.0;
             let bw = (width - 24.0 - gap * 4.0) / 5.0;
             for (i, n) in names.iter().enumerate() {

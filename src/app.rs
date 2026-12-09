@@ -46,10 +46,10 @@ pub enum Tab {
 
 pub const TABS: [(Tab, &str, &str); 5] = [
     (Tab::Pics, "📷", "1. Pics to 3D"),
-    (Tab::Sculpt, "✏", "2. Sculpt & Scale"),
-    (Tab::Cut, "✂", "3. Separate Parts"),
-    (Tab::Joints, "🔩", "4. Place Joints"),
-    (Tab::Test, "✔", "5. Relief, Pose & Export"),
+    (Tab::Sculpt, "✏", "2. Sculpt & Fix"),
+    (Tab::Cut, "✂", "3. Cut"),
+    (Tab::Joints, "🔩", "4. Add Joints"),
+    (Tab::Test, "✔", "5. Test & Export"),
 ];
 
 #[derive(Clone, PartialEq)]

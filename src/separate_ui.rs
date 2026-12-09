@@ -285,7 +285,7 @@ impl App {
         );
         let n_parts = self.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
         if self.is_separated() {
-            ui.label(RichText::new(format!("✔ The figure is in {n_parts} parts. Add more cut planes to split further, or go on to Place Joints.")).color(OK).size(12.5));
+            ui.label(RichText::new(format!("✔ The figure is in {n_parts} parts. Add more cut planes to split further, or go on to Add Joints.")).color(OK).size(12.5));
         }
         egui::CollapsingHeader::new("Landmark scanner").default_open(false).show(ui, |ui| {
             self.scan_controls_ui(ui);
@@ -303,7 +303,7 @@ impl App {
         ui.label(RichText::new("Every cut face is filled in, so each part stays a closed, printable solid.").size(11.5).color(Color32::from_gray(150)));
         ui.separator();
         self.parts_tree(ui);
-        if self.is_separated() && ui.button("Next: Place Joints ▶").clicked() {
+        if self.is_separated() && ui.button("Next: Add Joints ▶").clicked() {
             self.tab = Tab::Joints;
         }
         ui.add_space(6.0);
@@ -384,7 +384,7 @@ impl App {
         section(ui, "4 · Place & Customize Joints");
         if !self.is_separated() {
             ui.label(RichText::new("⚠ Separate the body parts first. Joints go between separate parts, so they can be centred inside each part and sized from it.").color(WARN));
-            if big_button(ui, "◀ Go to 3. Separate Parts").clicked() {
+            if big_button(ui, "◀ Go to 3. Cut").clicked() {
                 self.tab = Tab::Cut;
             }
             return;
