@@ -414,9 +414,9 @@ jobs:
         run: sed "s/^pkgver=.*/pkgver=$VERSION/" packaging/arch/PKGBUILD > out/PKGBUILD
 
       # install the .deb on this clean runner and open the window on a virtual screen: proves the
-      # package's dependencies pull in every graphics/windowing library the program loads
+      # package's dependencies pull in every graphics/windowing library the program loads at run time.
+      # Required: a package that can't open its window is never published.
       - name: Test launch of the installed .deb (virtual screen)
-        continue-on-error: true
         run: |
           set -euo pipefail
           sudo apt-get install -y "./out/$NAME.deb"

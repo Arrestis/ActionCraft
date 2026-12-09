@@ -9,7 +9,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/Arrestis/ActionCraft"
 license=('GPL-3.0-or-later')
 # the window libraries are loaded at run time (dlopen), so they are listed by hand
-depends=('libxkbcommon' 'libglvnd' 'wayland' 'libx11' 'libxcursor' 'libxrandr' 'libxi' 'hicolor-icon-theme')
+depends=('libxkbcommon' 'libxkbcommon-x11' 'libglvnd' 'wayland' 'libx11' 'libxcursor' 'libxrandr' 'libxi' 'hicolor-icon-theme')
 optdepends=('blender: background mesh engine for import, joints, remesh and export'
             'xdg-desktop-portal: open/save file dialogs')
 makedepends=('cargo')
