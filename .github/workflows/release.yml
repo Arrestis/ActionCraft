@@ -14,6 +14,7 @@ name: Release
 #
 #   Windows 10/11  x86_64-pc-windows-msvc  i686-pc-windows-msvc  aarch64-pc-windows-msvc  -> .zip
 #   macOS          x86_64-apple-darwin     aarch64-apple-darwin                           -> .tar.gz
+#   macOS universal (lipo -create merges the two above)                                -> .tar.gz
 #   Linux (glibc)  x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu  -> .tar.gz + .deb + .rpm + .AppImage
 # Extras (best effort, never block the release): Windows .msi / -setup.exe / -portable.zip and macOS
 # .dmg (incl. universal) with Blender bundled, and an Arch PKGBUILD.
@@ -52,12 +53,13 @@ env:
     done
     if [[ -z "${RELEASE_TAG:-}" ]]; then echo "Test run: checksums written, nothing published."; exit 0; fi
 
-    # create the release if it's missing (e.g. deleted while this run was going)
-    if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-      echo "Release $RELEASE_TAG not found: creating it as a draft"
-      gh release create "$RELEASE_TAG" --draft --title "ActionCraft $RELEASE_TAG" --notes "Release in progress..." \
-        || gh release view "$RELEASE_TAG" >/dev/null
-    fi
+    # The prepare job made the release. A lookup can fail for a moment, so try again, and never create
+    # one here: that is how v0.7.3 got a second, empty draft (files could even be split across the two).
+    for attempt in 1 2 3 4 5 6; do
+      if gh release view "$RELEASE_TAG" >/dev/null; then break; fi
+      if [[ $attempt == 6 ]]; then echo "::error::release $RELEASE_TAG can't be found; re-run all jobs"; exit 1; fi
+      echo "release lookup failed (attempt $attempt), retrying in 10 s"; sleep 10
+    done
 
     # force-upload: --clobber deletes an existing asset with the same name first, then uploads
     all=()
@@ -234,8 +236,6 @@ jobs:
         include:
           - { target: aarch64-apple-darwin, arch: arm64, core: true }
           - { target: x86_64-apple-darwin, arch: x64, core: true }
-          # installers only: one .app containing both CPU builds
-          - { target: universal-apple-darwin, arch: universal, core: false }
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -290,6 +290,79 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build.sh ${{ matrix.target }}
+          mkdir -p extras
+          mv dist/*.dmg dist/*-app.zip extras/
+      - name: "Extras: checksums and force-upload"
+        if: steps.extras.outcome == 'success'
+        continue-on-error: true
+        run: bash -c "$PUBLISH_ASSETS" publish extras
+
+  # -------------------------------------------------------------------------------------------- macOS universal
+  macos-universal:
+    name: macOS universal (lipo)
+    needs: prepare
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: universal
+      - name: Build the Intel and Apple Silicon slices
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+      - name: Merge with lipo -create and verify with lipo -info
+        run: |
+          set -euo pipefail
+          mkdir -p pkg out
+          cp "target/x86_64-apple-darwin/release/actioncraft" "$RUNNER_TEMP/intel-actioncraft"
+          cp "target/aarch64-apple-darwin/release/actioncraft" "$RUNNER_TEMP/arm64-actioncraft"
+          lipo -create -output "$RUNNER_TEMP/ActionCraft-universal" "$RUNNER_TEMP/intel-actioncraft" "$RUNNER_TEMP/arm64-actioncraft"
+          lipo -info "$RUNNER_TEMP/ActionCraft-universal"
+          codesign --force --sign - "$RUNNER_TEMP/ActionCraft-universal"
+          name="ActionCraft-v$VERSION-macos-universal"
+          mkdir -p "pkg/$name"
+          cp "$RUNNER_TEMP/ActionCraft-universal" "pkg/$name/actioncraft"
+          # check the signed file that ships, not just the merge: both CPUs inside, signature valid
+          lipo -info "pkg/$name/actioncraft"
+          lipo "pkg/$name/actioncraft" -verify_arch x86_64 arm64
+          codesign --verify --strict "pkg/$name/actioncraft"
+          cp LICENSE README.md USER_MANUAL.md "pkg/$name/"
+          tar -C pkg -czf "out/$name.tar.gz" "$name"
+          ls -l out
+      - name: Checksums and force-upload
+        run: bash -c "$PUBLISH_ASSETS" publish out
+      - name: Keep as a workflow artifact (test run)
+        if: env.RELEASE_TAG == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: out
+          retention-days: 7
+
+      # ---- extras: one .app holding both CPU builds (and both Blenders), best effort
+      - name: "Extras: cache the Blender downloads"
+        uses: actions/cache@v4
+        with:
+          path: dist/cache
+          key: blender-4.5-macos-universal
+      - name: "Extras: build the universal .dmg"
+        id: extras
+        continue-on-error: true
+        env:
+          BUNDLE_BLENDER: "1"
+        run: |
+          set -euo pipefail
+          bash scripts/build.sh universal-apple-darwin
           mkdir -p extras
           mv dist/*.dmg dist/*-app.zip extras/
       - name: "Extras: checksums and force-upload"
@@ -453,10 +526,11 @@ jobs:
   # ------------------------------------------------------------------------------------------ Publish
   publish:
     name: Publish release
-    needs: [prepare, windows, macos, linux]
+    needs: [prepare, windows, macos, macos-universal, linux]
     if: >-
       ${{ !cancelled() && needs.prepare.outputs.tag != '' &&
           needs.windows.result == 'success' && needs.macos.result == 'success' &&
+          needs.macos-universal.result == 'success' &&
           needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
     env:
@@ -472,6 +546,7 @@ jobs:
           echo "$assets"
           missing=0
           for f in windows-x64.zip windows-x86.zip windows-arm64.zip macos-x64.tar.gz macos-arm64.tar.gz \
+                   macos-universal.tar.gz \
                    linux-x64.tar.gz linux-x64.deb linux-x64.rpm linux-x64.AppImage \
                    linux-arm64.tar.gz linux-arm64.deb linux-arm64.rpm linux-arm64.AppImage; do
             name="ActionCraft-v$VERSION-$f"

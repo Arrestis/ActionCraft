@@ -7,6 +7,7 @@
 | Windows 11 on ARM (Snapdragon) | `ActionCraft-v{{VERSION}}-windows-arm64.zip` |
 | Mac with Apple Silicon (M1 and newer) | `ActionCraft-v{{VERSION}}-macos-arm64.tar.gz` |
 | Mac with an Intel processor | `ActionCraft-v{{VERSION}}-macos-x64.tar.gz` |
+| Any Mac (Intel or Apple Silicon) | `ActionCraft-v{{VERSION}}-macos-universal.tar.gz` (one file, both kinds of Mac) |
 | Ubuntu, Debian, Mint, Pop!_OS, Zorin | `ActionCraft-v{{VERSION}}-linux-x64.deb` (ARM: `-linux-arm64.deb`) — `sudo apt install ./ActionCraft-…deb` |
 | Fedora, RHEL, openSUSE | `ActionCraft-v{{VERSION}}-linux-x64.rpm` (ARM: `-linux-arm64.rpm`) — `sudo dnf install ./ActionCraft-…rpm` |
 | Any Linux, nothing to install | `ActionCraft-v{{VERSION}}-linux-x64.AppImage` (ARM: `-linux-arm64.AppImage`) — `chmod +x` and run |

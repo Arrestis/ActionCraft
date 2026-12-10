@@ -189,7 +189,7 @@ Download the file for your computer from the [Releases page](https://github.com/
 | **Arch / Manjaro** | `PKGBUILD` | `makepkg -si` in a folder with the PKGBUILD (builds from the tagged source). |
 | **Any Linux, just the program** | `…-linux-x64.tar.gz` / `…-linux-arm64.tar.gz` | Unpack and run `./actioncraft`. |
 
-**Program-only archives** (small, no Blender inside; ActionCraft uses the Blender you already have): `…-windows-x64.zip`, `…-windows-x86.zip`, `…-windows-arm64.zip`, `…-macos-arm64.tar.gz`, `…-macos-x64.tar.gz`, `…-linux-x64.tar.gz` and `…-linux-arm64.tar.gz`. Each holds just the program, `LICENSE`, `README.md` and `USER_MANUAL.md` (Linux adds its desktop entry and icon). The Linux x64 `.deb` and `.AppImage` include Blender 4.5 LTS; the `.rpm` and ARM64 packages use your distribution's Blender.
+**Program-only archives** (small, no Blender inside; ActionCraft uses the Blender you already have): `…-windows-x64.zip`, `…-windows-x86.zip`, `…-windows-arm64.zip`, `…-macos-arm64.tar.gz`, `…-macos-x64.tar.gz`, `…-macos-universal.tar.gz`, `…-linux-x64.tar.gz` and `…-linux-arm64.tar.gz`. Each holds just the program, `LICENSE`, `README.md` and `USER_MANUAL.md` (Linux adds its desktop entry and icon). The Linux x64 `.deb` and `.AppImage` include Blender 4.5 LTS; the `.rpm` and ARM64 packages use your distribution's Blender.
 
 Every file has a matching `.sha256`, and `SHA256SUMS.txt` lists them all (`sha256sum -c SHA256SUMS.txt --ignore-missing`).
 
@@ -235,6 +235,7 @@ To make the installers on your own machine (output goes to `dist/`):
   | `windows-arm64` | `aarch64-pc-windows-msvc` | `windows-latest` (cross-compiled) | `.zip` |
   | `macos-x64` | `x86_64-apple-darwin` | `macos-latest` (cross-compiled) | `.tar.gz` |
   | `macos-arm64` | `aarch64-apple-darwin` | `macos-latest` | `.tar.gz` |
+  | `macos-universal` | `x86_64-apple-darwin` + `aarch64-apple-darwin` (merged with `lipo -create`, verified with `lipo -info`) | `macos-latest` | `.tar.gz` |
   | `linux-x64` | `x86_64-unknown-linux-gnu` | `ubuntu-22.04` | `.tar.gz`, `.deb`, `.rpm`, `.AppImage` |
   | `linux-arm64` | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm` | `.tar.gz`, `.deb`, `.rpm`, `.AppImage` |
 

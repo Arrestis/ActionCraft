@@ -1,10 +1,11 @@
 name: CI
 
-# Builds and tests ActionCraft on Windows, macOS and Linux for every push and pull request,
+# Builds and tests ActionCraft on Windows, macOS and Linux for every branch push and pull request,
 # and checks that the extra Windows CPU targets (32-bit x86, ARM64) and Intel macOS still compile.
 on:
   pull_request:
   push:
+    branches: ["**"]   # not tags: release.yml builds those, and Mac runners are scarce
   workflow_dispatch:
 
 env:
@@ -29,6 +30,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked
       - run: cargo test --locked
+      - name: Intel Mac still compiles (same runner, so it needs no second Mac)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo check --locked --target x86_64-apple-darwin
 
   cross-check:
     name: Compile check (${{ matrix.target }})
@@ -39,7 +45,6 @@ jobs:
         include:
           - { os: windows-latest, target: i686-pc-windows-msvc }
           - { os: windows-latest, target: aarch64-pc-windows-msvc }
-          - { os: macos-latest, target: x86_64-apple-darwin }
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
