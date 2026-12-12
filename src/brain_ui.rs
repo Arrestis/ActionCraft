@@ -34,6 +34,12 @@ impl App {
                 }
                 self.sys = Some(sys);
                 self.sys_rx = None;
+                if self.brain_task.is_none() {
+                    let names: Vec<&str> = brain::unfinished_installs(&self.brain_dir()).iter().map(|a| a.name).collect();
+                    if !names.is_empty() {
+                        self.info(format!("AI Brain: the download of {} didn't finish. Open AI Brain and press Resume to carry on where it stopped.", names.join(", ")));
+                    }
+                }
             }
         }
         let mut finished = None;
@@ -46,6 +52,7 @@ impl App {
                             task.log.remove(0);
                         }
                     }
+                    TaskMsg::Progress(p) => task.progress = p,
                     TaskMsg::Step(i, n, s) => task.step = (i, n, s),
                     TaskMsg::Done(r) => finished = Some((task.agent, task.kind, r)),
                 }
@@ -56,6 +63,10 @@ impl App {
             self.brain_task = None;
             match (kind, r) {
                 ("install", Ok(_)) => self.good(format!("AI Brain: {name} is installed. Pick it and press 'Make 3D model from pictures'.")),
+                ("install", Err(e)) => {
+                    self.brain_open = true;
+                    self.warn(format!("AI Brain ({name}) download paused: {e}"));
+                }
                 ("setup", Ok(_)) => {
                     self.good(format!("AI Brain: {agent} installed. Checking the PC again…"));
                     self.recheck_system();
@@ -228,6 +239,7 @@ impl App {
                 ui.label(RichText::new("Used by 'Scan Anatomy & Suggest Joints' in the Cut and Add Joints steps. Without them, ActionCraft still scans with its built-in and Blender cross-section scanners.").size(12.5));
             }
             let installed = brain::is_installed(&dir, spec.id);
+            let unfinished = !installed && brain::has_unfinished_install(&dir, spec.id) && self.brain_task.as_ref().map(|t| t.agent != spec.id).unwrap_or(true);
             let fit = brain::fit(spec, &sys);
             let (badge, col) = match fit {
                 FitLevel::Great => ("Runs well here", OK),
@@ -256,6 +268,8 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if installed {
                             ui.label(RichText::new("✔ Installed").color(OK));
+                        } else if unfinished {
+                            ui.label(RichText::new("⏸ Download unfinished").color(WARN));
                         }
                         ui.label(RichText::new(badge).color(col));
                     });
@@ -278,17 +292,29 @@ impl App {
                 );
                 ui.horizontal(|ui| {
                     let can = !busy && ready_tools && fit != FitLevel::WrongOs;
-                    let label = if installed { "↻ Repair / update" } else { "⬇ Download & install" };
+                    let label = if installed {
+                        "↻ Repair / update"
+                    } else if unfinished {
+                        "⟳ Resume download"
+                    } else {
+                        "⬇ Download & install"
+                    };
                     let r = ui.add_enabled(can, egui::Button::new(label));
-                    let r = if !ready_tools { r.on_disabled_hover_text("Install Python and Git first (buttons above)") } else { r };
+                    let r = if !ready_tools {
+                        r.on_disabled_hover_text("Install Python and Git first (buttons above)")
+                    } else if unfinished {
+                        r.on_hover_text("Carries on where the download stopped: finished steps are skipped and part-downloaded files are kept.")
+                    } else {
+                        r
+                    };
                     if r.clicked() {
                         self.brain_agent = spec.id;
                         self.config.brain_agent = Some(spec.id.to_string());
                         self.config.save();
-                        self.brain_task = Some(brain::start_install(spec, &sys, &dir, self.hf_token()));
-                        self.info(format!("AI Brain: downloading {}…", spec.name));
+                        self.brain_task = Some(brain::start_install(spec, &sys, &dir, self.hf_token(), installed));
+                        self.info(format!("AI Brain: {} {}…", if unfinished { "resuming the download of" } else { "downloading" }, spec.name));
                     }
-                    if installed {
+                    if installed || unfinished {
                         let size = brain::folder_size_gb(&dir.join(spec.id));
                         if ui.add_enabled(!busy, egui::Button::new(format!("🗑 Remove ({size:.1} GB)"))).clicked() {
                             match std::fs::remove_dir_all(dir.join(spec.id)) {
@@ -320,6 +346,16 @@ impl App {
             });
             if *n > 0 {
                 ui.add(egui::ProgressBar::new((*i as f32 - 0.5).max(0.0) / *n as f32).desired_width(ui.available_width()));
+            }
+            if !task.progress.is_empty() {
+                ui.label(RichText::new(&task.progress).monospace().size(11.5).color(Color32::from_rgb(255, 205, 120)));
+            }
+            if task.kind == "install" {
+                ui.label(
+                    RichText::new("Safe to cancel or close ActionCraft: the download carries on from where it stopped next time (press Resume). Drops in the connection are retried by themselves.")
+                        .size(11.0)
+                        .color(Color32::from_gray(150)),
+                );
             }
             egui::ScrollArea::vertical().id_salt("brainlog").max_height(160.0).stick_to_bottom(true).show(ui, |ui| {
                 for l in task.log.iter().rev().take(200).rev() {

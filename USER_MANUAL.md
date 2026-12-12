@@ -96,6 +96,7 @@ Click **📷 1. Pics to 3D**. You have three ways to get a 3D figure.
 2. Click **💡 AI Brain** in the top bar. It checks your computer (graphics card, memory, disk space) and shows which free AI agents will run well on it.
 3. If it asks for **Python 3.11** or **Git**, click their **Install** buttons first.
 4. Pick an agent marked **Runs well here** and click its download button. Agents are big (several GB), so you can choose where they're stored. You only download each one once.
+   - **If the download stops** (the internet drops, you cancel, or ActionCraft or the computer closes), nothing is lost. A dropped or stuck connection is retried by itself. Otherwise the agent shows **⏸ Download unfinished**: click **⟳ Resume download** and it carries on where it stopped, skipping the steps already done and keeping the part-downloaded files. The line under the step shows how much has arrived and how fast.
 5. Click **Make 3D model from pictures**. When it's done, the model appears in the view, scaled to 140 mm.
 
 > **Note:** AI agents work best with an NVIDIA graphics card. Without one, pick a "light" agent; it runs more slowly on the processor. If an agent is bigger than your graphics card, open **Graphics memory and RAM** in the AI Brain window and choose **Share graphics card + RAM**: the parts it isn't using wait in RAM, so bigger models run (more slowly). **Auto** does this by itself when needed. Models are always made at full quality, never simplified.

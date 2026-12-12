@@ -4,7 +4,6 @@
 //!
 //! Each agent lives in its own folder:  <brain dir>/<id>/{src, venv, run_actioncraft.py, installed.json}
 
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -461,9 +460,24 @@ pub fn folder_size_gb(dir: &Path) -> f32 {
 }
 
 // ---------------------------------------------------------------- tasks
+//
+// Downloads are restartable:
+//  * every install step is remembered in install_progress.json, so pressing Resume (or reopening
+//    ActionCraft after it was closed mid-download) carries on from the unfinished step;
+//  * model weights resume from the partly-downloaded files Hugging Face keeps (*.incomplete);
+//  * a step that fails or stops moving is retried by itself, with a pause between tries;
+//  * helper programs are stopped (with everything they started) on Cancel and when ActionCraft
+//    closes, and a helper left running by a crash is stopped before a new download begins, so it
+//    can't hold the download locks and make the next try hang.
+
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 pub enum TaskMsg {
     Log(String),
+    /// A line that updates in place (download bars): shown under the step, not added to the log.
+    Progress(String),
     Step(usize, usize, String),
     Done(Result<Option<PathBuf>, String>),
 }
@@ -475,55 +489,251 @@ pub struct Task {
     pub child: Arc<Mutex<Option<Child>>>,
     pub cancel: Arc<Mutex<bool>>,
     pub log: Vec<String>,
+    pub progress: String,
     pub step: (usize, usize, String),
-    pub started: std::time::Instant,
+    pub started: Instant,
 }
 
 impl Task {
     pub fn cancel(&self) {
         *self.cancel.lock().unwrap() = true;
         if let Some(c) = self.child.lock().unwrap().as_mut() {
-            let _ = c.kill();
+            kill_tree(c);
         }
     }
 }
 
-/// Run a program, streaming its output lines; returns the RESULT path if printed.
-fn run_streaming(tx: &Sender<TaskMsg>, child_slot: &Arc<Mutex<Option<Child>>>, mut cmd: Command) -> Result<Option<PathBuf>, String> {
-    tx.send(TaskMsg::Log(format!("> {:?}", cmd))).ok();
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Helper programs running right now (so they can be stopped when ActionCraft closes).
+static LIVE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn kill_pid_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = quiet(Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"])).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+    #[cfg(unix)]
+    {
+        // helpers start in their own process group, so this stops everything they started too
+        let _ = Command::new("kill").args(["-s", "KILL", "--", &format!("-{pid}")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let _ = Command::new("kill").args(["-s", "KILL", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
+fn kill_tree(c: &mut Child) {
+    kill_pid_tree(c.id());
+    let _ = c.kill();
+}
+
+/// Stop every helper program (called when ActionCraft closes).
+pub fn stop_all_helpers() {
+    let pids: Vec<u32> = std::mem::take(&mut *LIVE.lock().unwrap());
+    for p in pids {
+        kill_pid_tree(p);
+    }
+}
+
+fn pid_file(dir: &Path) -> PathBuf {
+    dir.join("download.pid")
+}
+
+/// Is this process one of our download helpers (Python, pip or git) and still running?
+fn is_helper_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    let out = quiet(Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])).output();
+    #[cfg(not(windows))]
+    let out = Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output();
+    match out {
+        Ok(o) => {
+            let s = String::from_utf8_lossy(&o.stdout).to_lowercase();
+            s.contains("python") || s.contains("git") || s.contains("pip")
+        }
+        Err(_) => false,
+    }
+}
+
+/// A download left running when ActionCraft closed or crashed would keep the download locks and make
+/// the next try wait forever: stop it first.
+fn stop_leftover(dir: &Path, tx: &Sender<TaskMsg>) {
+    let f = pid_file(dir);
+    let Ok(s) = std::fs::read_to_string(&f) else { return };
+    let _ = std::fs::remove_file(&f);
+    for pid in s.split_whitespace().filter_map(|p| p.parse::<u32>().ok()) {
+        if is_helper_alive(pid) {
+            tx.send(TaskMsg::Log(format!("Stopping a download left running from last time (process {pid})…"))).ok();
+            kill_pid_tree(pid);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+struct RunErr {
+    msg: String,
+    /// stopped making progress (killed by a watchdog): always worth another try
+    stalled: bool,
+    code: Option<i32>,
+}
+
+fn clip(s: &str) -> String {
+    const MAX: usize = 400;
+    if s.len() <= MAX {
+        return s.to_string();
+    }
+    let mut end = MAX;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+/// Read a helper's output as raw bytes. Lines end at '\n'; text ended by '\r' is a progress bar that
+/// redraws itself and goes to `Progress`. Reading never stops on odd characters, so the helper can
+/// never block on a full pipe (which used to freeze downloads), and a progress bar can never grow
+/// into one enormous line (which used to freeze the window).
+fn spawn_reader(r: impl Read + Send + 'static, tx: Sender<TaskMsg>, last: Arc<AtomicU64>, t0: Instant) -> std::thread::JoinHandle<(Option<PathBuf>, Vec<String>)> {
+    std::thread::spawn(move || {
+        let mut r = r;
+        let mut buf = [0u8; 8192];
+        let mut line: Vec<u8> = Vec::new();
+        let mut result = None;
+        let mut tail: Vec<String> = Vec::new();
+        let emit = |bytes: &[u8], progress: bool, result: &mut Option<PathBuf>, tail: &mut Vec<String>| {
+            let text = String::from_utf8_lossy(bytes);
+            let text = text.trim();
+            if text.is_empty() {
+                return;
+            }
+            if let Some(p) = text.strip_prefix("RESULT ") {
+                *result = Some(PathBuf::from(p.trim()));
+            }
+            if let Some(p) = text.strip_prefix("PROGRESS ") {
+                tx.send(TaskMsg::Progress(clip(p))).ok();
+            } else if progress {
+                tx.send(TaskMsg::Progress(clip(text))).ok();
+            } else {
+                tail.push(clip(text));
+                if tail.len() > 8 {
+                    tail.remove(0);
+                }
+                tx.send(TaskMsg::Log(clip(text))).ok();
+            }
+        };
+        loop {
+            let n = match r.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            last.store(t0.elapsed().as_millis() as u64, Ordering::Relaxed);
+            for &b in &buf[..n] {
+                match b {
+                    b'\n' => {
+                        emit(&line, false, &mut result, &mut tail);
+                        line.clear();
+                    }
+                    b'\r' => {
+                        emit(&line, true, &mut result, &mut tail);
+                        line.clear();
+                    }
+                    _ => {
+                        if line.len() < 64 * 1024 {
+                            line.push(b);
+                        }
+                    }
+                }
+            }
+        }
+        emit(&line, false, &mut result, &mut tail);
+        (result, tail)
+    })
+}
+
+/// Run a helper program, streaming its output. `idle`: stop it if it prints nothing for that long.
+fn run_cmd(tx: &Sender<TaskMsg>, child_slot: &Arc<Mutex<Option<Child>>>, mut cmd: Command, idle: Option<Duration>, pidf: Option<&Path>) -> Result<Option<PathBuf>, RunErr> {
+    let fail = |msg: String| RunErr { msg, stalled: false, code: None };
+    tx.send(TaskMsg::Log(clip(&format!("> {:?}", cmd)))).ok();
     quiet(&mut cmd).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
-    cmd.env("PYTHONUNBUFFERED", "1").env("PYTHONIOENCODING", "utf-8");
-    let mut child = cmd.spawn().map_err(|e| format!("could not start: {e}"))?;
+    cmd.env("PYTHONUNBUFFERED", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        // pip: retry dropped connections and resume big downloads (PyTorch is several GB)
+        .env("PIP_RETRIES", "10")
+        .env("PIP_TIMEOUT", "60")
+        .env("PIP_RESUME_RETRIES", "20")
+        .env("PIP_NO_INPUT", "1")
+        .env("PIP_DISABLE_PIP_VERSION_CHECK", "1")
+        // git: never wait for a password prompt; give up on a dead connection so it can be retried
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
+        .env("GIT_HTTP_LOW_SPEED_TIME", "90")
+        // Hugging Face: plain resumable downloads (the newer Xet downloader can hang on some PCs)
+        .env("HF_HUB_DISABLE_XET", "1")
+        .env("HF_HUB_DOWNLOAD_TIMEOUT", "60")
+        .env("HF_HUB_ETAG_TIMEOUT", "30");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().map_err(|e| fail(format!("could not start: {e}")))?;
+    let pid = child.id();
+    LIVE.lock().unwrap().push(pid);
+    if let Some(f) = pidf {
+        let _ = std::fs::write(f, pid.to_string());
+    }
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
     *child_slot.lock().unwrap() = Some(child);
-    let tx2 = tx.clone();
-    let err_thread = std::thread::spawn(move || {
-        let mut tail = Vec::new();
-        for line in BufReader::new(err).lines().map_while(Result::ok) {
-            tail.push(line.clone());
-            if tail.len() > 8 {
-                tail.remove(0);
+
+    let t0 = Instant::now();
+    let last = Arc::new(AtomicU64::new(0));
+    let ho = spawn_reader(out, tx.clone(), last.clone(), t0);
+    let he = spawn_reader(err, tx.clone(), last.clone(), t0);
+    let done = Arc::new(AtomicBool::new(false));
+    let stalled = Arc::new(AtomicBool::new(false));
+    if let Some(limit) = idle {
+        let (done, stalled, last, slot) = (done.clone(), stalled.clone(), last.clone(), child_slot.clone());
+        std::thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(2));
+                let quiet_ms = (t0.elapsed().as_millis() as u64).saturating_sub(last.load(Ordering::Relaxed));
+                if quiet_ms > limit.as_millis() as u64 && !done.load(Ordering::Relaxed) {
+                    stalled.store(true, Ordering::Relaxed);
+                    kill_pid_tree(pid);
+                    if let Some(c) = slot.lock().unwrap().as_mut() {
+                        let _ = c.kill();
+                    }
+                    break;
+                }
             }
-            tx2.send(TaskMsg::Log(line)).ok();
-        }
-        tail
-    });
-    let mut result = None;
-    for line in BufReader::new(out).lines().map_while(Result::ok) {
-        if let Some(p) = line.strip_prefix("RESULT ") {
-            result = Some(PathBuf::from(p.trim()));
-        }
-        tx.send(TaskMsg::Log(line)).ok();
+        });
     }
-    let tail = err_thread.join().unwrap_or_default();
+    let (result, _) = ho.join().unwrap_or((None, Vec::new()));
+    let (_, tail) = he.join().unwrap_or((None, Vec::new()));
     let status = child_slot.lock().unwrap().take().map(|mut c| c.wait());
+    done.store(true, Ordering::Relaxed);
+    LIVE.lock().unwrap().retain(|p| *p != pid);
+    if let Some(f) = pidf {
+        let _ = std::fs::remove_file(f);
+    }
+    let was_stalled = stalled.load(Ordering::Relaxed);
     match status {
         Some(Ok(s)) if s.success() => Ok(result),
-        Some(Ok(s)) => Err(format!("stopped with {s}. {}", tail.last().cloned().unwrap_or_default())),
-        Some(Err(e)) => Err(e.to_string()),
-        None => Err("cancelled".into()),
+        _ if was_stalled => Err(RunErr { msg: format!("nothing happened for {} minutes, so it was restarted", idle.map(|d| d.as_secs() / 60).unwrap_or(0)), stalled: true, code: None }),
+        // 75: our model downloader saw the download stop moving and quit so it can be resumed
+        Some(Ok(s)) if s.code() == Some(75) => Err(RunErr { msg: "the download stopped moving".into(), stalled: true, code: Some(75) }),
+        Some(Ok(s)) => Err(RunErr { msg: format!("stopped with {s}. {}", tail.last().cloned().unwrap_or_default()), stalled: false, code: s.code() }),
+        Some(Err(e)) => Err(fail(e.to_string())),
+        None => Err(fail("cancelled".into())),
     }
+}
+
+/// Run a program, streaming its output lines; returns the RESULT path if printed.
+fn run_streaming(tx: &Sender<TaskMsg>, child_slot: &Arc<Mutex<Option<Child>>>, cmd: Command) -> Result<Option<PathBuf>, String> {
+    run_cmd(tx, child_slot, cmd, None, None).map_err(|e| e.msg)
 }
 
 fn spawn_task(agent: &'static str, kind: &'static str, work: impl FnOnce(&Sender<TaskMsg>, &Arc<Mutex<Option<Child>>>, &Arc<Mutex<bool>>) -> Result<Option<PathBuf>, String> + Send + 'static) -> Task {
@@ -535,76 +745,331 @@ fn spawn_task(agent: &'static str, kind: &'static str, work: impl FnOnce(&Sender
         let r = work(&tx, &c2, &k2);
         tx.send(TaskMsg::Done(r)).ok();
     });
-    Task { agent, kind, rx, child, cancel, log: Vec::new(), step: (0, 0, String::new()), started: std::time::Instant::now() }
+    Task { agent, kind, rx, child, cancel, log: Vec::new(), progress: String::new(), step: (0, 0, String::new()), started: Instant::now() }
 }
 
-/// Download and install an agent: source code, private Python environment, PyTorch, requirements, weights.
-pub fn start_install(spec: &'static AgentSpec, sys: &SystemInfo, brain_dir: &Path, hf_token: Option<String>) -> Task {
+// ---------------------------------------------------------------- restartable install
+
+const PROGRESS_FILE: &str = "install_progress.json";
+
+fn load_done(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join(PROGRESS_FILE)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn mark_done(dir: &Path, key: &str) {
+    let mut done = load_done(dir);
+    if !done.iter().any(|k| k == key) {
+        done.push(key.to_string());
+    }
+    let _ = std::fs::write(dir.join(PROGRESS_FILE), serde_json::to_string(&done).unwrap_or_default());
+}
+
+/// A download that was started but never finished (cancelled, failed, or ActionCraft closed).
+pub fn has_unfinished_install(dir: &Path, id: &str) -> bool {
+    !is_installed(dir, id) && dir.join(id).is_dir()
+}
+
+/// Agents with an unfinished download, for the "carry on" reminder at start-up.
+pub fn unfinished_installs(dir: &Path) -> Vec<&'static AgentSpec> {
+    AGENTS.iter().filter(|a| has_unfinished_install(dir, a.id)).collect()
+}
+
+/// The model downloader: retries by itself, resumes partly-downloaded files, reports how much has
+/// arrived, and quits with code 75 when the download stops moving so ActionCraft restarts it.
+const FETCH_PY: &str = r#"import os, sys, time, threading
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
+os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "30")
+STALL = int(os.environ.get("AC_STALL_SECONDS", "240"))
+CODE = os.environ["AC_PREFETCH"]
+CACHE = None
+try:
+    import huggingface_hub as hh
+    from huggingface_hub import constants
+    CACHE = constants.HF_HUB_CACHE
+    _orig = hh.snapshot_download
+    def _snap(*a, **k):
+        k.setdefault("max_workers", 4)  # fewer parallel files: steadier on slow or flaky internet
+        return _orig(*a, **k)
+    hh.snapshot_download = _snap
+except Exception as e:
+    print("huggingface_hub not ready:", e, flush=True)
+
+def downloaded():
+    total = 0
+    if CACHE and os.path.isdir(CACHE):
+        for root, dirs, files in os.walk(CACHE):
+            if os.path.basename(root) != "blobs":
+                continue
+            for f in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    pass
+    return total
+
+state = {"busy": True}
+def watch():
+    if not CACHE:
+        return
+    start = last = downloaded()
+    moved = time.time()
+    while state["busy"]:
+        time.sleep(5)
+        now = downloaded()
+        if now != last:
+            moved = time.time()
+        rate = max(now - last, 0) / 5.0
+        last = now
+        print("PROGRESS Downloaded %.2f GB so far this time · %.1f MB/s" % ((now - start) / 1e9, rate / 1e6), flush=True)
+        if state["busy"] and time.time() - moved > STALL:
+            print("The download stopped moving for %d s - restarting it (finished parts are kept)" % STALL, flush=True)
+            os._exit(75)
+threading.Thread(target=watch, daemon=True).start()
+
+FATAL = ("Gated", "RepositoryNotFound", "401", "403", "Unauthorized", "Forbidden", "No space left", "ModuleNotFoundError")
+TRIES = 5
+for attempt in range(1, TRIES + 1):
+    try:
+        exec(compile(CODE, "prefetch", "exec"), {"__name__": "__ac_prefetch__"})
+        state["busy"] = False
+        print("The AI model is fully downloaded.", flush=True)
+        sys.exit(0)
+    except SystemExit:
+        raise
+    except BaseException as e:
+        text = type(e).__name__ + ": " + str(e)
+        if isinstance(e, KeyboardInterrupt) or any(f in text for f in FATAL):
+            state["busy"] = False
+            print("Download refused:", text, flush=True)
+            if any(f in text for f in ("Gated", "401", "403")):
+                print("This model needs a free Hugging Face account: accept its licence on huggingface.co and paste your token in the AI Brain window.", flush=True)
+            sys.exit(2)
+        print("Download interrupted (try %d of %d): %s" % (attempt, TRIES, text), flush=True)
+        time.sleep(min(60, 10 * attempt))
+state["busy"] = False
+print("The download kept failing - check the internet connection, then press Resume.", flush=True)
+sys.exit(1)
+"#;
+
+struct Step {
+    key: &'static str,
+    label: String,
+    make: Box<dyn Fn() -> Command + Send>,
+    tries: u32,
+    idle: Option<Duration>,
+    /// run every time (it checks what's already there itself)
+    always: bool,
+    /// tidy up before each try (e.g. remove a half-finished code download)
+    before: Option<Box<dyn Fn() + Send>>,
+}
+
+fn cancelled(cancel: &Arc<Mutex<bool>>) -> bool {
+    *cancel.lock().unwrap()
+}
+
+/// Run one step, trying again by itself when it fails or stops moving.
+fn run_step(tx: &Sender<TaskMsg>, child: &Arc<Mutex<Option<Child>>>, cancel: &Arc<Mutex<bool>>, step: &Step, pidf: &Path) -> Result<(), String> {
+    let mut attempt = 1;
+    loop {
+        if cancelled(cancel) {
+            return Err("cancelled - press Resume to carry on from here".into());
+        }
+        if let Some(b) = &step.before {
+            b();
+        }
+        let e = match run_cmd(tx, child, (step.make)(), step.idle, Some(pidf)) {
+            Ok(_) => return Ok(()),
+            Err(e) => e,
+        };
+        if cancelled(cancel) {
+            return Err("cancelled - press Resume to carry on from here".into());
+        }
+        // code 2: refused (login needed, wrong option): another try won't help
+        if attempt >= step.tries || (e.code == Some(2) && !e.stalled) {
+            return Err(format!("{}: {} (tried {attempt} time{}). Finished parts are kept: press Resume to carry on.", step.label, e.msg, if attempt == 1 { "" } else { "s" }));
+        }
+        let wait = if e.stalled { 5 } else { (10 * attempt as u64).min(60) };
+        tx.send(TaskMsg::Log(format!("⚠ {}: {} - trying again in {wait} s (try {} of {}). Finished parts are kept.", step.label, e.msg, attempt + 1, step.tries))).ok();
+        tx.send(TaskMsg::Progress(format!("Waiting {wait} s before trying again…"))).ok();
+        for _ in 0..wait {
+            if cancelled(cancel) {
+                return Err("cancelled - press Resume to carry on from here".into());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        tx.send(TaskMsg::Progress(String::new())).ok();
+        attempt += 1;
+    }
+}
+
+fn command_ok(cmd: &mut Command) -> bool {
+    quiet(cmd).stdout(Stdio::null()).stderr(Stdio::null()).stdin(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Download and install an agent: source code, private Python environment, PyTorch, requirements,
+/// weights. Restartable: finished steps are skipped and the model download resumes. `repair` runs
+/// every step again (they still reuse what's already downloaded).
+pub fn start_install(spec: &'static AgentSpec, sys: &SystemInfo, brain_dir: &Path, hf_token: Option<String>, repair: bool) -> Task {
     let dir = brain_dir.join(spec.id);
     let python = sys.python.clone();
     let cuda = sys.vram_gb.is_some();
     spawn_task(spec.id, "install", move |tx, child, cancel| {
         let (py, _) = python.ok_or("Python 3.10 or 3.11 is needed. Install it from python.org, then press Check again.")?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        stop_leftover(&dir, tx);
+        if repair {
+            let _ = std::fs::remove_file(dir.join(PROGRESS_FILE));
+        }
+        let mut done = load_done(&dir);
         let src = dir.join("src");
         let vpy = venv_python(&dir);
-        let mut steps: Vec<(String, Command)> = Vec::new();
-        if !src.join(".git").exists() {
-            let mut c = Command::new("git");
-            c.args(["clone", "--depth", "1", spec.git]).arg(&src);
-            steps.push(("Downloading the agent's code".into(), c));
+
+        // a code download cut off half-way can't be continued by git: start that part again
+        let src_ok = src.join(".git").exists() && command_ok(Command::new("git").arg("-C").arg(&src).args(["rev-parse", "HEAD"]));
+        if !src_ok && src.exists() {
+            tx.send(TaskMsg::Log("The agent's code download was unfinished - fetching it again.".into())).ok();
+            let _ = std::fs::remove_dir_all(&src);
         }
-        if !vpy.exists() {
-            let mut c = Command::new(&py[0]);
-            c.args(&py[1..]).args(["-m", "venv"]).arg(dir.join("venv"));
-            steps.push(("Making a private Python environment".into(), c));
+        // a private Python environment cut off half-way is rebuilt, and everything that goes in it
+        let venv_ok = vpy.exists() && command_ok(Command::new(&vpy).args(["-c", "import pip"]));
+        if !venv_ok {
+            done.retain(|k| k == "code");
         }
-        let pip = |args: &[&str]| {
-            let mut c = Command::new(&vpy);
-            c.args(["-m", "pip", "install", "--disable-pip-version-check"]).args(args);
-            c
+
+        let mut steps: Vec<Step> = Vec::new();
+        if !src_ok {
+            let (src1, src2) = (src.clone(), src.clone());
+            steps.push(Step {
+                key: "code",
+                label: "Downloading the agent's code".into(),
+                make: Box::new(move || {
+                    let mut c = Command::new("git");
+                    c.args(["clone", "--depth", "1", "--progress", spec.git]).arg(&src1);
+                    c
+                }),
+                tries: 4,
+                idle: Some(Duration::from_secs(10 * 60)),
+                always: true,
+                before: Some(Box::new(move || {
+                    if src2.exists() {
+                        let _ = std::fs::remove_dir_all(&src2);
+                    }
+                })),
+            });
+        }
+        if !venv_ok {
+            let (py, venv) = (py.clone(), dir.join("venv"));
+            steps.push(Step {
+                key: "venv",
+                label: "Making a private Python environment".into(),
+                make: Box::new(move || {
+                    let mut c = Command::new(&py[0]);
+                    c.args(&py[1..]).args(["-m", "venv", "--clear"]).arg(&venv);
+                    c
+                }),
+                tries: 2,
+                idle: None,
+                always: true,
+                before: None,
+            });
+        }
+        let pip = |args: Vec<String>, cwd: Option<PathBuf>| -> Box<dyn Fn() -> Command + Send> {
+            let vpy = vpy.clone();
+            Box::new(move || {
+                let mut c = Command::new(&vpy);
+                c.args(["-m", "pip", "install", "--disable-pip-version-check"]).args(&args);
+                if let Some(d) = &cwd {
+                    c.current_dir(d);
+                }
+                c
+            })
         };
-        steps.push(("Updating the installer".into(), pip(&["--upgrade", "pip", "wheel", "setuptools"])));
-        let torch = if cuda {
-            pip(&["torch", "torchvision", "--index-url", "https://download.pytorch.org/whl/cu124"])
-        } else {
-            pip(&["torch", "torchvision"])
-        };
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        steps.push(Step { key: "pip", label: "Updating the installer".into(), make: pip(v(&["--upgrade", "pip", "wheel", "setuptools"]), None), tries: 3, idle: None, always: false, before: None });
         if spec.needs_torch {
-            steps.push((format!("Downloading PyTorch ({})", if cuda { "graphics card" } else { "processor only" }), torch));
+            let args = if cuda { v(&["torch", "torchvision", "--index-url", "https://download.pytorch.org/whl/cu124"]) } else { v(&["torch", "torchvision"]) };
+            steps.push(Step {
+                key: "torch",
+                label: format!("Downloading PyTorch ({})", if cuda { "graphics card" } else { "processor only" }),
+                make: pip(args, None),
+                tries: 4,
+                idle: None,
+                always: false,
+                before: None,
+            });
         }
         if spec.platform == Platform::LinuxOnly {
-            let mut c = Command::new("bash");
-            c.arg(src.join("setup.sh")).args(["--basic", "--xformers", "--spconv", "--mipgaussian", "--kaolin", "--nvdiffrast"]).current_dir(&src);
-            c.env("PATH", format!("{}:{}", vpy.parent().unwrap().display(), std::env::var("PATH").unwrap_or_default()));
-            steps.push(("Running the agent's own setup".into(), c));
+            let (src, vpy) = (src.clone(), vpy.clone());
+            steps.push(Step {
+                key: "setup",
+                label: "Running the agent's own setup".into(),
+                make: Box::new(move || {
+                    let mut c = Command::new("bash");
+                    c.arg(src.join("setup.sh")).args(["--basic", "--xformers", "--spconv", "--mipgaussian", "--kaolin", "--nvdiffrast"]).current_dir(&src);
+                    c.env("PATH", format!("{}:{}", vpy.parent().unwrap().display(), std::env::var("PATH").unwrap_or_default()));
+                    c
+                }),
+                tries: 2,
+                idle: None,
+                always: false,
+                before: None,
+            });
         } else {
-            let mut c = Command::new(&vpy);
-            c.args(["-c", "import os, subprocess, sys
+            let (src, vpy) = (src.clone(), vpy.clone());
+            steps.push(Step {
+                key: "requirements",
+                label: "Installing the agent's parts".into(),
+                make: Box::new(move || {
+                    let mut c = Command::new(&vpy);
+                    c.args(["-c", "import os, subprocess, sys
 if os.path.exists('requirements.txt'): subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-r', 'requirements.txt'])
 else: print('no requirements.txt')"]).current_dir(&src);
-            steps.push(("Installing the agent's parts".into(), c));
+                    c
+                }),
+                tries: 3,
+                idle: None,
+                always: false,
+                before: None,
+            });
         }
         let mut extra: Vec<String> = spec.pip_extra.iter().map(|s| s.replace("{src}", &src.to_string_lossy())).collect();
         extra.push("huggingface_hub".into());
-        let refs: Vec<&str> = extra.iter().map(|s| s.as_str()).collect();
-        let mut c = pip(&refs);
-        c.current_dir(&src);
-        steps.push(("Installing extras".into(), c));
-        let mut c = Command::new(&vpy);
-        c.args(["-c", spec.prefetch]);
-        if let Some(t) = &hf_token {
-            c.env("HF_TOKEN", t);
+        steps.push(Step { key: "extras", label: "Installing extras".into(), make: pip(extra, Some(src.clone())), tries: 3, idle: None, always: false, before: None });
+        {
+            let (vpy, fetch, token) = (vpy.clone(), dir.join("ac_fetch.py"), hf_token.clone());
+            steps.push(Step {
+                key: "model",
+                label: format!("Downloading the AI model (about {:.0} GB)", spec.download_gb),
+                make: Box::new(move || {
+                    let mut c = Command::new(&vpy);
+                    c.arg(&fetch).env("AC_PREFETCH", spec.prefetch);
+                    if let Some(t) = &token {
+                        c.env("HF_TOKEN", t);
+                    }
+                    c
+                }),
+                tries: 8,
+                // the downloader reports every 5 s; silence for this long means it has hung
+                idle: Some(Duration::from_secs(6 * 60)),
+                always: true,
+                before: None,
+            });
         }
-        steps.push((format!("Downloading the AI model (about {:.0} GB)", spec.download_gb), c));
+        std::fs::write(dir.join("ac_fetch.py"), FETCH_PY).map_err(|e| e.to_string())?;
 
-        let n = steps.len();
-        for (i, (label, cmd)) in steps.into_iter().enumerate() {
-            if *cancel.lock().unwrap() {
-                return Err("cancelled".into());
-            }
-            tx.send(TaskMsg::Step(i + 1, n, label.clone())).ok();
-            run_streaming(tx, child, cmd).map_err(|e| format!("{label}: {e}"))?;
+        let skipped: Vec<String> = steps.iter().filter(|s| !s.always && done.iter().any(|k| k == s.key)).map(|s| s.label.clone()).collect();
+        if !skipped.is_empty() {
+            tx.send(TaskMsg::Log(format!("Carrying on from last time. Already done: {}.", skipped.join(", ")))).ok();
+        }
+        let todo: Vec<Step> = steps.into_iter().filter(|s| s.always || !done.iter().any(|k| k == s.key)).collect();
+        let n = todo.len();
+        let pidf = pid_file(&dir);
+        for (i, step) in todo.iter().enumerate() {
+            tx.send(TaskMsg::Step(i + 1, n, step.label.clone())).ok();
+            tx.send(TaskMsg::Progress(String::new())).ok();
+            run_step(tx, child, cancel, step, &pidf)?;
+            mark_done(&dir, step.key);
         }
         std::fs::write(dir.join("run_actioncraft.py"), format!("{RUN_HEADER}{}", spec.runner)).map_err(|e| e.to_string())?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -719,5 +1184,86 @@ pub fn system_ram_gb() -> Option<f32> {
         let s = std::fs::read_to_string("/proc/meminfo").ok()?;
         let kb: f64 = s.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?;
         Some((kb / 1048576.0) as f32)
+    }
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    #[test]
+    fn progress_bars_stay_out_of_the_log_and_bad_bytes_never_stop_reading() {
+        let (tx, rx) = channel();
+        let data: Vec<u8> = b"\rbar 1%\rbar 50%\rbar 100%\nhello \xff\xfe world\nPROGRESS 1.00 GB\nRESULT C:/x/mesh.glb\nlast".to_vec();
+        let h = spawn_reader(std::io::Cursor::new(data), tx, Arc::new(AtomicU64::new(0)), Instant::now());
+        let (result, tail) = h.join().unwrap();
+        let msgs: Vec<TaskMsg> = rx.try_iter().collect();
+        let logs: Vec<String> = msgs.iter().filter_map(|m| if let TaskMsg::Log(l) = m { Some(l.clone()) } else { None }).collect();
+        let progress: Vec<String> = msgs.iter().filter_map(|m| if let TaskMsg::Progress(p) = m { Some(p.clone()) } else { None }).collect();
+        assert_eq!(progress, vec!["bar 1%", "bar 50%", "1.00 GB"]);
+        assert_eq!(logs.len(), 4, "{logs:?}");
+        assert!(logs[1].starts_with("hello") && logs[1].ends_with("world"));
+        assert_eq!(logs[3], "last");
+        assert_eq!(result, Some(PathBuf::from("C:/x/mesh.glb")));
+        assert_eq!(tail.last().map(|s| s.as_str()), Some("last"));
+    }
+
+    #[test]
+    fn a_huge_progress_line_is_clipped() {
+        let s = "x".repeat(100_000);
+        assert!(clip(&s).len() < 500);
+    }
+
+    #[test]
+    fn a_failing_step_is_retried_and_finished_steps_are_remembered() {
+        let dir = std::env::temp_dir().join(format!("ac-retry-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("tried-once");
+        let m2 = marker.clone();
+        // fails the first time (creates the marker), succeeds the second time
+        let step = Step {
+            key: "flaky",
+            label: "Flaky step".into(),
+            make: Box::new(move || {
+                let mut c = if cfg!(windows) { Command::new("powershell") } else { Command::new("sh") };
+                let p = m2.to_string_lossy().to_string();
+                if cfg!(windows) {
+                    c.args(["-NoProfile", "-Command", &format!("if (Test-Path '{p}') {{ exit 0 }} else {{ Set-Content -Path '{p}' -Value first; exit 1 }}")]);
+                } else {
+                    c.args(["-c", &format!("if [ -f '{p}' ]; then exit 0; else echo first > '{p}'; exit 1; fi")]);
+                }
+                c
+            }),
+            tries: 3,
+            idle: None,
+            always: false,
+            before: None,
+        };
+        let (tx, rx) = channel();
+        let child = Arc::new(Mutex::new(None));
+        let cancel = Arc::new(Mutex::new(false));
+        run_step(&tx, &child, &cancel, &step, &dir.join("download.pid")).expect("second try should pass");
+        assert!(rx.try_iter().any(|m| matches!(m, TaskMsg::Log(l) if l.contains("trying again"))));
+        mark_done(&dir, "flaky");
+        assert_eq!(load_done(&dir), vec!["flaky".to_string()]);
+        assert!(!dir.join("download.pid").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_silent_helper_is_stopped_by_the_watchdog() {
+        let (tx, _rx) = channel();
+        let child = Arc::new(Mutex::new(None));
+        let mut c = if cfg!(windows) { Command::new("powershell") } else { Command::new("sh") };
+        if cfg!(windows) {
+            c.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 60"]);
+        } else {
+            c.args(["-c", "sleep 60"]);
+        }
+        let t = Instant::now();
+        let r = run_cmd(&tx, &child, c, Some(Duration::from_secs(3)), None);
+        assert!(matches!(r, Err(RunErr { stalled: true, .. })));
+        assert!(t.elapsed() < Duration::from_secs(30));
     }
 }

@@ -220,7 +220,10 @@ impl App {
         if let Some(t) = &self.brain_task {
             let (i, n, s) = &t.step;
             let frac = (*n > 0).then(|| ((*i as f32 - 0.5).max(0.0) / *n as f32).clamp(0.0, 1.0));
-            let what = if s.is_empty() { format!("AI Brain: {}", t.kind) } else { format!("AI Brain: {s}") };
+            let mut what = if s.is_empty() { format!("AI Brain: {}", t.kind) } else { format!("AI Brain: {s}") };
+            if !t.progress.is_empty() {
+                what = format!("{what} · {}", t.progress.chars().take(60).collect::<String>());
+            }
             work.insert(0, (what, t.started.elapsed().as_secs_f32(), frac));
         }
         egui::TopBottomPanel::bottom("status").exact_height(26.0).show(ctx, |ui| {
