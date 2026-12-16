@@ -179,7 +179,6 @@ pub struct App {
     pub sugg_sel: Option<usize>,
     pub scan_method: crate::scan_ui::ScanMethod,
     pub scan_status: Option<String>,
-    pub scan_map: Option<(f32, f32, f32)>,
     pub fine_rot: [f32; 3],
     pub target_mm: f32,
     pub use_inches: bool,
@@ -211,6 +210,19 @@ pub struct App {
     pub xdrag: Option<crate::xform::Handle>,
     /// Pending extra cut planes (non-destructive until Apply Cuts / Apply Joints).
     pub manual_cuts: Vec<crate::xform::CutPlane>,
+    /// Stylus-friendly Manual Surface Draw Cutting Tool.
+    pub draw: crate::draw_cut::DrawCut,
+    /// Body & outfit preset for the offline Anatomical Auto-Splitter.
+    pub outfit: crate::anatomy::OutfitPreset,
+    /// The auto-splitter's preview (rings, pivots, classes) before anything is cut.
+    pub autoseg: Option<crate::anatomy::AutoSeg>,
+    pub show_autoseg: bool,
+    /// Garment-preserving pockets waiting for the joint build: (child part name, depth mm, keep on child).
+    pub pending_garments: Vec<(String, f32, bool)>,
+    /// Optional local vision helper running (ONNX / MediaPipe pose model or local Ollama).
+    pub vision_task: Option<crate::vision::VisionTask>,
+    /// --draw-demo --curved --apply: apply the drawn line once Blender is connected.
+    pub draw_demo_pending: bool,
 }
 
 impl App {
@@ -293,7 +305,6 @@ impl App {
             sugg_sel: None,
             scan_method: crate::scan_ui::ScanMethod::Auto,
             scan_status: None,
-            scan_map: None,
             fine_rot: [0.0; 3],
             target_mm: 140.0,
             use_inches: false,
@@ -318,7 +329,15 @@ impl App {
             gizmo_space: crate::xform::Space::World,
             xdrag: None,
             manual_cuts: Vec::new(),
+            draw: Default::default(),
+            outfit: Default::default(),
+            autoseg: None,
+            show_autoseg: true,
+            pending_garments: Vec::new(),
+            vision_task: None,
+            draw_demo_pending: false,
         };
+        app.outfit = app.config.outfit;
         app.brain_open = std::env::args().any(|a| a == "--ai-brain");
         // --manual [section number] [search words]: open the User Manual at start
         {
@@ -445,6 +464,27 @@ impl App {
                 app.cam.yaw = 70.0;
                 app.cam.pitch = 10.0;
             }
+        }
+        // --autosplit-demo [armored|stylized]: one-piece Test Figure, offline auto-detect preview on Step 3
+        if let Some(i) = args.iter().position(|a| a == "--autosplit-demo") {
+            let mut fig = mesh::test_figure();
+            let mut one = Part::new("Figure", [200, 180, 160]);
+            for p in &fig.parts {
+                one.append(p);
+            }
+            fig.parts = vec![one];
+            fig.name = "Test Figure, one piece (140 mm)".into();
+            app.load_model(fig, "One-piece Test Figure");
+            app.outfit = match args.get(i + 1).map(|s| s.as_str()) {
+                Some("armored") => crate::anatomy::OutfitPreset::Armored,
+                Some("stylized") => crate::anatomy::OutfitPreset::Stylized,
+                _ => crate::anatomy::OutfitPreset::Standard,
+            };
+            app.tab = Tab::Cut;
+            app.auto_split_planes();
+        }
+        if args.iter().any(|a| a == "--draw-demo") {
+            app.draw_demo(args.iter().any(|a| a == "--apply"), args.iter().any(|a| a == "--curved"));
         }
         if args.iter().any(|a| a == "--sculpt-demo") {
             app.sculpt_demo(args.iter().any(|a| a == "--remesh"));
@@ -580,7 +620,11 @@ impl App {
                 format!("Blender check: {open} open edges, {nm} non-manifold edges")
             }
         });
-        if r.tag == "anatomy" || r.tag == "skeleton" {
+        if r.tag == "autosplit" {
+            self.autosplit_blender_result(&r);
+            return;
+        }
+        if r.tag == "anatomy" {
             self.anatomy_blender_result(&r);
             return;
         }

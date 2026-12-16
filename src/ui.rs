@@ -64,7 +64,17 @@ impl eframe::App for App {
         self.poll_blender();
         self.poll_brain();
         self.poll_loading();
-        self.xform_keys(ctx);
+        self.poll_vision();
+        if self.draw_demo_pending && self.blender_ready() && !self.startup_check_pending {
+            self.draw_demo_pending = false;
+            self.apply_draw_cut();
+            self.explode = 0.35;
+        }
+        // the draw tool takes Enter / Esc / Ctrl+Z while it has a line
+        let draw_undo = self.draw_cut_keys(ctx);
+        if !self.draw.active {
+            self.xform_keys(ctx);
+        }
         let (undo, redo, frame_key) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             (
@@ -74,7 +84,7 @@ impl eframe::App for App {
             )
         });
         if !ctx.wants_keyboard_input() {
-            if undo {
+            if undo && !draw_undo {
                 self.do_undo();
             }
             if redo {
@@ -214,6 +224,9 @@ impl App {
         if let Some((name, t, _, _)) = &self.loading {
             work.insert(0, (format!("Loading {name} (full quality)"), t.elapsed().as_secs_f32(), None));
         }
+        if let Some(t) = &self.vision_task {
+            work.push((format!("Local vision helper ({})", t.what), t.started.elapsed().as_secs_f32(), None));
+        }
         if matches!(self.blender_state, BlenderState::Starting) && work.is_empty() {
             work.push(("Starting Blender".into(), 0.0, None));
         }
@@ -340,8 +353,10 @@ impl App {
         let sculpting = self.tab == Tab::Sculpt && self.brush_on;
         let alt = ui.input(|i| i.modifiers.alt);
         // joints and cut planes: click to select, drag the gizmo handles (camera orbit is off while dragging one)
-        let ghost_clicked = self.xform_viewport(ui, &resp, rect, sculpting);
-        if resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && self.xdrag.is_none() {
+        // the draw tool owns the primary drag while it is on (pen / touch / mouse); Alt+drag still orbits
+        let drawing = self.draw_cut_viewport(ui, &resp, rect) || (self.draw.active && !alt);
+        let ghost_clicked = if drawing { false } else { self.xform_viewport(ui, &resp, rect, sculpting) };
+        if resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && self.xdrag.is_none() && !drawing {
             let d = resp.drag_delta();
             self.cam.yaw -= d.x * 0.4;
             self.cam.pitch = (self.cam.pitch + d.y * 0.4).clamp(-89.0, 89.0);
@@ -360,7 +375,7 @@ impl App {
         self.brush_hover = None;
         let hover = resp.hover_pos().or(resp.interact_pointer_pos());
         if let (Some(pos), Some(model)) = (hover, &self.model) {
-            if sculpting || (resp.clicked() && !ghost_clicked) {
+            if !drawing && (sculpting || (resp.clicked() && !ghost_clicked)) {
                 let xfs = render::part_transforms(model, self.explode);
                 let (o, d) = view.ray(pos);
                 // rest pose: ray-cast the model directly (no copy) so brushes stay responsive on big meshes
@@ -421,7 +436,11 @@ impl App {
         let opts = DrawOptions { shading: self.shading, explode: self.explode, selected: self.selected, highlight: self.collisions.clone(), cut_plane, joint_marker, brush: self.brush_hover, ghosts: vec![], section: self.section_plane(), smooth: self.smooth_shading, sheet: false };
         let drawn = render::draw_scene(&painter, &self.cam, rect, self.model.as_ref(), &opts);
         self.draw_joint_overlays(&painter, &view);
-        self.draw_xform_overlays(&painter, &view);
+        if !self.draw.active {
+            self.draw_xform_overlays(&painter, &view);
+        }
+        self.draw_autoseg_overlay(&painter, &view);
+        self.draw_cut_overlay(&painter, &view);
 
         // overlay toolbar
         let bar = egui::Rect::from_min_size(rect.left_top() + egui::vec2(10.0, 8.0), egui::vec2(rect.width() - 20.0, 30.0));
@@ -441,15 +460,39 @@ impl App {
                 self.cam.pitch = pitch;
             }
         }
+        // second row: transform gizmos and the Draw Cut Line / Lasso tool
+        let bar2 = egui::Rect::from_min_size(rect.left_top() + egui::vec2(10.0, 40.0), egui::vec2(rect.width() - 20.0, 28.0));
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(bar2).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        row.label(RichText::new("Tools").color(Color32::from_gray(150)));
+        for (m, label, tip) in [
+            (crate::xform::Mode::Move, "Move", "Move gizmo (W)"),
+            (crate::xform::Mode::Rotate, "⟲ Rotate", "Rotate gizmo (E)"),
+            (crate::xform::Mode::Scale, "Scale", "Scale gizmo (R)"),
+        ] {
+            if row.selectable_label(!self.draw.active && self.gizmo_mode == m, label).on_hover_text(tip).clicked() {
+                self.gizmo_mode = m;
+                self.draw.active = false;
+            }
+        }
+        let draw_btn = egui::Button::new(RichText::new("✏ Draw Cut Line / Lasso").strong().color(if self.draw.active { Color32::BLACK } else { Color32::WHITE })).fill(if self.draw.active { ACCENT } else { Color32::from_rgb(52, 56, 68) });
+        if row.add(draw_btn).on_hover_text("Draw Cut Line / Lasso: draw on the model with the mouse, a pen or touch. Enter applies, Esc clears, Ctrl+Z undoes").clicked() {
+            self.draw.active = !self.draw.active;
+            self.brush_on = false;
+            if self.draw.active && self.tab != Tab::Cut {
+                self.tab = Tab::Cut;
+            }
+        }
         child.separator();
         child.label("Explode");
         child.add(egui::Slider::new(&mut self.explode, 0.0..=1.0).show_value(false));
 
-        let hint = if sculpting { "Drag on the model to sculpt · Alt+drag orbit · right-drag pan · scroll zoom" } else { "Drag: orbit · right-drag: pan · scroll: zoom · click a part to select · F: frame" };
+        let hint = if self.draw.active {
+            "Draw on the model (mouse, pen or touch) · drag a node to refine · Enter apply · Esc clear · Alt+drag orbit"
+        } else if sculpting { "Drag on the model to sculpt · Alt+drag orbit · right-drag pan · scroll zoom" } else { "Drag: orbit · right-drag: pan · scroll: zoom · click a part to select · F: frame" };
         painter.text(rect.right_bottom() + egui::vec2(-12.0, -10.0), egui::Align2::RIGHT_BOTTOM, hint, egui::FontId::proportional(12.0), Color32::from_gray(150));
-        painter.text(rect.left_top() + egui::vec2(14.0, 46.0), egui::Align2::LEFT_TOP, format!("{:?} view · {} triangles", self.shading, drawn), egui::FontId::proportional(12.0), Color32::from_gray(140));
+        painter.text(rect.left_top() + egui::vec2(14.0, 74.0), egui::Align2::LEFT_TOP, format!("{:?} view · {} triangles", self.shading, drawn), egui::FontId::proportional(12.0), Color32::from_gray(140));
         if let Some(sel) = self.selected.and_then(|s| self.model.as_ref().and_then(|m| m.parts.get(s))) {
-            painter.text(rect.left_top() + egui::vec2(14.0, 64.0), egui::Align2::LEFT_TOP, format!("Selected: {}", sel.name), egui::FontId::proportional(13.0), ACCENT);
+            painter.text(rect.left_top() + egui::vec2(14.0, 92.0), egui::Align2::LEFT_TOP, format!("Selected: {}", sel.name), egui::FontId::proportional(13.0), ACCENT);
         }
         if let Some(m) = &self.model {
             let (lo, hi) = m.bounds();

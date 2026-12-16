@@ -26,6 +26,7 @@ pub struct AgentSpec {
     pub multiview: bool,
     pub platform: Platform,
     pub gated: bool,
+    #[allow(dead_code)]
     pub purpose: Purpose,
     pub needs_torch: bool,
     pub links: &'static str,
@@ -102,7 +103,7 @@ def ac_generate(make, pipe=None):
         return make()
 "#;
 
-pub const AGENTS: [AgentSpec; 8] = [
+pub const AGENTS: [AgentSpec; 6] = [
     AgentSpec {
         id: "triposr",
         name: "TripoSR",
@@ -267,75 +268,13 @@ out = os.path.join(OUT, "mesh.glb"); glb.export(out)
 print("RESULT", out, flush=True)
 "#,
     },
-    AgentSpec {
-        id: "unirig",
-        name: "UniRig (SIGGRAPH 2025) skeleton AI",
-        blurb: "Predicts a full 3D skeleton (joint positions and bone hierarchy) straight from the mesh. ActionCraft snaps its cut and joint suggestions onto those joints.",
-        license: "MIT (free, including commercial use)",
-        min_vram_gb: 8.0,
-        cpu_ok: false,
-        download_gb: 4.0,
-        multiview: false,
-        platform: Platform::Any,
-        gated: false,
-        purpose: Purpose::Anatomy,
-        needs_torch: true,
-        links: "github.com/VAST-AI-Research/UniRig · huggingface.co/VAST-AI/UniRig",
-        git: "https://github.com/VAST-AI-Research/UniRig.git",
-        pip_extra: &["spconv-cu120", "torch_scatter", "torch_cluster", "pyrender", "fast-simplification", "python-box", "open3d"],
-        prefetch: "from huggingface_hub import snapshot_download; snapshot_download('VAST-AI/UniRig')",
-        runner: r#"import shutil, subprocess
-mesh = VIEWS["front"]
-out = os.path.join(OUT, "skeleton.fbx")
-bash = shutil.which("bash")
-for cand in [r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files (x86)\Git\bin\bash.exe"]:
-    if not bash and os.path.exists(cand):
-        bash = cand
-if not bash:
-    raise SystemExit("UniRig needs bash (Git for Windows includes it)")
-env = dict(os.environ)
-env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
-subprocess.check_call([bash, "launch/inference/generate_skeleton.sh", "--input", mesh.replace("\\", "/"), "--output", out.replace("\\", "/")], cwd=SRC, env=env)
-print("RESULT", out, flush=True)
-"#,
-    },
-    AgentSpec {
-        id: "instancerig",
-        name: "Instance-Rig keypoints (light)",
-        blurb: "Fast and light: finds body keypoints on a front picture of the model, then ActionCraft ray-casts them into the 3D mesh. No big graphics card needed.",
-        license: "MIT tools + Google MediaPipe (Apache-2.0)",
-        min_vram_gb: 0.0,
-        cpu_ok: true,
-        download_gb: 0.4,
-        multiview: false,
-        platform: Platform::Any,
-        gated: false,
-        purpose: Purpose::Anatomy,
-        needs_torch: false,
-        links: "github.com/cansik/instance-rig",
-        git: "https://github.com/cansik/instance-rig.git",
-        pip_extra: &["mediapipe", "opencv-python"],
-        prefetch: "import mediapipe; print('MediaPipe', mediapipe.__version__)",
-        runner: r#"import json, cv2, mediapipe as mp
-img = cv2.imread(VIEWS["front"])
-pts = {}
-with mp.solutions.pose.Pose(static_image_mode=True, model_complexity=2, min_detection_confidence=0.3) as pose:
-    res = pose.process(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
-if res.pose_landmarks:
-    for i, l in enumerate(res.pose_landmarks.landmark):
-        pts[str(i)] = [l.x, l.y, l.visibility]
-out = os.path.join(OUT, "keypoints.json")
-json.dump(pts, open(out, "w"))
-print("found", len(pts), "keypoints", flush=True)
-print("RESULT", out, flush=True)
-"#,
-    },
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Purpose {
+    /// Picture-to-3D generators (Step 1). Anatomy / rigging never needs a download: ActionCraft's
+    /// built-in offline auto-segmentation engine finds the joints (see anatomy.rs).
     Model3D,
-    Anatomy,
 }
 
 pub fn agent(id: &str) -> Option<&'static AgentSpec> {

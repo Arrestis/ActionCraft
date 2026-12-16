@@ -5,6 +5,9 @@
 
 mod anatomy;
 mod app;
+mod autoseg;
+mod draw_cut;
+mod vision;
 mod blender;
 mod icon;
 mod gpu;

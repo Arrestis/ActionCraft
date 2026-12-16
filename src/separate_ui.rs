@@ -3,7 +3,7 @@
 //! placed, with visual cut planes or one-click anatomical auto-split, and the Body Parts Tree (eye,
 //! solo, explode, measured thickness).
 
-use crate::anatomy::{self, Region, Suggestion};
+use crate::anatomy::{self, Region, Suggestion, LANDMARKS};
 use crate::app::*;
 use crate::mesh::*;
 use crate::ui::{big_button, section};
@@ -133,35 +133,349 @@ impl App {
         self.model.as_ref().map(|m| m.parts.iter().filter(|p| p.parent.is_some()).count() >= 1).unwrap_or(false)
     }
 
-    /// Auto-split: scan the anatomy and show named separation planes (nothing is cut yet).
+    /// Auto-Detect Joints & Separate Limbs (preview): the offline Anatomical Auto-Splitter turns the
+    /// figure upright if needed, finds every joint under the chosen outfit preset and shows named
+    /// separation planes, rings, pivots and joint classes. Nothing is cut yet.
     pub fn auto_split_planes(&mut self) {
+        // pass 1: canonical orientation (stand it up, face it front) before anything is measured
+        for _ in 0..2 {
+            let Some(m) = &self.model else { return };
+            let fixes = anatomy::study_orientation(m).fixes();
+            if fixes.is_empty() {
+                break;
+            }
+            for (axis, deg) in fixes {
+                self.rotate_model(axis, deg);
+            }
+        }
         let Some(m) = &self.model else { return };
-        // landmarks from the chosen scanner if it has run (Blender / AI), else the instant built-in scan
+        // landmarks from the chosen scanner if it has run (Blender / helper), else the offline engine
         let scanned = (!self.suggestions.is_empty() && self.suggestions.iter().all(|s| s.parts.is_none())).then(|| self.suggestions.clone());
-        let found = match scanned {
-            Some(s) => Ok(s),
-            None => anatomy::scan_geometric(m).map(|r| r.suggestions),
-        };
+        let found = anatomy::auto_detect(m, self.outfit).map(|mut seg| {
+            if let Some(s) = scanned {
+                seg.suggestions = s;
+            }
+            seg
+        });
         match found {
-            Ok(sugg) => {
+            Ok(seg) => {
                 let (lo, hi) = m.bounds();
-                let planes = separation_planes(&sugg, hi[1] - lo[1]);
+                let planes = separation_planes(&seg.suggestions, hi[1] - lo[1]);
                 let n = planes.len();
                 self.manual_cuts = planes;
                 self.suggestions.clear();
                 self.sugg_sel = None;
                 self.sel_item = None;
-                self.good(format!("Auto-split: {n} cut planes placed (Head, Neck, Pelvis, arms, hands, legs, feet). Adjust any of them, then click Separate Parts."));
+                // garment-preserving pockets ride along to the joint build, by the part each cut makes
+                self.pending_garments = seg
+                    .suggestions
+                    .iter()
+                    .filter(|s| s.garment_depth > 0.0)
+                    .filter_map(|s| piece_name(s.region, s.side).or_else(|| (s.region == Region::Neck).then(|| "Neck".to_string())).map(|n| (n, s.garment_depth, s.garment_on_child)))
+                    .collect();
+                for c in &seg.cavities {
+                    self.clam.chosen.insert(c.to_string());
+                }
+                let pockets = self.pending_garments.len();
+                let mut msg = format!(
+                    "{} {}: {n} cut planes and {} joints found offline ({}). Check the coloured rings, tweak or mirror any plane, then click Separate Parts.",
+                    self.outfit.short(),
+                    "auto-split",
+                    seg.suggestions.len(),
+                    seg.pose
+                );
+                if pockets > 0 {
+                    msg += &format!(" {pockets} outfit rim(s) will get recessed pockets.");
+                }
+                self.autoseg = Some(seg);
+                self.show_autoseg = true;
+                if self.blender_ready() {
+                    let preset = self.outfit.key();
+                    self.send_model_job("autosplit", serde_json::json!({ "preset": preset }), "autosplit");
+                    msg += " Blender is double-checking with its geodesic solver…";
+                }
+                self.good(msg);
             }
             Err(e) => self.warn(format!("Auto-split: {e}")),
         }
+    }
+
+    /// The Blender solver's joints: snap each matching plane (same spot and side) onto them when they
+    /// agree closely enough, keeping anything moved by hand.
+    pub fn autosplit_blender_result(&mut self, r: &crate::blender::JobResult) {
+        if !r.ok {
+            self.warn(r.message.clone());
+            return;
+        }
+        let Some(m) = &self.model else { return };
+        let (lo, hi) = m.bounds();
+        let h = hi[1] - lo[1];
+        let Some(seg) = self.autoseg.as_mut() else {
+            self.good(r.message.clone());
+            return;
+        };
+        let f = |v: &serde_json::Value, i: usize| v.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
+        let mut moved = 0;
+        let mut seen = 0;
+        for j in r.report.get("joints").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+            let region = match j.get("region").and_then(|v| v.as_str()).unwrap_or("") {
+                "Neck" => Region::Neck,
+                "Shoulder" => Region::Shoulder,
+                "Elbow" => Region::Elbow,
+                "Wrist" => Region::Wrist,
+                "Waist" => Region::Waist,
+                "Hip" => Region::Hip,
+                "Knee" => Region::Knee,
+                "Ankle" => Region::Ankle,
+                _ => continue,
+            };
+            let side = j.get("side").and_then(|v| v.as_i64()).unwrap_or(0) as i8;
+            let Some(pt) = j.get("point") else { continue };
+            // Blender (x, y, z) -> viewport (x, z, -y)
+            let p = [f(pt, 0), f(pt, 2), -f(pt, 1)];
+            seen += 1;
+            if let Some(s) = seg.suggestions.iter_mut().find(|s| s.region == region && s.side == side && !s.locked) {
+                let d = length(sub(p, s.point));
+                // the two solvers agree: average them (the shoulder keeps its torso-edge cut)
+                if d < 0.05 * h && region != Region::Shoulder {
+                    s.point = lerp(s.point, p, 0.5);
+                    s.source = "offline engine + Blender";
+                    moved += 1;
+                }
+            }
+        }
+        let planes = separation_planes(&seg.suggestions, h);
+        // keep hand-edited planes; replace the rest by name
+        for p in planes {
+            if let Some(c) = self.manual_cuts.iter_mut().find(|c| c.name == p.name && c.enabled) {
+                c.point = p.point;
+            }
+        }
+        seg.notes.push(format!("Blender's geodesic solver traced {seen} joints; {moved} agreed and were averaged in."));
+        self.good(format!("{} · {moved} spot(s) refined", r.message));
+    }
+
+    /// Mirror every left-side plane onto the right (figure's left is +X).
+    pub fn mirror_planes_left_to_right(&mut self) {
+        let lefts: Vec<CutPlane> = self.manual_cuts.iter().filter(|c| c.name.ends_with(" L")).cloned().collect();
+        let mut n = 0;
+        for l in lefts {
+            let name = format!("{} R", l.name.trim_end_matches(" L"));
+            let m = CutPlane { name: name.clone(), point: [-l.point[0], l.point[1], l.point[2]], normal: [-l.normal[0], l.normal[1], l.normal[2]], ..l.clone() };
+            match self.manual_cuts.iter().position(|c| c.name == name) {
+                Some(i) => self.manual_cuts[i] = m,
+                None => self.manual_cuts.push(m),
+            }
+            n += 1;
+        }
+        self.good(format!("Mirrored {n} left-side plane(s) onto the right"));
+    }
+
+    /// Colour-coded anatomical rings, cut planes and pivot gizmos of the auto-split preview.
+    pub fn draw_autoseg_overlay(&self, p: &egui::Painter, view: &crate::render::View) {
+        if self.tab != Tab::Cut || !self.show_autoseg || self.manual_cuts.is_empty() {
+            return;
+        }
+        let Some(seg) = &self.autoseg else { return };
+        for (s, ring) in seg.suggestions.iter().zip(seg.rings.iter()) {
+            let class = anatomy::joint_class(s);
+            let col = class.color();
+            let pts: Vec<egui::Pos2> = ring.iter().filter_map(|q| view.project(*q).map(|x| x.0)).collect();
+            if pts.len() >= 3 {
+                let mut closed = pts.clone();
+                closed.push(pts[0]);
+                p.add(egui::Shape::line(closed.clone(), egui::Stroke::new(3.5_f32, Color32::from_black_alpha(140))));
+                p.add(egui::Shape::line(closed, egui::Stroke::new(2.0_f32, col)));
+            }
+            // pivot gizmo: a dot with the joint axis
+            let piv = s.pivot();
+            if let (Some(a), Some(b)) = (view.project(piv), view.project(add(piv, scale(normalize(s.normal), (s.diameter * 1.2).max(4.0))))) {
+                p.circle_filled(a.0, 3.5, col);
+                p.circle_stroke(a.0, 5.5, egui::Stroke::new(1.0_f32, Color32::WHITE));
+                p.line_segment([a.0, b.0], egui::Stroke::new(1.5_f32, col));
+            }
+            if s.garment_depth > 0.0 {
+                if let Some(a) = view.project(s.point) {
+                    p.text(a.0 + egui::vec2(8.0, 6.0), egui::Align2::LEFT_TOP, format!("pocket {:.1} mm", s.garment_depth), egui::FontId::proportional(11.0), Color32::from_rgb(120, 220, 255));
+                }
+            }
+        }
+        for (name, q) in &seg.extremities {
+            if let Some(a) = view.project(*q) {
+                p.circle_stroke(a.0, 4.0, egui::Stroke::new(1.5_f32, Color32::from_rgb(200, 255, 140)));
+                p.text(a.0 + egui::vec2(6.0, -4.0), egui::Align2::LEFT_BOTTOM, *name, egui::FontId::proportional(10.5), Color32::from_rgb(200, 255, 140));
+            }
+        }
+        // symmetry plane trace at the figure's feet and head
+        if let Some(m) = &self.model {
+            let (lo, hi) = m.bounds();
+            let x = seg.orientation.sym_x;
+            if let (Some(a), Some(b)) = (view.project([x, lo[1], 0.0]), view.project([x, hi[1], 0.0])) {
+                p.add(egui::Shape::dashed_line(&[a.0, b.0], egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(200, 255, 140, 120)), 6.0, 5.0));
+            }
+        }
+    }
+
+    /// The Offline Anatomical Auto-Splitter panel (Step 3).
+    pub fn auto_splitter_ui(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Offline Anatomical Auto-Splitter");
+        ui.label(RichText::new("Built in and 100% offline: no downloads. Finds the neck, shoulders, elbows, wrists, waist, hips, knees and ankles from body proportions and the narrow spots in the mesh.").size(12.0));
+        ui.label(RichText::new("Body & outfit preset").strong());
+        let before = self.outfit;
+        for pr in anatomy::OutfitPreset::ALL {
+            ui.radio_value(&mut self.outfit, pr, pr.label()).on_hover_text(pr.blurb());
+        }
+        ui.label(RichText::new(self.outfit.blurb()).size(11.5).color(Color32::from_gray(165)));
+        if before != self.outfit {
+            self.config.outfit = self.outfit;
+            self.save_config();
+        }
+        if big_button(ui, "🔍 Auto-Detect Joints & Separate Limbs").on_hover_text("Stands the figure up and faces it front if needed, finds every joint and shows colour-coded rings, cut planes and pivots. Nothing is cut until you click Separate Parts").clicked() {
+            self.auto_split_planes();
+        }
+        let Some(seg) = self.autoseg.clone() else { return };
+        ui.horizontal_wrapped(|ui| {
+            for c in anatomy::JointClass::ALL {
+                let n = seg.suggestions.iter().filter(|s| anatomy::joint_class(s) == c).count();
+                if n > 0 {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 5.0, c.color());
+                    ui.label(RichText::new(format!("{} ×{n}", c.label())).size(11.5));
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.show_autoseg, "Show rings & pivots");
+            if ui.small_button("Mirror L to R").on_hover_text("Copy every left-side cut plane onto the right side").clicked() {
+                self.mirror_planes_left_to_right();
+            }
+        });
+        let o = seg.orientation;
+        ui.label(RichText::new(format!("{} preset · upright, facing front · symmetry plane X = {:.1} mm ({:.0}% symmetric) · about {:.1} heads tall · {}", seg.preset.short(), o.sym_x, o.sym_score * 100.0, seg.heads, seg.pose)).size(11.0).color(Color32::from_gray(150)));
+        egui::CollapsingHeader::new(format!("Landmarks ({} fused)", seg.table.len())).id_salt("autoseg_table").default_open(false).show(ui, |ui| {
+            egui::Grid::new("autoseg_grid").striped(true).num_columns(3).show(ui, |ui| {
+                for f in &seg.table {
+                    ui.label(RichText::new(&f.joint).size(11.5));
+                    let lm = LANDMARKS.iter().find(|l| l.name == f.landmark);
+                    ui.label(RichText::new(f.landmark).size(11.0).color(Color32::from_gray(170)))
+                        .on_hover_text(lm.map(|l| format!("Surface landmark: {}
+Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
+                    ui.label(RichText::new(format!("{:.0}% → {:.0}% {} (window {:.0}–{:.0}%)", f.measured * 100.0, f.fused * 100.0, f.span.label(), f.window.0 * 100.0, f.window.1 * 100.0)).size(11.0))
+                        .on_hover_text("Where the narrowest spot in the mesh was → where it ended up after fusing with the body proportions");
+                    ui.end_row();
+                }
+            });
+        });
+        for n in &seg.notes {
+            ui.label(RichText::new(format!("• {n}")).size(11.5).color(Color32::from_rgb(150, 200, 255)));
+        }
+    }
+
+    /// Start the optional local vision helper on a front picture of the model.
+    pub fn start_vision_helper(&mut self) -> Result<&'static str, String> {
+        if self.vision_task.is_some() {
+            return Err("The local vision helper is already working.".into());
+        }
+        let Some(model) = &self.model else { return Err("Nothing loaded".into()) };
+        let (img, map) = anatomy::render_front(model, 768);
+        let path = std::env::temp_dir().join("actioncraft_front.png");
+        img.save(&path).map_err(|e| e.to_string())?;
+        let t = crate::vision::start(&self.config.vision, path, map, 768)?;
+        let what = t.what;
+        self.vision_task = Some(t);
+        Ok(what)
+    }
+
+    /// Results of the local vision helper: snap matching spots onto its keypoints.
+    pub fn poll_vision(&mut self) {
+        let Some(t) = &self.vision_task else { return };
+        let Ok(r) = t.rx.try_recv() else { return };
+        let (map, size, what) = (t.map, t.size, t.what);
+        self.vision_task = None;
+        let kp = match r {
+            Ok(k) => k,
+            Err(e) => {
+                self.warn(format!("Local vision helper: {e} (the offline result is kept)"));
+                return;
+            }
+        };
+        let Some(model) = &self.model else { return };
+        let mut pts: Vec<(Option<Region>, V3)> = Vec::new();
+        for (name, [u, v, conf]) in &kp {
+            if *conf < 0.3 {
+                continue;
+            }
+            if let (Some((region, _)), Some(p)) = (crate::vision::region_of(name), anatomy::keypoint_to_3d(model, map, size, *u, *v)) {
+                pts.push((Some(region), p));
+            }
+        }
+        let (lo, hi) = model.bounds();
+        let n = anatomy::refine(&mut self.suggestions, &pts, 0.08 * (hi[1] - lo[1]), "local vision helper");
+        self.set_scan_note(format!("The {what} found {} keypoints and moved {n} spots.", pts.len()));
+    }
+
+    /// Settings for the optional local vision helper.
+    pub fn vision_settings_ui(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Optional local vision helper").id_salt("vision_helper").default_open(false).show(ui, |ui| {
+            ui.label(RichText::new("Only if you already have one on this PC. It never downloads anything and the picture stays on this machine.").size(11.5).color(Color32::from_gray(165)));
+            let mut changed = false;
+            let v = &mut self.config.vision;
+            egui::ComboBox::from_id_salt("vision_kind").selected_text(v.kind.label()).show_ui(ui, |ui| {
+                for k in [crate::vision::HelperKind::Off, crate::vision::HelperKind::PoseModel, crate::vision::HelperKind::Ollama] {
+                    changed |= ui.selectable_value(&mut v.kind, k, k.label()).changed();
+                }
+            });
+            match v.kind {
+                crate::vision::HelperKind::PoseModel => {
+                    ui.horizontal(|ui| {
+                        ui.label("Model");
+                        changed |= ui.text_edit_singleline(&mut v.model_path).changed();
+                        if ui.small_button("…").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().add_filter("Pose model", &["onnx", "task"]).pick_file() {
+                                v.model_path = p.display().to_string();
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Python");
+                        changed |= ui.text_edit_singleline(&mut v.python).changed();
+                    });
+                    ui.label(RichText::new("MediaPipe .task needs the 'mediapipe' package; MoveNet-style .onnx needs 'onnxruntime' and 'pillow' in that Python.").size(11.0).color(Color32::from_gray(150)));
+                }
+                crate::vision::HelperKind::Ollama => {
+                    ui.horizontal(|ui| {
+                        ui.label("Address");
+                        changed |= ui.text_edit_singleline(&mut v.ollama_url).changed();
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Model");
+                        changed |= ui.text_edit_singleline(&mut v.ollama_model).changed();
+                    });
+                }
+                crate::vision::HelperKind::Off => {}
+            }
+            if changed {
+                self.save_config();
+            }
+            let busy = self.vision_task.is_some();
+            if ui.add_enabled(!busy && self.config.vision.kind != crate::vision::HelperKind::Off, egui::Button::new(if busy { "Helper working…" } else { "Refine joints with the helper" })).clicked() {
+                if self.suggestions.is_empty() {
+                    self.start_scan();
+                }
+                match self.start_vision_helper() {
+                    Ok(w) => self.info(format!("The {w} is looking at a front picture of the model…")),
+                    Err(e) => self.warn(e),
+                }
+            }
+        });
     }
 
     /// Cut along every enabled plane and name the pieces.
     pub fn separate_now(&mut self) {
         let Some(m) = &self.model else { return };
         if self.manual_cuts.iter().all(|c| !c.enabled) {
-            self.warn("No cut planes yet: click Auto-split into body parts, or add a cut plane.");
+            self.warn("No cut planes yet: click Auto-Detect Joints & Separate Limbs, draw a cut line, or add a cut plane.");
             return;
         }
         let (sep, made, skipped) = separate_model(m, &self.manual_cuts);
@@ -174,6 +488,7 @@ impl App {
         self.model = Some(sep);
         self.manual_cuts.clear();
         self.suggestions.clear();
+        self.autoseg = None;
         self.sugg_sel = None;
         self.sel_item = None;
         self.selected = None;
@@ -287,12 +602,13 @@ impl App {
         if self.is_separated() {
             ui.label(RichText::new(format!("✔ The figure is in {n_parts} parts. Add more cut planes to split further, or go on to Add Joints.")).color(OK).size(12.5));
         }
-        egui::CollapsingHeader::new("Landmark scanner").default_open(false).show(ui, |ui| {
+        self.auto_splitter_ui(ui);
+        egui::CollapsingHeader::new("Landmark scanner & local helper").default_open(false).show(ui, |ui| {
             self.scan_controls_ui(ui);
         });
-        if big_button(ui, "🔍 Auto-split into body parts").on_hover_text("Finds the neck, shoulders, elbows, wrists, waist, hips, knees and ankles and places a named cut plane at each").clicked() {
-            self.auto_split_planes();
-        }
+        ui.add_space(4.0);
+        self.draw_cut_panel(ui);
+        ui.add_space(4.0);
         self.precision_panel(ui);
         self.pending_cuts_ui(ui);
         ui.add_space(4.0);
@@ -366,12 +682,25 @@ impl App {
         let n = fresh.len();
         let (merged, kept) = crate::scan_ui::merge_rescan(&self.suggestions, fresh);
         self.suggestions = merged;
+        // garment-preserving pockets the auto-splitter or the draw tool found (collars, cuffs, boot tops)
+        let mut pockets = 0;
+        for s in self.suggestions.iter_mut().filter(|s| !s.locked) {
+            let child = s.parts.as_ref().map(|p| p.1.clone()).unwrap_or_default();
+            if let Some((_, depth, on_child)) = self.pending_garments.iter().find(|g| g.0 == child) {
+                s.garment_depth = *depth;
+                s.garment_on_child = *on_child;
+                pockets += 1;
+            }
+        }
         self.sugg_sel = None;
         self.sel_item = None;
         let thin: Vec<String> = self.suggestions.iter().filter(|s| s.diameter <= 2.0 + 1e-3).map(|s| s.name()).collect();
         let mut msg = format!("{n} joints placed on the seams, each centred in its own part, 50–60% of the part's width, 1/5 deep");
         if kept > 0 {
             msg += &format!(" ({kept} hand-placed kept)");
+        }
+        if pockets > 0 {
+            msg += &format!("; {pockets} with garment-preserving pockets");
         }
         if !thin.is_empty() {
             msg += &format!(". Thin spots: {}", thin.join(", "));

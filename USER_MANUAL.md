@@ -74,7 +74,7 @@ You can switch at any time. Joints built afterwards use the new sizes.
 
 ### Find your way around
 
-- **Top bar:** the material choice, **💡 AI Brain**, Blender status, and **?** for this manual.
+- **Top bar:** the material choice, **💡 AI Brain** (picture-to-3D only; finding joints never needs a download), Blender status, and **?** for this manual.
 - **Step buttons** (second row): the five steps, from left to right.
 - **Left panel:** the tools for the step you're on.
 - **Middle:** the 3D view. Drag to turn the model, right-drag to move it, scroll to zoom, and press **F** to fit the model in the view.
@@ -160,14 +160,71 @@ Before any joint goes in, the figure is split into separate body parts:
 
 Each part is a closed, printable solid. Joints then go *between* these parts, so each joint can be centred inside its own part and sized from it.
 
-### Split the figure automatically
+### Split the figure automatically (Offline Anatomical Auto-Splitter)
 
-1. Click **✂ 3. Separate Parts**.
-2. Click **🔍 Auto-split into body parts**. A named cut plane appears at the neck, under the skull, at the waist, shoulders, elbows, wrists, hips, knees and ankles. Nothing is cut yet.
-3. Check the planes in the 3D view. Click one to move or tilt it (see "Select and move" in Step 4), switch one off, or add your own with **➕ Add cut plane**.
-4. Click **✂ Separate Parts**. Every plane cuts the figure, and each new piece gets its body-part name.
+The auto-splitter is built into ActionCraft. It works completely offline: there is nothing to download, and it never stalls when you have no internet.
 
-> **Tip:** Want a different scanner (Blender or an AI scanner from the AI Brain)? Open **Landmark scanner**, pick one and click **Find landmarks with this scanner** before Auto-split.
+1. Click **3. Cut**.
+2. Under **Offline Anatomical Auto-Splitter**, pick the **Body & outfit preset** that suits your figure (see below).
+3. Click **🔍 Auto-Detect Joints & Separate Limbs**. ActionCraft:
+   - stands the figure upright and turns it to face the front if it was lying down or facing away,
+   - finds the line down the middle that splits left from right (the symmetry plane),
+   - follows each limb out to the head, hands and feet,
+   - looks for the narrow spots along each limb and checks them against normal body proportions,
+   - centres each joint inside the limb, and sorts it into a **Hinge**, **Ball-and-Socket**, **Swivel Peg** or **Clamshell Cavity**.
+4. Look at the preview. Every joint shows a coloured ring where the cut goes and a dot with a short line for its pivot. Green circles mark the head, hands and feet it found. Nothing is cut yet.
+5. Change anything you like. Click a plane to move or tilt it (see "Select and move" in Step 4), switch one off, add your own with **➕ Add cut plane**, or click **Mirror L to R** to copy the left side's planes onto the right.
+6. Click **✂ Separate Parts**. Each plane cuts the figure, the cut faces are filled in, and each new piece gets its body-part name.
+
+If Blender is connected, it double-checks the joints with its own solver: it traces each limb across the surface and measures the cross-sections with rays. Where both agree, the joint moves to the point halfway between their two answers.
+
+Open **Landmarks** to see where each joint landed, compared with the body-proportion window for it:
+
+| Joint | Where it goes |
+|---|---|
+| Neck pivot | Where the neck meets the top of the chest, about 85–87% of the figure's height. Collars and hoods stay on the torso. |
+| Shoulder | Where the top of the arm meets the chest, about 81–83% of the height. Shoulder armour and lapels aren't cut. |
+| Elbow hinge | The narrowing halfway down the arm, about 52% of the way from shoulder to wrist. |
+| Wrist swivel peg | The narrowing just above the wrist, about 88% of the way from shoulder to wrist. Sleeve cuffs stay on the forearm. |
+| Waist | The narrowest part of the waist, about 60–62% of the height. |
+| Hip / pelvis | The hip crease, about 50–53% of the height. |
+| Knee hinge | The narrowing at the knee, about 27–29% of the height. |
+| Ankle | The narrowing just above the heel, about 5–7% of the height. Boot tops stay on the lower leg. |
+
+### Body & outfit presets
+
+- **Standard / Form-Fitting Anatomy:** everyday clothes and bare figures. The narrow spots in the mesh and normal body proportions count equally.
+- **Armored / Bulky Outfits & Robes:** armour, space suits, long coats, robes and kilts that hide the natural creases. It:
+  - relies more on body proportions,
+  - looks for armour and clothing edges: shoulder plates, gauntlet cuffs, elbow and knee plates, boot tops, belts, and skirt or robe hems,
+  - keeps each of those edges whole with a **recessed pocket** instead of cutting through it,
+  - suggests the torso and pelvis as front/back **clamshell** shells (they're ticked for you in the clamshell step).
+  
+  If the legs are hidden under a robe, the joints are placed from body proportions alone. Check them before you cut.
+- **Stylized / Creature Proportions:** cartoon, chibi and creature figures. Normal human proportions matter less here; the narrow spots in the mesh, and the places where limbs branch off the body, decide.
+
+> **Tip:** The info line under the preview tells you roughly how many "heads" tall the figure is. The proportions are tuned for figures 7.5 to 8 heads tall. If yours is much shorter or chunkier and the joints land in odd places, try **Stylized**.
+
+### Optional local vision helper
+
+You don't need this. If you already have a pose model on this PC (a MediaPipe `.task` file or a MoveNet-style `.onnx` file, run by your own Python) or a local Ollama vision model, open **Landmark scanner & local helper → Optional local vision helper**, choose it, and click **Refine joints with the helper**. ActionCraft renders a front picture of the model, asks the helper where the joints are, and nudges its offline result towards the answer. Nothing is downloaded, and the picture never leaves your computer: only a local Ollama address (localhost) is accepted.
+
+### Draw your own cut lines (Manual Surface Draw Tool)
+
+For a cut the auto-splitter doesn't make, or one in an exact spot, draw it yourself:
+
+1. Click **✏ Draw Cut Line / Lasso**. The button is in the second toolbar row over the 3D view, next to Move / Rotate / Scale, and also in the Cut step's panel.
+2. Choose what the line should do:
+   - **✂ Through-Cut:** draw across an arm, leg or the neck. The line goes straight through the part, in the direction you're looking, and slices it off.
+   - **◎ Recessed Pocket:** draw a loop round a collar, cuff, boot top or skirt hem. The part is split there, and the clothing edge stays whole on the body side, with a recessed well the limb plugs into. Set how deep with **Pocket depth**.
+   - **◈ Clamshell Seam:** draw a line down the side of the torso or pelvis to split it into a front and a back half.
+3. Drag across the model with the mouse, a pen or your finger. The camera doesn't move while you draw. Hold **Alt** and drag if you need to turn the view.
+4. The line is smoothed into an even curve that sits on the surface. **Stroke Smoothness** controls how much the wobbles are smoothed out. **Node spacing** (0.5–2.0 mm) sets how far apart its points are.
+5. To fix the line, drag any of its points along the surface.
+6. Tick **Mirror X** to make the same cut on the other arm or leg automatically.
+7. Press **Enter** (or **✔ Apply**) to cut. Press **Esc** to clear the line, and **Ctrl+Z** to step back. When the line has nothing left to undo, Ctrl+Z goes back to undoing changes to the model as usual.
+
+Flat lines and seams are cut straight away, and every piece is closed and printable. Curved through-cuts, recessed wells and clamshell registration pins are made by Blender. Without Blender, a curved line is cut along the flat surface that fits it best, and the pocket's well is added when the joints are built.
 
 ### The Body Parts Tree
 
@@ -389,6 +446,12 @@ Choose **Exploded** or **Assembled**, smooth shading, a blue or white background
 - **Too loose / floppy:** lower that gap by 0.05 mm.
 - **Still loose after printing:** brush a thin coat of clear nail polish or floor polish on the peg and let it dry. This is an old toy-maker's trick.
 - Print the **📏 Tolerance Strip** once to find the gap your printer likes best.
+
+### Auto-split put a joint in the wrong place
+
+- Pick the preset that matches the figure: **Armored** for armour and robes, **Stylized** for cartoon or creature figures.
+- Click the plane and move it, or draw the cut yourself with **✏ Draw Cut Line / Lasso**.
+- Figures made of separate overlapping pieces (a head pushed onto a neck) work best with Blender connected: its solver joins the pieces up when it follows each limb.
 
 ### Pins (1.5 mm)
 

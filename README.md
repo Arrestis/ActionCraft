@@ -133,15 +133,27 @@ Built to the same patterns as printed 5.5" collector figure kits:
 ### Always available
 - **Real-time 3D viewport:** orbit, zoom and pan; Solid, Wireframe and X-Ray views; show or hide each part; explode view; a 140 mm scale bar.
 - **📐 Resize & Orient:** Rotate X/Y/Z buttons (±90°, 180°) and fine rotation, *Auto-align to ground & centre* (lowest point on Z = 0), height presets for **5.5" (140 mm)**, **6" (152 mm)** and **3.75" (95 mm)** or any size in mm or inches (aspect ratio locked), a live **W × D × H** ruler, and *Apply transforms in Blender* (`transform_apply`).
-- **🔍 AI Anatomy Scanner** (in *Cut* and *Add Joints*): finds the neck, shoulders, biceps, elbows, wrists, waist, hips, upper thighs, knees, boots and ankles, then suggests Character Options–style articulation:
+- **🧠 Offline Anatomical & Geometric Auto-Segmentation Engine** (Step 3, *Auto-Detect Joints & Separate Limbs*): 100% built in, with no model download. It's a multi-pass solver: canonical orientation and bilateral symmetry, tracing to the five limb extremities, then fusion of surface-anatomy landmarks with cross-section pinches (neck pivot 85–87% of height, shoulder 81–83%, elbow 52% and wrist peg 88% of the shoulder–wrist span, waist 60–62%, hip 50–53%, knee 27–29%, ankle 5–7%). Each joint is snapped to the limb's centre and classified as Hinge, Ball-and-Socket, Swivel Peg or Clamshell Cavity. A preview shows colour-coded rings and pivots before anything is cut. Three **Body & outfit presets**:
+  - **Standard / Form-Fitting**
+  - **Armored / Bulky Outfits & Robes:** finds armour rims (pauldrons, gauntlet cuffs, greaves, hems), adds garment-preserving recessed pockets, and suggests clamshell torso and pelvis cavities. It falls back to canonical proportions when a robe hides the legs.
+  - **Stylized / Creature**
+
+  Blender runs a second solver (`autosplit`): geodesic Dijkstra limb tracing with bridging between shells, and BVH ray-cast cross-section profiling. Its joints are averaged in where the two agree. An **optional local vision helper** can also refine the joints: a local ONNX / MediaPipe pose model, or a local Ollama endpoint (localhost only). It's off by default and never downloads anything.
+- **✏ Manual Surface Draw Tool** (viewport toolbar, next to Move / Rotate / Scale): draw cut lines or lassos on the mesh with a mouse, pen or touch, with orbit off while drawing. Live smoothing (Laplacian + Chaikin + Catmull-Rom) and **Node spacing** of 0.5–2.0 mm give clean nodes snapped to the surface. A **Stroke Smoothness** slider and draggable control nodes let you refine the line. Three modes:
+  - **Through-Cut**, with **Mirror X**
+  - **Garment-Preserving Recessed Pocket**
+  - **Clamshell Seam**
+
+  **Enter** applies, **Esc** clears, **Ctrl+Z** undoes. Flat lines are cut locally into watertight parts; curved ribbons, wells and pinned clamshells are done in Blender (`draw_cut` / `clamshell`).
+- **🔍 Anatomy Scanner & joint suggestions** (in *Cut* and *Add Joints*): finds the neck, shoulders, biceps, elbows, wrists, waist, hips, upper thighs, knees, boots and ankles, then suggests Character Options–style articulation:
   - Biceps / thighs / boots / waist → **Mushroom Swivel Pegs**
   - Neck / head → **Flex-Petal Ball Socket**
   - Shoulders / wrists → **Disc-and-Peg Swivel Hinges**
   - Elbows / knees → **Double-Pin Knuckle Hinges**; ankles → **Single-Pin Clevis Hinge**
   - Hips / pelvis → **Barbell Pelvis**
   - Colour-coded ghost cut planes and markers appear in the 3D view. Drag a marker to move it, switch spots on or off, change a joint type, then click **Apply All Suggested Cuts & Joints**. ActionCraft makes the cuts, and Blender builds every joint in one batch.
-  - Scanners: the built-in geometric cross-section scanner (instant, always available), the Blender cross-section scanner, and two optional AI scanners from the AI Brain: **UniRig** ([GitHub](https://github.com/VAST-AI-Research/UniRig), [Hugging Face](https://huggingface.co/VAST-AI/UniRig)), which predicts a 3D skeleton, and **Instance-Rig**-style keypoints ([GitHub](https://github.com/cansik/instance-rig)), which uses MediaPipe on a front picture and ray-casts into the mesh.
-- **💡 AI Brain:** checks your graphics card, Python and Git, recommends free offline agents (TripoSR, Hunyuan3D-2 mini / multi-view / 2.1, Stable Fast 3D, TRELLIS, UniRig, Instance-Rig), and downloads, installs, runs or removes them in one click.
+  - Scanners: the offline engine (instant, always available), the Blender cross-section scanner, and the optional local vision helper. Since v0.8.0 no anatomy scanner needs a download: the old UniRig / Instance-Rig downloads were removed.
+- **💡 AI Brain:** checks your graphics card, Python and Git, recommends free offline picture-to-3D agents (TripoSR, Hunyuan3D-2 mini / multi-view / 2.1, Stable Fast 3D, TRELLIS), and downloads, installs, runs or removes them in one click.
 - **One-click samples:** the **Test Figure** (16-part 140 mm mannequin), a **Limb Block** (peg and socket at your current gap) and a **Tolerance Calibration Strip** (pegs and rings stepping through gaps in 0.05 mm steps).
 - **Resin / Filament toggle** in the top bar:
   - **Resin:** gaps 0.15–0.30 mm, ~0.20 mm swivel, 0.25 mm hinge, 1.5 mm pin holes, optional ~80/20 tough-flexible resin blend preset.
@@ -253,6 +265,8 @@ To make the installers on your own machine (output goes to `dist/`):
 - `--screenshot <file.png>`: start, draw about 120 frames (and wait for the Blender check), save a picture of the window and exit. Used for automated checks.
 - `--scan`: run the anatomy scan on start (handy with `--screenshot`).
 - `--ai-brain`: open the AI Brain window on start.
+- `--autosplit-demo [armored|stylized]`: one-piece Test Figure with the offline auto-split preview in Step 3.
+- `--draw-demo [--curved] [--apply]`: draws a cut line across the forearm with the Manual Surface Draw Tool (mirrored), and applies it (curved: through Blender).
 - `--manual [section] [search words]`: open the User Manual on start (e.g. `--manual 4 "drain hole"`).
 
 ## How it works
@@ -272,7 +286,10 @@ ActionCraft (Rust + egui)                      Blender (background)
 - `src/app.rs`, `src/ui.rs`, `src/tabs.rs`: app state, window layout and the five workflow tabs
 - `src/settings.rs`: print profiles, joint types, generator choices, saved settings
 - `src/anatomy.rs`, `src/scan_ui.rs`: anatomy scanner, joint suggestions, resize & orient
-- `src/brain.rs`, `src/brain_ui.rs`: the AI Brain (offline agents)
+- `src/brain.rs`, `src/brain_ui.rs`: the AI Brain (offline picture-to-3D agents)
+- `src/autoseg.rs`: Offline Anatomical & Geometric Auto-Segmentation Engine (knowledge base, presets, solver)
+- `src/draw_cut.rs`: Stylus-Friendly Manual Surface Draw Cutting Tool
+- `src/vision.rs`: optional local ONNX / MediaPipe / Ollama vision helper
 - `src/manual.rs` + `USER_MANUAL.md`: the built-in User Manual (**?** button / F1), with search and diagrams
 
 Units are millimetres throughout. Exported STLs are Z-up, as slicers expect.
@@ -281,7 +298,7 @@ Units are millimetres throughout. Exported STLs are Z-up, as slicers expect.
 
 This is an early version. In the current build:
 - Offline agents run through the AI Brain. Cloud generators (Meshy, Tripo, Rodin) and ComfyUI are not wired up yet.
-- The AI agents and scanners need Python 3.10 or 3.11 and Git. UniRig and TRELLIS are heavy installs; Linux works best for them.
+- The picture-to-3D AI agents need Python 3.10 or 3.11 and Git. TRELLIS is a heavy install; Linux works best for it. Finding joints needs none of this.
 - The collision check during posing is an estimate, so print the Tolerance Strip once to confirm gaps for your printer and material.
 
 ## License

@@ -241,6 +241,12 @@ pub struct Config {
     /// AI Brain: graphics card only, share with RAM, several cards, or processor only.
     #[serde(default)]
     pub brain_memory: crate::brain::MemoryMode,
+    /// Body & outfit preset of the offline Anatomical Auto-Splitter.
+    #[serde(default)]
+    pub outfit: crate::anatomy::OutfitPreset,
+    /// Optional local vision helper (off by default; never downloads anything).
+    #[serde(default)]
+    pub vision: crate::vision::VisionConfig,
 }
 
 pub fn config_path() -> PathBuf {

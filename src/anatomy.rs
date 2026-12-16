@@ -3,12 +3,17 @@
 //! Character Options–style cut and joint suggestions.
 //!
 //! The built-in scanner slices the mesh into horizontal cross-sections and groups
-//! each slice into separate blobs (torso, arms, legs). AI backends (UniRig skeleton,
-//! Instance-Rig keypoints) and the Blender scanner refine the same landmarks.
+//! each slice into separate blobs (torso, arms, legs). The offline Anatomical & Geometric
+//! Auto-Segmentation Engine (bottom of this file) fuses those pinches with a surface-anatomy
+//! knowledge base and outfit presets; the Blender solver and optional local vision helpers refine the
+//! same landmarks. Nothing is ever downloaded.
 
 use crate::mesh::*;
 use crate::settings::JointKind;
 use eframe::egui::Color32;
+
+// The offline Anatomical & Geometric Auto-Segmentation Engine and its surface-anatomy knowledge base.
+pub use crate::autoseg::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Region {
@@ -153,6 +158,8 @@ pub struct Suggestion {
     pub garment_depth: f32,
     pub garment_core: f32,
     pub garment_on_child: bool,
+    /// Suggested as a front/back clamshell cavity (armoured torsos and pelvises) instead of a plain cut.
+    pub cavity: bool,
 }
 
 impl Suggestion {
@@ -186,6 +193,7 @@ impl Suggestion {
             garment_depth: 0.0,
             garment_core: 0.0,
             garment_on_child: false,
+            cavity: false,
         };
         s.rom = s.default_rom();
         s.rom2 = s.default_rom2();
@@ -329,7 +337,7 @@ pub fn auto_diameter(region: Region, local_w: f32, mult: f32, min_wall: f32, cle
 /// The limb's outline where the joint plane slices it: every triangle crossing the plane gives a
 /// segment, the segments are chained into loops, and the biggest loop around the point is the limb
 /// (overlapping shells give several loops; the outer one wins). Returns (loop in the plane, plane basis).
-fn limb_outline(part: &Part, point: V3, normal: V3) -> Option<(Vec<[f32; 2]>, V3, V3)> {
+pub(crate) fn limb_outline(part: &Part, point: V3, normal: V3) -> Option<(Vec<[f32; 2]>, V3, V3)> {
     let n = normalize(normal);
     let u = perpendicular(n);
     let v = cross(n, u);
@@ -387,7 +395,7 @@ fn limb_outline(part: &Part, point: V3, normal: V3) -> Option<(Vec<[f32; 2]>, V3
 }
 
 /// Area-weighted centre of a closed 2D loop.
-fn outline_centre(l: &[[f32; 2]]) -> [f32; 2] {
+pub(crate) fn outline_centre(l: &[[f32; 2]]) -> [f32; 2] {
     let (mut a, mut cx, mut cy) = (0.0f32, 0.0f32, 0.0f32);
     for i in 0..l.len() {
         let (p, q) = (l[i], l[(i + 1) % l.len()]);
@@ -1125,19 +1133,6 @@ pub fn keypoint_to_3d(model: &Model, map: (f32, f32, f32), size: u32, u: f32, v:
     match (front, back) {
         (Some(f), Some(b)) => Some([x, y, (f[2] + b[2]) * 0.5]),
         (Some(f), None) => Some([x, y, f[2] - 3.0]),
-        _ => None,
-    }
-}
-
-/// MediaPipe pose keypoint index → anatomy spot.
-pub fn mediapipe_region(i: usize) -> Option<Region> {
-    match i {
-        11 | 12 => Some(Region::Shoulder),
-        13 | 14 => Some(Region::Elbow),
-        15 | 16 => Some(Region::Wrist),
-        23 | 24 => Some(Region::Hip),
-        25 | 26 => Some(Region::Knee),
-        27 | 28 => Some(Region::Ankle),
         _ => None,
     }
 }

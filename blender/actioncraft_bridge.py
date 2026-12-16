@@ -2356,9 +2356,341 @@ def op_template_save(job):
             "watertight": checks, "made_cutter": made_cutter, "dir": out_dir}
 
 
+
+# ---------------------------------------------------------------- offline anatomical auto-splitter
+#
+# Multi-pass geometric + anatomical solver (no downloads, no AI model):
+#   1. canonical orientation (PCA up-axis, front from the feet) and the bilateral symmetry plane,
+#   2. topological extremity tracing: geodesic (Dijkstra) distance over the mesh's edge graph from the
+#      torso core finds the head, hands and feet; the geodesic path to each is the limb's centre route,
+#   3. ray-cast cross-section profiling along each path (8 rays round the re-centred limb axis), then
+#      anatomical landmark + pinch fusion against the outfit preset's proportional windows,
+#   4. joints come back as points, axes and classes for ActionCraft to preview before anything is cut.
+
+AUTOSPLIT_WINDOWS = {
+    # region: (limb path, span, window lo, window hi)
+    "Neck": ("head", "height", 0.85, 0.87),
+    "Shoulder": ("hand", "height", 0.81, 0.83),
+    "Elbow": ("hand", "s2w", 0.50, 0.54),
+    "Wrist": ("hand", "s2w", 0.86, 0.90),
+    "Waist": ("head", "height", 0.60, 0.62),
+    "Hip": ("foot", "height", 0.50, 0.53),
+    "Knee": ("foot", "height", 0.27, 0.29),
+    "Ankle": ("foot", "height", 0.05, 0.07),
+}
+# landmark weight, centre bias, search reach (share of height), window slack
+AUTOSPLIT_PRESETS = {"standard": (0.5, 0.0, 0.035, 0.0), "armored": (0.8, 0.6, 0.06, 0.01), "stylized": (0.15, 0.0, 0.03, 0.06)}
+JOINT_CLASS = {"Neck": "Ball-and-Socket", "Shoulder": "Ball-and-Socket", "Elbow": "Hinge", "Wrist": "Swivel Peg",
+               "Waist": "Swivel Peg", "Hip": "Ball-and-Socket", "Knee": "Hinge", "Ankle": "Hinge"}
+
+
+def _joined_bmesh(objs, max_verts=150000):
+    """All parts as one world-space bmesh for analysis (a decimated copy when the mesh is huge, so the
+    geodesic pass stays quick; the figure itself is never decimated)."""
+    bm = bmesh.new()
+    for ob in objs:
+        me = ob.data.copy()
+        me.transform(ob.matrix_world)
+        bm.from_mesh(me)
+        bpy.data.meshes.remove(me)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=1e-4)
+    if len(bm.verts) > max_verts:
+        me = bpy.data.meshes.new("ac_analysis")
+        bm.to_mesh(me)
+        bm.free()
+        tmp = bpy.data.objects.new("ac_analysis", me)
+        bpy.context.scene.collection.objects.link(tmp)
+        mod = tmp.modifiers.new("dec", 'DECIMATE')
+        mod.ratio = max(0.02, max_verts / float(len(me.vertices)))
+        dg = bpy.context.evaluated_depsgraph_get()
+        me2 = bpy.data.meshes.new_from_object(tmp.evaluated_get(dg))
+        bm = bmesh.new()
+        bm.from_mesh(me2)
+        bpy.data.objects.remove(tmp, do_unlink=True)
+        bpy.data.meshes.remove(me)
+        bpy.data.meshes.remove(me2)
+    bm.verts.ensure_lookup_table()
+    bm.normal_update()
+    return bm
+
+
+def _dijkstra(bm, seed):
+    """Geodesic distance over the edge graph from the torso core. Figures built from separate,
+    overlapping shells (a head pushed onto a neck, hands touching forearms) are bridged: each unreached
+    shell is entered from its point closest to what has been reached, so every limb gets a route."""
+    import heapq
+    from mathutils.kdtree import KDTree
+    n = len(bm.verts)
+    dist = [float("inf")] * n
+    prev = [-1] * n
+    dist[seed] = 0.0
+    heap = [(0.0, seed)]
+    for _round in range(64):
+        while heap:
+            d, i = heapq.heappop(heap)
+            if d > dist[i]:
+                continue
+            v = bm.verts[i]
+            for e in v.link_edges:
+                j = e.other_vert(v).index
+                nd = d + e.calc_length()
+                if nd < dist[j]:
+                    dist[j] = nd
+                    prev[j] = i
+                    heapq.heappush(heap, (nd, j))
+        reached = [i for i in range(n) if dist[i] < float("inf")]
+        todo = [i for i in range(n) if dist[i] == float("inf")]
+        if not todo or not reached:
+            break
+        kd = KDTree(len(reached))
+        for k, i in enumerate(reached):
+            kd.insert(bm.verts[i].co, k)
+        kd.balance()
+        best = None
+        for j in todo[:: max(1, len(todo) // 4000)]:
+            co, k, gap = kd.find(bm.verts[j].co)
+            if best is None or gap < best[0]:
+                best = (gap, j, reached[k])
+        gap, j, r = best
+        dist[j] = dist[r] + gap
+        prev[j] = r
+        heap = [(dist[j], j)]
+    return dist, prev
+
+
+def _path(prev, end):
+    out = []
+    while end != -1 and len(out) < 100000:
+        out.append(end)
+        end = prev[end]
+    return out[::-1]
+
+
+def _ray_section(bvh, p, t, reach):
+    """Re-centre a point inside the limb across direction t with 8 rays and return (centre, mean radius)."""
+    t = t.normalized()
+    u = t.orthogonal().normalized()
+    v = t.cross(u).normalized()
+    c = p.copy()
+    r = None
+    for _ in range(3):
+        hits = []
+        for k in range(8):
+            a = k * math.pi / 4
+            d = (u * math.cos(a) + v * math.sin(a)).normalized()
+            loc, _n, _i, dd = bvh.ray_cast(c, d, reach)
+            if loc is not None:
+                hits.append(loc)
+        if len(hits) < 5:
+            return c, r
+        c = sum(hits, Vector()) / len(hits)
+        r = sum((h - c).length for h in hits) / len(hits)
+    return c, r
+
+
+def op_autosplit(job):
+    """Offline anatomical auto-splitter (Blender pass). Returns joints in Blender coordinates."""
+    import numpy as np
+    from mathutils.bvhtree import BVHTree
+    reset_scene()
+    import_any(job["input"])
+    objs = mesh_objects()
+    if not objs:
+        raise RuntimeError("No meshes to study")
+    apply_transforms(objs)
+    p = job.get("params") or {}
+    preset = p.get("preset", "standard")
+    w, cb, search, slack = AUTOSPLIT_PRESETS.get(preset, AUTOSPLIT_PRESETS["standard"])
+    bm = _joined_bmesh(objs)
+    V = np.array([v.co[:] for v in bm.verts])
+    lo, hi = V.min(0), V.max(0)
+    H = float(hi[2] - lo[2])
+    notes = []
+    # ---- pass 1: orientation and symmetry
+    evals, evecs = np.linalg.eigh(np.cov((V - V.mean(0)).T))
+    up = evecs[:, int(np.argmax(evals))]
+    up_axis = int(np.argmax(np.abs(up)))
+    ext = hi - lo
+    upright = not (up_axis != 2 and ext[up_axis] > 1.25 * ext[2])
+    if not upright:
+        notes.append("The figure's long axis is %s, not Z: stand it upright first." % "XYZ"[up_axis])
+    bands = 48
+    zi = np.clip(((V[:, 2] - lo[2]) / max(H, 1e-6) * bands).astype(int), 0, bands - 1)
+    mids = [(V[zi == b, 0].min() + V[zi == b, 0].max()) / 2 for b in range(bands) if np.any(zi == b)]
+    sym_x = float(np.median(mids)) if mids else float((lo[0] + hi[0]) / 2)
+    feet = V[V[:, 2] < lo[2] + 0.05 * H]
+    shins = V[(V[:, 2] > lo[2] + 0.10 * H) & (V[:, 2] < lo[2] + 0.25 * H)]
+    faces_back = bool(len(feet) and len(shins) and feet[:, 1].mean() - shins[:, 1].mean() > 0.012 * H)
+    # ---- pass 2: geodesic extremities from the torso core
+    core = np.array([sym_x, (lo[1] + hi[1]) / 2, lo[2] + 0.65 * H])
+    seed = int(np.argmin(((V - core) ** 2).sum(1)))
+    dist, prev = _dijkstra(bm, seed)
+    D = np.array(dist)
+    D[~np.isfinite(D)] = -1
+    def far(mask):
+        idx = np.where(mask & (D >= 0))[0]
+        return int(idx[np.argmax(D[idx])]) if len(idx) else None
+    dx = V[:, 0] - sym_x
+    z = V[:, 2] - lo[2]
+    ends = {
+        ("head", 0): far((z > 0.78 * H) & (np.abs(dx) < 0.12 * H)),
+        ("hand", 1): far((dx > 0.08 * H) & (z > 0.30 * H) & (z < 0.95 * H)),
+        ("hand", -1): far((dx < -0.08 * H) & (z > 0.30 * H) & (z < 0.95 * H)),
+        ("foot", 1): far((dx > 0) & (z < 0.15 * H)),
+        ("foot", -1): far((dx < 0) & (z < 0.15 * H)),
+    }
+    bvh = BVHTree.FromBMesh(bm)
+    extremities = []
+    paths = {}
+    for key, e in ends.items():
+        if e is None:
+            continue
+        extremities.append({"limb": key[0], "side": key[1], "point": list(bm.verts[e].co)})
+        route = [bm.verts[i] for i in _path(prev, e)]
+        # resample every 1% of the height and profile the cross-section with rays round the limb axis
+        prof = []
+        acc = 0.0
+        step = 0.01 * H
+        for va, vb in zip(route, route[1:]):
+            a, b = va.co, vb.co
+            seg = (b - a).length
+            acc += seg
+            if acc < step:
+                continue
+            acc = 0.0
+            t = (b - a).normalized() if seg > 1e-9 else Vector((0, 0, 1))
+            if key[0] != "hand":
+                t = Vector((0, 0, 1))  # legs, neck and waist are sliced level
+            # start just inside the surface, then re-centre on the limb's axis
+            c, r = _ray_section(bvh, b - vb.normal * (0.01 * H), t, 0.3 * H)
+            if r:
+                prof.append((c, t, math.pi * r * r))
+        paths[key] = prof
+    # ---- pass 3: landmark + pinch fusion
+    joints = []
+    for region, (limb, span, w_lo, w_hi) in AUTOSPLIT_WINDOWS.items():
+        for side in ((0,) if region in ("Neck", "Waist") else (1, -1)):
+            prof = paths.get((limb, side if limb != "head" else 0))
+            if not prof:
+                continue
+            if span == "height":
+                frac = [(c.z - lo[2]) / H for c, _, _ in prof]
+            else:
+                tip = Vector(next(x["point"] for x in extremities if x["limb"] == "hand" and x["side"] == side))
+                sh = next((j["point"] for j in joints if j["region"] == "Shoulder" and j["side"] == side), None)
+                if sh is None:
+                    continue
+                sh = Vector(sh)
+                # shoulder → wrist crease: the fingertip less a canonical hand length (10.8% of height)
+                ax = (tip - sh).normalized()
+                L = max((tip - sh).length - 0.108 * H, 0.6 * (tip - sh).length, 1e-6)
+                frac = [(c - sh).dot(ax) / L for c, _, _ in prof]
+            lo_w, hi_w = w_lo - slack, w_hi + slack
+            mid = (w_lo + w_hi) / 2
+            cand = [k for k, f in enumerate(frac) if lo_w - search - 0.05 <= f <= hi_w + search + 0.05]
+            if not cand:
+                continue
+            a_ref = max(prof[k][2] for k in cand) or 1.0
+            best = None
+            for k in cand:
+                f = frac[k]
+                outside = (lo_w - f) if f < lo_w else (f - hi_w) if f > hi_w else 0.0
+                canon = ((1 - cb) * outside + cb * abs(f - mid)) / 0.05
+                score = w * canon + (1 - w) * prof[k][2] / a_ref
+                if best is None or score < best[0]:
+                    best = (score, k, f)
+            _, k, f = best
+            c, t, area = prof[k]
+            joints.append({"region": region, "side": side, "point": [c.x, c.y, c.z], "axis": [t.x, t.y, t.z],
+                           "fraction": round(f, 4), "window": [w_lo, w_hi], "area_mm2": round(area, 2),
+                           "class": "Clamshell Cavity" if preset == "armored" and region in ("Waist", "Hip") else JOINT_CLASS[region]})
+        # shoulders are measured before elbows and wrists: AUTOSPLIT_WINDOWS keeps that order
+    bm.free()
+    msg = "Blender auto-splitter (%s): %d joints from %d traced limbs, symmetry plane X = %.2f mm%s" % (
+        preset, len(joints), len(paths), sym_x, "" if upright else " (figure not upright)")
+    return {"ok": True, "message": msg, "joints": joints, "extremities": extremities, "notes": notes,
+            "orientation": {"up_axis": up_axis, "upright": upright, "faces_back": faces_back, "sym_x": sym_x},
+            "height": H, "preset": preset}
+
+
+# ---------------------------------------------------------------- manual surface draw cuts
+
+def _ribbon_solid(pts, d, s, L, L2):
+    """A closed solid bounded on one side by the ribbon swept from the drawn curve along the view
+    direction d, reaching L2 towards side s. Intersecting a part with it takes the piece on side s."""
+    def build(bm):
+        if len(pts) < 2:
+            return
+        ext = [pts[0] - (pts[1] - pts[0]).normalized() * L] + list(pts) + [pts[-1] + (pts[-1] - pts[-2]).normalized() * L]
+        rows = []
+        for q in ext:
+            a = bm.verts.new(q - d * L)
+            b = bm.verts.new(q + d * L)
+            c = bm.verts.new(q + d * L + s * L2)
+            e = bm.verts.new(q - d * L + s * L2)
+            rows.append((a, b, c, e))
+        for r0, r1 in zip(rows, rows[1:]):
+            for k in range(4):
+                bm.faces.new((r0[k], r1[k], r1[(k + 1) % 4], r0[(k + 1) % 4]))
+        bm.faces.new(rows[0][::-1])
+        bm.faces.new(rows[-1])
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    return build
+
+
+def op_draw_cut(job):
+    """Cuts drawn on the surface in ActionCraft: a curved through-cut (ribbon), or a garment-preserving
+    recessed pocket (the loop's plane cut, then the rim kept whole on the parent with a well)."""
+    reset_scene()
+    import_any(job["input"])
+    apply_transforms(mesh_objects())
+    p = job["params"]
+    objs = {o.name: o for o in mesh_objects()}
+    done = []
+    for c in p["cuts"]:
+        ob = objs.get(c["part"])
+        if ob is None:
+            done.append("%s: part not found" % c["part"])
+            continue
+        lo, hi = bounds([ob])
+        size = (hi - lo).length * 2 + 10
+        child = bpy.data.objects.new(ob.name + "_" + c.get("name", "Cut").replace(" ", "_"), ob.data.copy())
+        bpy.context.scene.collection.objects.link(child)
+        if c["mode"] == "through":
+            pts = [Vector(q) for q in c["points"]]
+            d = Vector(c["view"]).normalized()
+            s = Vector(c["side"]).normalized()
+            build = _ribbon_solid(pts, d, s, size, size)
+            cut_with(child, build, "ac_ribbon_keep", 'INTERSECT')
+            cut_with(ob, build, "ac_ribbon_cut")
+        else:
+            n = Vector(c["normal"]).normalized()
+            co = Vector(c["point"])
+            frame = Matrix.Translation(co) @ n.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+            cut_with(child, lambda bm: add_box(bm, frame, size, size, -size, 0.0), "ac_pocket_keep")
+            cut_with(ob, lambda bm: add_box(bm, frame, size, size, 0.0, size), "ac_pocket_cut")
+        for o in (ob, child):
+            repair_small(o)
+        if not child.data.polygons:
+            bpy.data.objects.remove(child, do_unlink=True)
+            done.append("%s: the line didn't cross the part" % ob.name.replace("_", " "))
+            continue
+        moved = 0.0
+        if c["mode"] == "pocket":
+            moved = garment_recess(ob, child, Vector(c["point"]), Vector(c["normal"]).normalized(),
+                                   float(c.get("depth_mm", 3.0)), float(c.get("core_d_mm", 6.0)) / 2, float(c.get("clearance_mm", 0.2)))
+        done.append("%s → %s%s" % (ob.name.replace("_", " "), child.name.replace("_", " "),
+                                   " (rim %.1f mm³ kept whole, recessed well)" % moved if moved else ""))
+    validate(mesh_objects())
+    export_obj(job["output"])
+    report, _ = verify_export(job["output"])
+    msg = "Draw cut: " + "; ".join(done) + "; %s" % ("watertight" if report["watertight"] else "%d open edges" % report["open_edges"])
+    return {"ok": True, "output": job["output"], "message": msg, "manifold": report}
+
+
 OPS = {"ping": op_ping, "gpu": op_gpu, "clamshell": op_clamshell, "import": op_import, "check": op_import, "remesh": op_remesh,
        "hollow": op_hollow, "joint": op_joint, "joints": op_joints, "transform": op_transform,
-       "anatomy": op_anatomy, "skeleton": op_skeleton, "export": op_export,
+       "anatomy": op_anatomy, "autosplit": op_autosplit, "draw_cut": op_draw_cut, "skeleton": op_skeleton, "export": op_export,
        "template_import": op_template_import, "template_save": op_template_save}
 
 

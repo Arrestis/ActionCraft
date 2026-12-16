@@ -2,33 +2,32 @@
 
 use crate::anatomy::{self, Region};
 use crate::app::*;
-use crate::blender::{Job, JobResult};
-use crate::brain::{self, Purpose};
+use crate::blender::JobResult;
+#[allow(unused_imports)]
 use crate::mesh::{self, *};
 use crate::settings::JointKind;
 use crate::ui::section;
 use eframe::egui::{self, Color32, RichText};
 use serde_json::json;
-use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScanMethod {
+    /// Built-in offline engine, refined by Blender's cross-sections when it's connected.
     Auto,
     BuiltIn,
     Blender,
-    InstanceRig,
-    UniRig,
+    /// Built-in engine, then the optional local vision helper (ONNX / MediaPipe or local Ollama).
+    LocalVision,
 }
 
 impl ScanMethod {
-    const ALL: [ScanMethod; 5] = [ScanMethod::Auto, ScanMethod::BuiltIn, ScanMethod::Blender, ScanMethod::InstanceRig, ScanMethod::UniRig];
+    const ALL: [ScanMethod; 4] = [ScanMethod::Auto, ScanMethod::BuiltIn, ScanMethod::Blender, ScanMethod::LocalVision];
     fn label(self) -> &'static str {
         match self {
-            ScanMethod::Auto => "Auto (best available)",
-            ScanMethod::BuiltIn => "Built-in geometric (instant)",
+            ScanMethod::Auto => "Auto (offline engine + Blender)",
+            ScanMethod::BuiltIn => "Built-in offline engine (instant)",
             ScanMethod::Blender => "Blender cross-sections",
-            ScanMethod::InstanceRig => "Instance-Rig keypoints (AI, light)",
-            ScanMethod::UniRig => "UniRig skeleton (AI, best)",
+            ScanMethod::LocalVision => "Offline engine + local vision helper",
         }
     }
 }
@@ -175,7 +174,8 @@ impl App {
     pub fn start_scan(&mut self) {
         let Some(model) = self.model.clone() else { return };
         let model = &model;
-        let base = match anatomy::scan_geometric(model) {
+        // the offline Anatomical & Geometric Auto-Segmentation Engine (pinches + surface landmarks)
+        let base = match anatomy::auto_detect(model, self.outfit) {
             Ok(r) => r,
             Err(e) => {
                 self.scan_status = Some(e.clone());
@@ -196,7 +196,7 @@ impl App {
         self.suggestions = fresh;
         self.sugg_sel = None;
         self.sel_item = None;
-        let mut notes = vec![format!("Built-in scan found {} spots ({}), sized from each limb's local width.", self.suggestions.len(), base.pose)];
+        let mut notes = vec![format!("Offline engine ({}) found {} spots ({}), sized from each limb's local width.", self.outfit.short(), self.suggestions.len(), base.pose)];
         if !thin.is_empty() {
             notes.push(format!("Thin spots: {}.", thin.join("; ")));
         }
@@ -212,40 +212,10 @@ impl App {
                 notes.push("Blender isn't connected, so the built-in result is shown.".into());
             }
         }
-        let dir = self.brain_dir();
-        let ai = match method {
-            ScanMethod::UniRig => Some("unirig"),
-            ScanMethod::InstanceRig => Some("instancerig"),
-            ScanMethod::Auto => ["unirig", "instancerig"].into_iter().find(|id| brain::is_installed(&dir, id)),
-            _ => None,
-        };
-        if let Some(id) = ai {
-            let spec = brain::agent(id).unwrap();
-            if !brain::is_installed(&dir, id) {
-                notes.push(format!("{} isn't installed: open the AI Brain to add it.", spec.name));
-            } else if self.brain_task.is_some() {
-                notes.push("The AI Brain is busy, so the AI scanner was skipped.".into());
-            } else {
-                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                let out = dir.join("outputs").join(format!("scan-{id}-{stamp}"));
-                let _ = std::fs::create_dir_all(&out);
-                let input = if id == "instancerig" {
-                    let (img, map) = anatomy::render_front(model, 768);
-                    self.scan_map = Some(map);
-                    let p = out.join("front.png");
-                    img.save(&p).map(|_| p).map_err(|e| e.to_string())
-                } else {
-                    let p = out.join("mesh.obj");
-                    mesh::save_obj(model, &p, true).map(|_| p)
-                };
-                match input {
-                    Ok(p) => {
-                        let mem = self.config.brain_memory.resolve(spec, self.sys.as_ref().and_then(|s| s.vram_gb));
-                        self.brain_task = Some(brain::start_run(spec, &dir, [Some(p), None, None], out, None, mem));
-                        notes.push(format!("{} is refining the joints…", spec.name));
-                    }
-                    Err(e) => notes.push(format!("Could not prepare the AI scan: {e}")),
-                }
+        if method == ScanMethod::LocalVision {
+            match self.start_vision_helper() {
+                Ok(what) => notes.push(format!("The {what} is refining the joints…")),
+                Err(e) => notes.push(e),
             }
         }
         let msg = notes.join(" ");
@@ -267,7 +237,7 @@ impl App {
             match anatomy::scan_from_blender(&r.report, model) {
                 Ok(scan) => {
                     let mut n = 0;
-                    for s in self.suggestions.iter_mut().filter(|s| s.source == "built-in" && !s.locked) {
+                    for s in self.suggestions.iter_mut().filter(|s| matches!(s.source, "built-in" | "offline anatomy engine" | "canonical") && !s.locked) {
                         if let Some(b) = scan.suggestions.iter().find(|b| b.region == s.region && b.side == s.side) {
                             s.point = b.point;
                             s.diameter = b.diameter;
@@ -279,60 +249,10 @@ impl App {
                 }
                 Err(e) => self.set_scan_note(format!("Blender scan: {e}; keeping the built-in result.")),
             }
-        } else {
-            let (lo, hi) = model.bounds();
-            let h = hi[1] - lo[1];
-            let joints: Vec<(Option<Region>, V3)> = r
-                .report
-                .get("joints")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|p| {
-                            let f = |i: usize| p.get(i).and_then(|x| x.as_f64()).map(|x| x as f32);
-                            Some((None, [f(0)?, f(2)?, -f(1)?]))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let n = anatomy::refine(&mut self.suggestions, &joints, 0.07 * h, "UniRig");
-            self.set_scan_note(format!("UniRig skeleton: {} joints read, {n} spots snapped to it.", joints.len()));
         }
     }
 
-    /// Results of the AI Brain anatomy agents.
-    pub fn anatomy_ai_result(&mut self, agent: &str, path: &Path) {
-        if agent == "unirig" {
-            let Some(bridge) = self.bridge.as_mut() else {
-                self.warn("Reading UniRig's skeleton needs Blender.");
-                return;
-            };
-            bridge.submit(Job { op: "skeleton".into(), input: Some(path.to_string_lossy().into()), output: None, params: json!({}) }, "skeleton");
-            self.info("Blender is reading UniRig's skeleton…");
-            return;
-        }
-        let (Some(model), Some(map)) = (&self.model, self.scan_map) else { return };
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
-        let mut pts: Vec<(Option<Region>, V3)> = Vec::new();
-        if let Some(obj) = v.as_object() {
-            for (k, val) in obj {
-                let (Ok(i), Some(a)) = (k.parse::<usize>(), val.as_array()) else { continue };
-                let g = |j: usize| a.get(j).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
-                if g(2) < 0.3 {
-                    continue;
-                }
-                if let (Some(region), Some(p)) = (anatomy::mediapipe_region(i), anatomy::keypoint_to_3d(model, map, 768, g(0), g(1))) {
-                    pts.push((Some(region), p));
-                }
-            }
-        }
-        let (lo, hi) = model.bounds();
-        let n = anatomy::refine(&mut self.suggestions, &pts, 0.1 * (hi[1] - lo[1]), "Instance-Rig");
-        self.set_scan_note(format!("Instance-Rig found {} keypoints and moved {n} spots.", pts.len()));
-    }
-
-    fn set_scan_note(&mut self, s: String) {
+    pub fn set_scan_note(&mut self, s: String) {
         let base = self.scan_status.clone().unwrap_or_default();
         let base = base.split(" | ").next().unwrap_or("").to_string();
         self.scan_status = Some(format!("{base} | {s}"));
@@ -384,14 +304,8 @@ impl App {
                 ui.selectable_value(&mut self.scan_method, m, m.label());
             }
         });
-        let dir = self.brain_dir();
-        let installed: Vec<&str> = brain::AGENTS.iter().filter(|a| a.purpose == Purpose::Anatomy && brain::is_installed(&dir, a.id)).map(|a| a.name).collect();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(if installed.is_empty() { "AI scanners: none installed".to_string() } else { format!("AI scanners: {}", installed.join(", ")) }).size(11.5).color(Color32::from_gray(150)));
-            if ui.small_button("AI Brain…").clicked() {
-                self.brain_open = true;
-            }
-        });
+        ui.label(RichText::new("✔ 100% offline: nothing to download. The optional helper below only uses a model already on this PC.").size(11.5).color(OK));
+        self.vision_settings_ui(ui);
         if ui.button("🔍 Find landmarks with this scanner").on_hover_text("Shows the neck, shoulders, elbows, wrists, waist, hips, knees and ankles it finds; Auto-split then cuts there").clicked() {
             self.start_scan();
         }

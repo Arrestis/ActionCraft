@@ -71,9 +71,6 @@ impl App {
                     self.good(format!("AI Brain: {agent} installed. Checking the PC again…"));
                     self.recheck_system();
                 }
-                ("run", Ok(Some(path))) if brain::agent(agent).map(|a| a.purpose == brain::Purpose::Anatomy).unwrap_or(false) => {
-                    self.anatomy_ai_result(agent, &path);
-                }
                 ("run", Ok(Some(path))) => {
                     self.good(format!("{name} made a model. Cleaning it up and scaling to 140 mm…"));
                     self.import_path(&path);
@@ -230,13 +227,9 @@ impl App {
         let ready_tools = sys.python.is_some() && sys.git.is_some();
         let rec_id = self.sys.as_ref().map(|s| brain::recommend(s).id);
         for (gi, spec) in AGENTS.iter().enumerate() {
-            let anatomy = spec.purpose == brain::Purpose::Anatomy;
             if gi == 0 {
                 section(ui, "Model makers: pictures → 3D");
-            }
-            if anatomy && AGENTS[gi - 1].purpose != brain::Purpose::Anatomy {
-                section(ui, "Anatomy scanners: find joints on the 3D model");
-                ui.label(RichText::new("Used by 'Scan Anatomy & Suggest Joints' in the Cut and Add Joints steps. Without them, ActionCraft still scans with its built-in and Blender cross-section scanners.").size(12.5));
+                ui.label(RichText::new("Finding joints never needs a download: the built-in offline Anatomical Auto-Splitter in Step 3 does it on this PC.").size(12.0).color(OK));
             }
             let installed = brain::is_installed(&dir, spec.id);
             let unfinished = !installed && brain::has_unfinished_install(&dir, spec.id) && self.brain_task.as_ref().map(|t| t.agent != spec.id).unwrap_or(true);
@@ -250,14 +243,12 @@ impl App {
                 FitLevel::TooBig => ("Needs a bigger graphics card", BAD),
                 FitLevel::WrongOs => ("Linux only", BAD),
             };
-            let chosen = !anatomy && self.brain_agent == spec.id;
+            let chosen = self.brain_agent == spec.id;
             let frame = egui::Frame::group(ui.style()).fill(if chosen { Color32::from_rgb(52, 44, 34) } else { Color32::from_rgb(36, 38, 46) }).corner_radius(8.0);
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    if anatomy {
-                        ui.label(RichText::new(spec.name).strong().size(15.0));
-                    } else if ui.radio(chosen, RichText::new(spec.name).strong().size(15.0)).clicked() {
+                    if ui.radio(chosen, RichText::new(spec.name).strong().size(15.0)).clicked() {
                         self.brain_agent = spec.id;
                         self.config.brain_agent = Some(spec.id.to_string());
                         self.config.save();
