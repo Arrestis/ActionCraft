@@ -668,7 +668,8 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
                 let i = self.suggestions.len() - 1;
                 self.sugg_sel = Some(i);
                 self.sel_item = Some(crate::xform::SelItem::Joint(i));
-                self.good(msg);
+                let fixed = self.enforce_containment(Some(vec![i]));
+                self.good(if fixed.is_empty() { msg } else { format!("{msg}. Kept inside: {}", fixed.join("; ")) });
             }
             None => self.warn(format!("Couldn't tell what kind of joint {} needs. Use 'Add joint at selected part' and pick the type.", key.1)),
         }
@@ -694,6 +695,7 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         }
         self.sugg_sel = None;
         self.sel_item = None;
+        let contained = self.enforce_containment(None);
         let thin: Vec<String> = self.suggestions.iter().filter(|s| s.diameter <= 2.0 + 1e-3).map(|s| s.name()).collect();
         let mut msg = format!("{n} joints placed on the seams, each centred in its own part, 50–60% of the part's width, 1/5 deep");
         if kept > 0 {
@@ -701,6 +703,9 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         }
         if pockets > 0 {
             msg += &format!("; {pockets} with garment-preserving pockets");
+        }
+        if !contained.is_empty() {
+            msg += &format!("; {} moved or shrunk to stay inside the figure", contained.len());
         }
         if !thin.is_empty() {
             msg += &format!(". Thin spots: {}", thin.join(", "));

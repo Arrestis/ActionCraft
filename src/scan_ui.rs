@@ -196,12 +196,16 @@ impl App {
         self.suggestions = fresh;
         self.sugg_sel = None;
         self.sel_item = None;
+        let contained = self.enforce_containment(None);
         let mut notes = vec![format!("Offline engine ({}) found {} spots ({}), sized from each limb's local width.", self.outfit.short(), self.suggestions.len(), base.pose)];
         if !thin.is_empty() {
             notes.push(format!("Thin spots: {}.", thin.join("; ")));
         }
         if n_locked > 0 {
             notes.push(format!("{n_locked} locked joint(s) kept where you put them."));
+        }
+        if !contained.is_empty() {
+            notes.push(format!("{} joint(s) moved or shrunk to stay inside the figure.", contained.len()));
         }
         let method = self.scan_method;
         if matches!(method, ScanMethod::Blender | ScanMethod::Auto) {
@@ -262,6 +266,12 @@ impl App {
     // ------------------------------------------------------------ apply
 
     pub fn apply_suggestions(&mut self, joints: bool) {
+        // nothing is built sticking out of the figure: every joint (unless overridden) is checked through
+        // its swing and pulled inside first
+        let contained = self.enforce_containment(None);
+        if !contained.is_empty() {
+            self.info(format!("Containment: {}", contained.join("; ")));
+        }
         let Some(model) = &self.model else { return };
         let plan = plan_cuts_and_joints(model, &self.suggestions, self.settings(), self.rom_relief, &self.templates, &self.manual_cuts);
         if plan.built.is_empty() {
@@ -439,6 +449,8 @@ impl App {
             let w = anatomy::extent_along(part, c, ax, 1.0) + anatomy::extent_along(part, c, scale(ax, -1.0), 1.0);
             (w > 0.5).then_some(w)
         });
+        let contain = self.containment_of(i);
+        let mut fit_now = false;
         let s = &mut self.suggestions[i];
         let before = (s.point, s.normal, s.hinge_deg, s.cut_offset);
         ui.group(|ui| {
@@ -450,6 +462,29 @@ impl App {
                     ui.toggle_value(&mut s.locked, label)
                         .on_hover_text("Keep this joint exactly where you put it when you scan again or change the print profile");
                 });
+            });
+            // Mesh Containment badge: the disc / socket / clevis / pins stay inside the outer skin
+            ui.horizontal_wrapped(|ui| {
+                match contain {
+                    Some(c) if c.ok(min_wall) => {
+                        ui.label(RichText::new(format!("✔ Mesh Containment OK · wall margin {:.2} mm", c.margin)).strong().color(OK))
+                            .on_hover_text(format!("Every part of this joint stays at least {min_wall:.1} mm inside the outer surface{}", if c.swing { ", through its whole swing" } else { "" }));
+                    }
+                    Some(c) => {
+                        let txt = if c.protrudes { format!("⚠ Breaks through the outer wall ({:.2} mm)", c.margin) } else { format!("⚠ Wall margin {:.2} mm (needs {min_wall:.1} mm)", c.margin) };
+                        ui.label(RichText::new(txt).strong().color(Color32::from_rgb(255, 80, 80)));
+                        if ui.small_button("Fit inside mesh").on_hover_text("Move it inwards and shrink it until it keeps the minimum wall").clicked() {
+                            fit_now = true;
+                        }
+                    }
+                    None => {
+                        ui.label(RichText::new("Checking mesh containment…").color(Color32::from_gray(150)));
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut s.contain_override, RichText::new("Allow outer-wall breakthrough (override)").size(11.5))
+                    .on_hover_text("Normally ActionCraft pulls a joint back inside the figure when it gets too close to the skin. Tick this to place it exactly where you want, even through the wall");
             });
             let current = match s.template.as_ref().and_then(|id| templates.iter().find(|t| &t.id == id)) {
                 Some(t) => format!("★ {}", t.name),
@@ -659,6 +694,15 @@ impl App {
         if (s.point, s.normal, s.hinge_deg, s.cut_offset) != before {
             s.locked = true;
             s.source = "hand-placed";
+        }
+        if fit_now {
+            if let Some(s) = self.suggestions.get_mut(i) {
+                s.contain_override = false;
+            }
+            self.after_joint_edit(i);
+            if self.containment_of(i).map(|c| c.ok(min_wall)).unwrap_or(false) {
+                self.good(format!("{} now fits inside the figure", self.suggestions[i].name()));
+            }
         }
         if align {
             self.align_selected(i);
@@ -1004,7 +1048,8 @@ pub fn plan_cuts_and_joints(model: &Model, suggestions: &[anatomy::Suggestion], 
             // a locked (hand-placed) joint keeps its exact position, and so does a joint between separated
             // parts (already centred in the narrower part's own cross-section); otherwise Blender centres
             // it on the cut face
-            "recenter": !s.locked && s.parts.is_none(),
+            // a shoulder placed by the containment check (inwards and down) keeps that spot in Blender
+            "recenter": !s.locked && s.parts.is_none() && !(s.region == anatomy::Region::Shoulder && !s.contain_override),
             "hollow_bore": true,
             // separate-first: depth is 1/5 of the host part's thickness along the joint axis, and the two
             // parts are trimmed where they overlap at the seam before the joint is built
@@ -1012,6 +1057,11 @@ pub fn plan_cuts_and_joints(model: &Model, suggestions: &[anatomy::Suggestion], 
             "host_len_mm": s.host_len,
             "trim_seam": s.parts.is_some(),
         }));
+        // Blender re-checks containment against the real parts before building (unless overridden)
+        {
+            let j = plan.joints.last_mut().unwrap();
+            j["contain"] = json!({ "min_wall_mm": st.min_wall, "override": s.contain_override });
+        }
         // garment-preserving recess: keep the collar / cuff / robe / boot-top rim whole on its shell
         if s.garment_depth > 0.0 {
             let j = plan.joints.last_mut().unwrap();

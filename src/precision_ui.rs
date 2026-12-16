@@ -14,6 +14,60 @@ const SEL: Color32 = Color32::WHITE;
 const MANUAL_COL: Color32 = Color32::from_rgb(255, 110, 70);
 
 impl App {
+    // ------------------------------------------------------------ mesh containment
+
+    /// Zero-protrusion check + automatic inset / clamping for the given joints (all if None). Joints
+    /// with the override ticked are only checked. Returns one note per joint that was changed.
+    pub fn enforce_containment(&mut self, which: Option<Vec<usize>>) -> Vec<String> {
+        let Some(model) = self.model.clone() else { return vec![] };
+        let (min_wall, clearance, fs) = (self.settings().min_wall, self.settings().swivel, crate::scan_ui::fig_scale(&model));
+        let idx: Vec<usize> = which.unwrap_or_else(|| (0..self.suggestions.len()).collect());
+        let mut notes = Vec::new();
+        for i in idx {
+            let Some(s) = self.suggestions.get_mut(i) else { continue };
+            if !s.enabled {
+                continue;
+            }
+            let (c, msg) = anatomy::contain_joint(&model, s, min_wall, clearance, fs);
+            let key = xform::contain_key(s);
+            self.contain_cache.insert(i, (key, c));
+            if let Some(m) = msg {
+                notes.push(m);
+            }
+        }
+        notes
+    }
+
+    /// Keep the live containment results current (quick rest-pose check, only for joints that moved).
+    pub fn refresh_containment(&mut self) {
+        if !matches!(self.tab, Tab::Cut | Tab::Joints) || self.suggestions.is_empty() {
+            return;
+        }
+        let Some(model) = &self.model else { return };
+        let clearance = self.settings().swivel;
+        self.contain_cache.retain(|i, _| *i < self.suggestions.len());
+        // at most a few joints per frame, so dragging stays smooth on big meshes
+        let mut budget = 3;
+        for (i, s) in self.suggestions.iter().enumerate() {
+            let key = xform::contain_key(s);
+            if self.contain_cache.get(&i).map(|c| c.0) == Some(key) {
+                continue;
+            }
+            if budget == 0 {
+                break;
+            }
+            budget -= 1;
+            let c = anatomy::check_containment(model, s, clearance, false);
+            self.contain_cache.insert(i, (key, c));
+        }
+    }
+
+    /// The live result for joint `i`, if it's current.
+    pub fn containment_of(&self, i: usize) -> Option<anatomy::Containment> {
+        let s = self.suggestions.get(i)?;
+        self.contain_cache.get(&i).filter(|c| c.0 == xform::contain_key(s)).map(|c| c.1)
+    }
+
     // ------------------------------------------------------------ item access
 
     pub fn item_state(&self, sel: SelItem) -> Option<ItemState> {
@@ -133,7 +187,11 @@ impl App {
             }
         }
         if !resp.dragged() {
-            self.xdrag = None;
+            if self.xdrag.take().is_some() {
+                if let Some(SelItem::Joint(i)) = self.sel_item {
+                    self.after_joint_edit(i);
+                }
+            }
         }
         if resp.clicked() {
             if let Some(p) = resp.interact_pointer_pos() {
@@ -231,6 +289,20 @@ impl App {
         }
     }
 
+    /// After a joint was moved, scaled or mirrored by hand: re-check it through its full swing and,
+    /// unless its override is on, pull it back inside the figure if it got too close to the skin.
+    pub fn after_joint_edit(&mut self, i: usize) {
+        let min_wall = self.settings().min_wall;
+        let over = self.suggestions.get(i).map(|s| s.contain_override).unwrap_or(true);
+        let notes = self.enforce_containment(Some(vec![i]));
+        let c = self.containment_of(i);
+        match (notes.first(), c) {
+            (Some(n), _) if !over => self.warn(format!("Kept inside the figure: {n}")),
+            (_, Some(c)) if over && !c.ok(min_wall) => self.warn(format!("Override on: this joint is {:.2} mm from the outer wall (needs {min_wall:.1} mm){}", c.margin, if c.protrudes { " and breaks through" } else { "" })),
+            _ => {}
+        }
+    }
+
     pub fn nudge_selected(&mut self, sel: SelItem, k: usize, mm: f32) {
         if let Some(st) = self.item_state(sel) {
             self.set_item_state(sel, xform::nudge(&st, k, mm));
@@ -252,6 +324,7 @@ impl App {
                         xform::mirror_joint(&s, &mut other);
                         self.suggestions[j] = other;
                         self.good(format!("Mirrored {} onto {} (position, angle, size, range and cut)", s.name(), self.suggestions[j].name()));
+                        self.after_joint_edit(j);
                     }
                     None => {
                         let mut other = s.clone();
@@ -259,6 +332,8 @@ impl App {
                         xform::mirror_joint(&s, &mut other);
                         self.suggestions.push(other);
                         self.good(format!("Added a mirrored copy of {}", s.name()));
+                        let j = self.suggestions.len() - 1;
+                        self.after_joint_edit(j);
                     }
                 }
             }
@@ -316,9 +391,14 @@ impl App {
         // joint markers
         for (i, s) in self.suggestions.iter().enumerate() {
             let Some((c, _)) = view.project(s.point) else { continue };
-            let col = if s.enabled { anatomy::joint_color(s.kind) } else { Color32::from_gray(140) };
+            // warning red when the joint's hardware is too close to (or through) the outer skin
+            let breach = self.containment_of(i).map(|c| !c.ok(self.settings().min_wall)).unwrap_or(false);
+            let col = if !s.enabled { Color32::from_gray(140) } else if breach { Color32::from_rgb(255, 40, 40) } else { anatomy::joint_color(s.kind) };
             let is_sel = sel == Some(SelItem::Joint(i));
             let inside = hidden(s.point, is_sel);
+            if breach && s.enabled {
+                p.circle_stroke(c, 11.0, Stroke::new(2.0_f32, Color32::from_rgb(255, 40, 40)));
+            }
             let r = if is_sel { 7.5 } else { 5.5 };
             if inside {
                 // X-ray ghost: hollow marker with a soft halo, so a pivot buried in a limb stays visible

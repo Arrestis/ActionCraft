@@ -223,6 +223,11 @@ pub struct App {
     pub vision_task: Option<crate::vision::VisionTask>,
     /// --draw-demo --curved --apply: apply the drawn line once Blender is connected.
     pub draw_demo_pending: bool,
+    /// The running Blender job's own progress line, and when it was last read.
+    pub blender_step: Option<String>,
+    pub step_tick: u64,
+    /// Live Mesh Containment per joint: (state fingerprint, result).
+    pub contain_cache: HashMap<usize, (u64, crate::anatomy::Containment)>,
 }
 
 impl App {
@@ -336,6 +341,9 @@ impl App {
             pending_garments: Vec::new(),
             vision_task: None,
             draw_demo_pending: false,
+            blender_step: None,
+            step_tick: 0,
+            contain_cache: HashMap::new(),
         };
         app.outfit = app.config.outfit;
         app.brain_open = std::env::args().any(|a| a == "--ai-brain");

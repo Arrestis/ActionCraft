@@ -216,8 +216,20 @@ impl App {
         // what the system is doing right now: Blender jobs (oldest first) and the AI Brain
         let mut work: Vec<(String, f32, Option<f32>)> = Vec::new();
         if let Some(b) = &self.bridge {
+            // the step Blender reports (read a few times a second, not every frame)
+            let step = if (ctx.input(|i| i.time) * 4.0) as u64 != self.step_tick {
+                self.step_tick = (ctx.input(|i| i.time) * 4.0) as u64;
+                self.blender_step = b.current_step();
+                self.blender_step.clone()
+            } else {
+                self.blender_step.clone()
+            };
             for (i, (what, t)) in b.running.iter().enumerate() {
-                let label = if i == 0 { what.clone() } else { format!("{what} (waiting)") };
+                let label = match (i, &step) {
+                    (0, Some(s)) => format!("{what} · {s}"),
+                    (0, None) => what.clone(),
+                    _ => format!("{what} (waiting)"),
+                };
                 work.push((label, t.elapsed().as_secs_f32(), None));
             }
         }
@@ -430,6 +442,8 @@ impl App {
             self.manifold = self.model.as_ref().map(|m| m.manifold_report());
         }
 
+        // live Mesh Containment for joints moved, scaled or mirrored (cheap: only changed ones)
+        self.refresh_containment();
         let painter = ui.painter_at(rect);
         let cut_plane = (self.tab == Tab::Cut && self.oneoff_open).then_some((self.cut_point, self.cut_normal));
         let joint_marker = if self.tab == Tab::Joints { self.selected.and_then(|s| self.joint_list().into_iter().find(|j| j.1 == s)).map(|j| j.2) } else { None };

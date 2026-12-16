@@ -65,6 +65,18 @@ pub struct CutPlane {
     pub enabled: bool,
 }
 
+/// A fingerprint of everything that changes a joint's hardware shape or place (position, direction,
+/// hinge spin, size, depth, type): the live containment check re-runs only when it changes.
+pub fn contain_key(s: &Suggestion) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for v in s.point.iter().chain(s.normal.iter()).chain([s.hinge_deg, s.diameter, s.effective_depth()].iter()) {
+        v.to_bits().hash(&mut h);
+    }
+    (s.kind as u8).hash(&mut h);
+    h.finish()
+}
+
 // ---------------------------------------------------------------- orientation helpers
 
 fn base_x(n: V3) -> V3 {

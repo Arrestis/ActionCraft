@@ -15,6 +15,9 @@ use eframe::egui::Color32;
 // The offline Anatomical & Geometric Auto-Segmentation Engine and its surface-anatomy knowledge base.
 pub use crate::autoseg::*;
 
+// Shoulder & joint geometry containment (zero protrusion).
+pub use crate::contain::*;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Region {
     Neck,
@@ -160,6 +163,8 @@ pub struct Suggestion {
     pub garment_on_child: bool,
     /// Suggested as a front/back clamshell cavity (armoured torsos and pelvises) instead of a plain cut.
     pub cavity: bool,
+    /// Let this joint break through the outer wall (the containment check still reports it).
+    pub contain_override: bool,
 }
 
 impl Suggestion {
@@ -194,6 +199,7 @@ impl Suggestion {
             garment_core: 0.0,
             garment_on_child: false,
             cavity: false,
+            contain_override: false,
         };
         s.rom = s.default_rom();
         s.rom2 = s.default_rom2();

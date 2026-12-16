@@ -6,6 +6,7 @@
 mod anatomy;
 mod app;
 mod autoseg;
+mod contain;
 mod draw_cut;
 mod vision;
 mod blender;

@@ -120,6 +120,8 @@ pub struct Bridge {
     /// Jobs waiting or running, oldest first: (what it is, when it was sent), for the status bar.
     pub running: Vec<(String, std::time::Instant)>,
     pub work_dir: PathBuf,
+    /// The running job's progress file (Blender writes what it's doing into it).
+    pub progress: std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
 }
 
 impl Bridge {
@@ -131,6 +133,8 @@ impl Bridge {
         let (tx, job_rx) = channel::<(Job, String)>();
         let (res_tx, rx) = channel::<JobResult>();
         let wd = work_dir.clone();
+        let progress = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let prog = progress.clone();
         std::thread::spawn(move || {
             let mut counter = 0u32;
             while let Ok((job, tag)) = job_rx.recv() {
@@ -140,6 +144,9 @@ impl Bridge {
                 let result_path = wd.join(format!("job-{counter}.result.json"));
                 let mut value = serde_json::to_value(&job).unwrap_or(Value::Null);
                 value["result"] = Value::String(result_path.to_string_lossy().to_string());
+                let progress_path = wd.join(format!("job-{counter}.progress.txt"));
+                value["progress"] = Value::String(progress_path.to_string_lossy().to_string());
+                *prog.lock().unwrap() = Some(progress_path.clone());
                 let _ = std::fs::write(&job_path, serde_json::to_string_pretty(&value).unwrap_or_default());
                 let mut cmd = Command::new(&blender);
                 cmd.arg("--background").arg("--factory-startup").arg("--python").arg(&script).arg("--").arg(&job_path);
@@ -149,6 +156,8 @@ impl Bridge {
                     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
                 }
                 let out = cmd.output();
+                *prog.lock().unwrap() = None;
+                let _ = std::fs::remove_file(&progress_path);
                 let seconds = t0.elapsed().as_secs_f32();
                 let res = match out {
                     Err(e) => JobResult { op: job.op.clone(), ok: false, message: format!("Could not start Blender: {e}"), report: Value::Null, output: None, seconds, tag },
@@ -169,7 +178,7 @@ impl Bridge {
                 }
             }
         });
-        Ok(Self { tx, rx, busy: 0, running: Vec::new(), work_dir })
+        Ok(Self { tx, rx, busy: 0, running: Vec::new(), work_dir, progress })
     }
 
     pub fn submit(&mut self, job: Job, tag: &str) {
@@ -178,6 +187,14 @@ impl Bridge {
             self.busy += 1;
             self.running.push((what, std::time::Instant::now()));
         }
+    }
+
+    /// What the running Blender job says it's doing right now (e.g. "Building joint 3 of 15: Elbow L").
+    pub fn current_step(&self) -> Option<String> {
+        let p = self.progress.lock().ok()?.clone()?;
+        let s = std::fs::read_to_string(p).ok()?;
+        let s = s.trim();
+        (!s.is_empty()).then(|| s.chars().take(80).collect())
     }
 
     pub fn temp(&self, name: &str) -> PathBuf {

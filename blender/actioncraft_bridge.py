@@ -27,8 +27,22 @@ FILLET_MM = 0.15     # radius used to round the corners of chamfers and steps
 FILLET_SEGS = 4
 
 
+PROGRESS_FILE = None
+
+
 def log(*a):
     print("[ActionCraft]", *a, flush=True)
+
+
+def progress(msg):
+    """What Blender is doing right now, for ActionCraft's status bar (so long builds never look stuck)."""
+    log(msg)
+    if PROGRESS_FILE:
+        try:
+            with open(PROGRESS_FILE, "w", encoding="utf-8") as f:
+                f.write(msg)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------- scene helpers
@@ -1565,7 +1579,78 @@ def build_joint(p, by_name):
     rep["extras"] = [e.name for e in extras]
     if pins_report:
         rep["pins"] = pins_report
+    # zero-protrusion check on the finished parts: the joint's socket / disc / clevis zone must stay
+    # min_wall inside the outer skin of the parent and the limb together
+    ct = p.get("contain")
+    if ct:
+        d = float(rep.get("diameter_mm", p.get("diameter_mm", 5.0)))
+        m = joint_wall_margin([a, b] + list(extras), point, normal, d / 2 + c, float(p.get("length_mm", 6.0)))
+        if m is not None:
+            rep["wall_margin_mm"] = round(m, 2)
+            need = float(ct.get("min_wall_mm", min_wall))
+            rep["wall_need_mm"] = need
+            if m < need:
+                warn.append("%s: only %.2f mm of wall outside the joint (needs %.1f mm)%s" % (
+                    rep["label"], m, need, " (override on)" if ct.get("override") else ""))
     return rep
+
+
+def _crossings(trees, o, d, reach=60.0):
+    """Every surface crossing along a ray through all the given parts: (distance, +1 leaving / -1 entering)."""
+    out = []
+    for tree in trees:
+        start = o.copy()
+        travelled = 0.0
+        for _ in range(64):
+            loc, nrm, _i, dist = tree.ray_cast(start, d, reach - travelled)
+            if loc is None:
+                break
+            travelled += dist
+            out.append((travelled, 1 if nrm.dot(d) > 0 else -1))
+            start = loc + d * 1e-4
+            travelled += 1e-4
+    out.sort()
+    return out
+
+
+def joint_wall_margin(objs, point, normal, radius, depth):
+    """Smallest distance from the joint's outer surface (a socket of `radius` running `depth` either side
+    of the seam) to the figure's outer skin, by 14 rays per sample point that count crossings, so seam
+    caps and overlapping shells are seen through. Negative = it breaks through. None if not measurable."""
+    from mathutils.bvhtree import BVHTree
+    dg = bpy.context.evaluated_depsgraph_get()
+    trees = [BVHTree.FromObject(o, dg) for o in objs if o is not None and o.type == 'MESH' and o.data.polygons]
+    if not trees:
+        return None
+    n = Vector(normal).normalized()
+    u = n.orthogonal().normalized()
+    v = n.cross(u).normalized()
+    k = 0.5773503
+    dirs = [Vector(x) for x in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1),
+                                (k, k, k), (k, k, -k), (k, -k, k), (k, -k, -k), (-k, k, k), (-k, k, -k), (-k, -k, k), (-k, -k, -k))]
+    worst = None
+    # from the joint's centre line (inside its hollow socket, or in solid where there is none), each ray's
+    # wall runs from where it first enters solid to where it finally leaves the figure
+    for t in (-0.5 * depth, 0.0, 0.5 * depth):
+        q = Vector(point) + n * t
+        for dd in dirs:
+            hits = _crossings(trees, q, dd)
+            if not hits:
+                continue
+            inside = -sum(h[1] for h in hits) * -1  # solids holding the start point
+            level = max(inside, 0)
+            t_in = 0.0 if level > 0 else None
+            wall = None
+            for dist, sgn in hits:
+                level -= sgn  # leaving (+1) lowers the count, entering (-1) raises it
+                if t_in is None and level > 0:
+                    t_in = dist
+                elif t_in is not None and level <= 0:
+                    wall = dist - t_in
+                    break
+            if wall is not None and t_in is not None and t_in <= radius + 1.0 + (abs(t) if t else 0.0):
+                worst = wall if worst is None else min(worst, wall)
+    return worst
 
 
 def build_barbell(group, by_name, pelvis_name):
@@ -1685,12 +1770,37 @@ def tri_mesh(ob, m=None):
     return verts, tris
 
 
+def _tri_arrays(ob):
+    import numpy as np
+    me = ob.data
+    me.calc_loop_triangles()
+    co = np.empty(len(me.vertices) * 3, dtype=np.float64)
+    me.vertices.foreach_get("co", co)
+    tri = np.empty(len(me.loop_triangles) * 3, dtype=np.int64)
+    me.loop_triangles.foreach_get("vertices", tri)
+    return co.reshape(-1, 3), tri.reshape(-1, 3)
+
+
 def part_volume(ob):
-    bm = bmesh.new()
-    bm.from_mesh(ob.data)
-    v = abs(bm.calc_volume(signed=True))
-    bm.free()
-    return v
+    """Volume (mm^3), vectorised so it stays quick on big parts."""
+    import numpy as np
+    co, tri = _tri_arrays(ob)
+    if not len(tri):
+        return 0.0
+    a, b, c = co[tri[:, 0]], co[tri[:, 1]], co[tri[:, 2]]
+    return float(abs(np.einsum("ij,ij->i", a, np.cross(b, c)).sum()) / 6.0)
+
+
+def fast_watertight(ob):
+    """Closed and manifold: every edge used by exactly two faces (vectorised)."""
+    import numpy as np
+    me = ob.data
+    if not len(me.polygons):
+        return False
+    ei = np.empty(len(me.loops), dtype=np.int64)
+    me.loops.foreach_get("edge_index", ei)
+    counts = np.bincount(ei, minlength=len(me.edges))
+    return bool((counts == 2).all())
 
 
 def near_tris(verts, tris, centre, radius):
@@ -1780,7 +1890,15 @@ def relieve_rom(info):
     log("ROM", label, "limb end tris", len(end_mesh[1]), "zone", round(zone, 2), "checking against", [o.name for o in obstacles])
 
     def state(ob):
-        mesh = near_tris(*tri_mesh(ob), centre, check_r)
+        # only the triangles near the joint, picked out with numpy (big parts stay quick)
+        import numpy as np
+        co, tri = _tri_arrays(ob)
+        c = np.array(centre[:])
+        near = ((co - c) ** 2).sum(1) <= check_r * check_r
+        tri = tri[near[tri].any(1)]
+        used, remap = np.unique(tri, return_inverse=True)
+        verts = [Vector(v) for v in co[used].tolist()]
+        mesh = (verts, [tuple(t) for t in remap.reshape(-1, 3).tolist()])
         return mesh, BVHTree.FromPolygons(mesh[0], mesh[1], all_triangles=True) if mesh[1] else None
 
     def collisions(ob):
@@ -1818,38 +1936,55 @@ def relieve_rom(info):
             spans = [(lo, min(hi, -ROM_EASE_DEG))] if hi <= 0 else [(max(lo, ROM_EASE_DEG), hi)] if lo >= 0 else [(lo, -ROM_EASE_DEG), (ROM_EASE_DEG, hi)]
             for s0, s1 in spans:
                 n = max(1, int(math.ceil((s1 - s0) / (2 * ROM_EASE_DEG))))
-                for k in range(n + 1):
-                    ang = s0 + (s1 - s0) * k / n
+                angs = [s0 + (s1 - s0) * k / n for k in range(n + 1)]
+                ghosts = {}
+                for ang in angs:
                     ghost = bpy.data.objects.new("ac_swept", fat.data.copy())
                     bpy.context.scene.collection.objects.link(ghost)
                     ghost.data.transform(chain_matrix(chain, ang))
+                    ghosts[ang] = ghost
                     keep = ob.data.copy()
                     vol0 = part_volume(ob)
 
                     def bad_result():
                         # a relief cut only shaves the joint area: losing a big share of the part means it went wrong
                         v = part_volume(ob)
-                        return (not ob.data.polygons) or v < vol0 * (1.0 - ROM_MAX_SHAVE) or v < vol_start * 0.5 or not manifold_report([ob])["watertight"]
+                        return (not ob.data.polygons) or v < vol0 * (1.0 - ROM_MAX_SHAVE) or v < vol_start * 0.5 or not fast_watertight(ob)
 
-                    def restore():
+                    boolean(ob, ghost, 'DIFFERENCE')
+                    if bad_result():
+                        # the fast solver went wrong here: redo it with the exact solver, keep it only if sane
                         old = ob.data
                         ob.data = keep.copy()
                         bpy.data.meshes.remove(old)
-
-                    boolean(ob, ghost, 'DIFFERENCE')
-                    am, atr = state(ob)
-                    still = contacts(am, atr, end_mesh, chain_matrix(chain, ang)) if atr else []
-                    if bad_result() or still:
-                        # the fast solver missed this one: redo it with the exact solver, keep it only if sane
-                        restore()
                         boolean(ob, ghost, 'DIFFERENCE', solver='EXACT')
                         retried += 1
                         if bad_result():
-                            restore()
+                            old = ob.data
+                            ob.data = keep.copy()
+                            bpy.data.meshes.remove(old)
                             skipped += 1
                     bpy.data.meshes.remove(keep)
-                    cleanup(ghost)
                     cuts += 1
+                # one check for the whole stretch (not after every cut): any angle the fast solver left
+                # touching is cut again with the exact solver
+                am, atr = state(ob)
+                if atr:
+                    for ang in [x for x in angs if contacts(am, atr, end_mesh, chain_matrix(chain, x))]:
+                        keep = ob.data.copy()
+                        vol0 = part_volume(ob)
+                        boolean(ob, ghosts[ang], 'DIFFERENCE', solver='EXACT')
+                        retried += 1
+                        v = part_volume(ob)
+                        if (not ob.data.polygons) or v < vol0 * (1.0 - ROM_MAX_SHAVE) or not fast_watertight(ob):
+                            old = ob.data
+                            ob.data = keep
+                            bpy.data.meshes.remove(old)
+                            skipped += 1
+                        else:
+                            bpy.data.meshes.remove(keep)
+                for g in ghosts.values():
+                    cleanup(g)
         return cuts, retried, skipped
 
     vol_before = part_volume(a)
@@ -1925,16 +2060,19 @@ def run_joints(joints, prep_voxel=0.0):
                 # even out coarse or decimated limbs before cutting, keeping their sculpted shape
                 remesh_part(by_name[name], prep_voxel, preserve=True)
     before = {c["name"]: c["self_intersections"] for c in validate([by_name[n] for n in touched if n in by_name])}
-    for p in joints:
+    total = len(joints)
+    for k, p in enumerate(joints):
         if p["kind"] == "tbar":
             hips.setdefault(p["part_a"], []).append(p)
             continue
+        progress("Building joint %d of %d: %s" % (k + 1, total, p.get("label", p["part_b"]).replace("_", " ")))
         try:
             reports.append(build_joint(p, {o.name: o for o in mesh_objects()}))
         except Exception as e:
             traceback.print_exc()
             failed.append("%s: %s" % (p.get("label", p["part_b"]), e))
     for pelvis_name, group in hips.items():
+        progress("Building the hip barbell")
         try:
             reports.append(build_barbell(group, {o.name: o for o in mesh_objects()}, pelvis_name))
         except Exception as e:
@@ -1969,6 +2107,7 @@ def run_joints(joints, prep_voxel=0.0):
         rom_reports = []
         for info in (infos if isinstance(infos, list) else [infos]):
             info.setdefault("label", rep.get("label"))
+            progress("Checking range of motion: %s" % info["label"])
             objs = {o.name: o for o in mesh_objects()}
             loose = [n for n in objs if n not in jointed and n not in hardware and not n.startswith("ac_")]
             cands = [n for n in ancestors(info["a"])[:1] + loose if n in objs and n not in (info["a"], info["b"])]
@@ -2062,6 +2201,12 @@ def op_joints(job):
             msg += "; %d craft rod(s) to cut: %s" % (len(rods), ", ".join("%s %.1f mm" % (x["joint"], x["length_mm"]) for x in rods[:6]))
         if printed:
             msg += "; %d printed pin(s)" % len(printed)
+    walls = [r for r in reports if r.get("wall_margin_mm") is not None]
+    if walls:
+        thin = [r for r in walls if r["wall_margin_mm"] < r.get("wall_need_mm", 1.5)]
+        msg += "; mesh containment: %d of %d joints keep their wall" % (len(walls) - len(thin), len(walls))
+        if thin:
+            msg += " (thin: %s)" % ", ".join("%s %.2f mm" % (r["label"], r["wall_margin_mm"]) for r in thin[:4])
     if failed:
         msg += "; %d failed (%s)" % (len(failed), "; ".join(failed[:3]))
     if warns:
@@ -2698,6 +2843,8 @@ OPS = {"ping": op_ping, "gpu": op_gpu, "clamshell": op_clamshell, "import": op_i
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     job = json.load(open(argv[0], encoding="utf-8"))
+    global PROGRESS_FILE
+    PROGRESS_FILE = job.get("progress")
     try:
         result = OPS[job["op"]](job)
     except Exception as e:  # report every failure back to the app

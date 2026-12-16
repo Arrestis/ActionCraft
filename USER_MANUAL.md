@@ -299,6 +299,17 @@ In the joint's own settings below the list:
 - **↕ Align to Limb Axis:** points the joint along the part's own long axis.
 - **Movement limits:** **Bend min / max** and **Twist** (or side swing / spread). See Step 5.
 
+### Joints stay inside the figure (mesh containment)
+
+No joint is allowed to poke out through the outside of the figure. This covers shoulder discs, sockets, hinge cheeks, ball cups and pin bosses. Each one must stay at least the minimum wall away from the outer surface: **1.5 mm** for resin, **2.0 mm** for filament. It also has to stay inside through the joint's whole swing, which is 0°–180° for shoulders.
+
+- ActionCraft checks this when it finds joints, when you suggest joints on the seams, when you place one, and again just before building.
+- If a joint is too close to the surface, ActionCraft fixes it for you. A shoulder first moves **inwards** (towards the middle of the body) and slightly **down**, into the thicker chest and armpit. If it still doesn't fit, it moves to the nearest spot with enough room. Any joint can then be made **smaller and shallower** until it fits.
+- The joint editor shows a live badge: **✔ Mesh Containment OK · wall margin 2.31 mm**, or a red warning with a **Fit inside mesh** button.
+- In the 3D view, a joint that gets too close to the surface turns **red**, with a red ring round it. When you let go after dragging, scaling or mirroring it, it's pulled back inside automatically.
+- To put a joint exactly where you want it, even through the wall, tick **Allow outer-wall breakthrough (override)**. ActionCraft still shows the warning, but leaves the joint alone.
+- After building, Blender measures the finished walls round every joint and lists any that came out thinner than the minimum.
+
 ### Mirror left and right
 
 Set up one side, then click **⇋ Mirror Left ↔ Right**. The position, angle, size, depth and movement range are copied to the matching joint on the other side.
