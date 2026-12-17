@@ -101,3 +101,6 @@ capture
 inbox
 investigation.cany
 pinned
+
+# Design Learner library (models imported by the user, possibly from copyrighted kits)
+learned_models/

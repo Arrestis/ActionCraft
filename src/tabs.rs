@@ -527,6 +527,7 @@ impl App {
             Material::Resin => "Resin",
             Material::Filament => "Filament",
         };
+        ui.label(RichText::new("Every export is the full-resolution mesh (never the lighter viewport copy); each file is read back and its triangle count checked.").size(11.5).color(Color32::from_gray(160)));
         if big_button(ui, &format!("💾 STL for {label}, one file per part")).clicked() {
             self.export_stl(true);
         }
@@ -540,8 +541,11 @@ impl App {
             if ui.button(".blend").clicked() {
                 self.export_via_blender("blend");
             }
-            if ui.button(".glb").clicked() {
-                self.export_via_blender("glb");
+            if ui.button(".glb").on_hover_text("Written natively at full resolution").clicked() {
+                self.export_native("glb");
+            }
+            if ui.button(".3mf").on_hover_text("Multi-part 3MF for slicers, written natively at full resolution").clicked() {
+                self.export_native("3mf");
             }
         });
         section(ui, "Project");

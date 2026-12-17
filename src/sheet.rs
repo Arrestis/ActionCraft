@@ -362,6 +362,14 @@ impl App {
                 p.galley(pos2(rect.left() + 18.0, y), galley, ink);
                 y += h + 12.0;
             }
+            if !self.sheet_ranges.is_empty() {
+                let lim = format!("Movement limits ({}, {}): {}", self.arch.short(), self.restraint.label().to_lowercase(), self.sheet_ranges.join(" · "));
+                let g = p.layout(lim, FontId::proportional(12.5), ink, legend_w - 34.0);
+                let h = g.size().y;
+                p.galley(pos2(rect.left() + 18.0, y), g, ink);
+                y += h + 12.0;
+            }
+            let _ = y;
             let st = self.settings();
             let foot = format!("Pins: {:.1} mm craft rod in {:.2} mm holes, {:.2} mm seal caps · Gaps {:.2}–{:.2} mm ({}) · 5.5\" / 140 mm figure · made with ActionCraft",
                 st.rod_mm, st.hole_mm, st.seal_mm, st.clearance_min, st.clearance_max, if self.material == crate::settings::Material::Resin { "resin" } else { "filament" });

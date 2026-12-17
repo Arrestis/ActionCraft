@@ -18,6 +18,9 @@ pub use crate::autoseg::*;
 // Shoulder & joint geometry containment (zero protrusion).
 pub use crate::contain::*;
 
+// Kneecaps, joint architectures (Classic pinned / Hero Hack modular) and anatomical hard stops.
+pub use crate::articulation::*;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Region {
     Neck,
@@ -165,6 +168,18 @@ pub struct Suggestion {
     pub cavity: bool,
     /// Let this joint break through the outer wall (the containment check still reports it).
     pub contain_override: bool,
+    /// Knee only: none, a sculpted floating kneecap, or a double-jointed clevis kneecap.
+    pub kneecap: KneecapStyle,
+    /// Keep a floating kneecap even under a robe / kilt / long coat (normally switched off there).
+    pub kneecap_force: bool,
+    /// This limb's own joint architecture (None = the character's).
+    pub arch: Option<Architecture>,
+    /// Build a physical stop (shelf / lug) at the range limits, not just a preview limit.
+    pub hard_stop: bool,
+    /// Third range: neck yaw (turning), ankle flex (up / down), in degrees. [0, 0] = none.
+    pub rom3: [f32; 2],
+    /// Pop-in (Hero Hack) socket: chamfered entry lip, no glue.
+    pub snap_fit: bool,
 }
 
 impl Suggestion {
@@ -200,6 +215,12 @@ impl Suggestion {
             garment_on_child: false,
             cavity: false,
             contain_override: false,
+            kneecap: KneecapStyle::None,
+            kneecap_force: false,
+            arch: None,
+            hard_stop: true,
+            rom3: [0.0, 0.0],
+            snap_fit: false,
         };
         s.rom = s.default_rom();
         s.rom2 = s.default_rom2();

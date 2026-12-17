@@ -648,3 +648,309 @@ fn draft_preview(ui: &mut egui::Ui, d: &mut TemplateDraft) {
         }
     }
 }
+
+// ================================================================ Design Learner (native Rust)
+
+use crate::learn::{self, LearnMode, LearnedItem};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// Import & Learn from 3D Model: window state and the background learning job.
+pub struct LearnState {
+    pub open: bool,
+    pub mode: LearnMode,
+    pub name: String,
+    pub items: Vec<LearnedItem>,
+    pub thumbs: std::collections::HashMap<String, egui::TextureHandle>,
+    pub rename: Option<(String, String)>,
+    /// (receiver, cancel flag, started, file name)
+    pub task: Option<(std::sync::mpsc::Receiver<Result<LearnedItem, String>>, Arc<AtomicBool>, std::time::Instant, String)>,
+    pub loaded: bool,
+}
+
+impl Default for LearnState {
+    fn default() -> Self {
+        Self { open: false, mode: LearnMode::Joint, name: String::new(), items: Vec::new(), thumbs: Default::default(), rename: None, task: None, loaded: false }
+    }
+}
+
+impl App {
+    /// Load a model file natively and learn from it on a background thread (the window stays live).
+    pub fn start_learning(&mut self, path: PathBuf) {
+        let mode = self.learn.mode;
+        let name = if self.learn.name.trim().is_empty() { crate::mesh::file_stem(&path) } else { self.learn.name.trim().to_string() };
+        let clearance = self.settings().swivel;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let file = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+        let src = file.clone();
+        std::thread::spawn(move || {
+            let res = crate::formats::load_any(&path).and_then(|m| {
+                if c2.load(Ordering::Relaxed) {
+                    return Err("Cancelled".into());
+                }
+                learn::learn(&m, mode, &name, &src, clearance)
+            });
+            if c2.load(Ordering::Relaxed) {
+                if let Ok(item) = &res {
+                    let _ = learn::delete(item);
+                }
+                let _ = tx.send(Err("Cancelled".into()));
+                return;
+            }
+            let _ = tx.send(res);
+        });
+        self.learn.task = Some((rx, cancel, std::time::Instant::now(), file.clone()));
+        self.info(format!("Learning from {file} ({}) at full resolution…", mode.label()));
+    }
+
+    pub fn poll_learning(&mut self) {
+        let Some((rx, _, t0, _)) = &self.learn.task else { return };
+        let Ok(res) = rx.try_recv() else { return };
+        let secs = t0.elapsed().as_secs_f32();
+        self.learn.task = None;
+        match res {
+            Ok(item) => {
+                self.good(format!(
+                    "Learned \"{}\" as a {} from {} part(s), {} triangles (all kept) in {secs:.1} s. {}",
+                    item.name,
+                    item.mode.saves_as(),
+                    item.parts,
+                    item.triangles,
+                    item.notes.first().cloned().unwrap_or_default()
+                ));
+                self.templates = crate::templates::list();
+                self.learn.items = learn::list();
+            }
+            Err(e) => self.warn(format!("Design Learner: {e}")),
+        }
+    }
+
+    fn learned_thumb(&mut self, ctx: &egui::Context, item: &LearnedItem) -> Option<egui::TextureHandle> {
+        if let Some(t) = self.learn.thumbs.get(&item.id) {
+            return Some(t.clone());
+        }
+        let img = image::open(item.dir().join("thumb.png")).ok()?.to_rgba8();
+        let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+        let t = ctx.load_texture(format!("learn-{}", item.id), ci, egui::TextureOptions::LINEAR);
+        self.learn.thumbs.insert(item.id.clone(), t.clone());
+        Some(t)
+    }
+
+    /// Apply Learned Style to Current Figure.
+    pub fn apply_learned(&mut self, item: &LearnedItem) {
+        let Some(m) = self.model.clone() else { return };
+        let (lo, hi) = m.bounds();
+        let h = hi[1] - lo[1];
+        let cx = (lo[0] + hi[0]) * 0.5;
+        let zc = (lo[2] + hi[2]) * 0.5;
+        match item.mode {
+            LearnMode::Joint => {
+                let Some(t) = self.templates.iter().find(|t| Some(&t.id) == item.template_id.as_ref()).cloned() else {
+                    self.warn("This learned joint's template is missing.");
+                    return;
+                };
+                let like = t.behaves_like();
+                let mut n = 0;
+                for s in self.suggestions.iter_mut().filter(|s| s.kind == like || (like == crate::settings::JointKind::Hinge && s.kind == crate::settings::JointKind::DoublePin)) {
+                    s.template = Some(t.id.clone());
+                    s.template_exact = false;
+                    n += 1;
+                }
+                self.good(if n > 0 {
+                    format!("\"{}\" is now used for {n} {} joint(s), auto-scaled to each limb", t.name, like.label())
+                } else {
+                    format!("\"{}\" is in My Templates; suggest joints (Step 4) to use it on every {} joint", t.name, like.label())
+                });
+            }
+            LearnMode::LimbSplit => {
+                self.manual_cuts.clear();
+                for c in &item.cuts {
+                    let mut p = [cx + c.side * h, lo[1] + c.height * h, zc];
+                    if let Some(ti) = crate::scan_ui::find_target(&m, p, 0.05 * h) {
+                        if let Some((cc, _, _)) = crate::anatomy::snap_to_center(&m.parts[ti], p, c.normal, 5.0) {
+                            p = cc;
+                        }
+                    }
+                    self.manual_cuts.push(crate::xform::CutPlane { name: c.name.clone(), point: p, normal: normalize(c.normal), hinge_deg: 0.0, reach: (0.03 * h).clamp(2.0, 8.0), enabled: true });
+                }
+                self.tab = Tab::Cut;
+                self.good(format!("{} learned cut plane(s) placed on this figure. Check them, then click Separate Parts.", item.cuts.len()));
+            }
+            LearnMode::Torso => {
+                if item.dims.get("clamshell").copied().unwrap_or(0.0) > 0.5 {
+                    self.clam.chosen.insert("Torso".into());
+                }
+                if let Some(p) = item.dims.get("registration_pins") {
+                    self.clam.pins = (*p as u32).clamp(2, 4);
+                }
+                let width = m.parts.iter().find(|p| p.name.to_lowercase().contains("torso")).map(|p| {
+                    let (a, b) = p.bounds();
+                    (b[0] - a[0]).max(b[2] - a[2])
+                }).unwrap_or(0.25 * h);
+                let mut n = 0;
+                for sock in &item.sockets {
+                    let region = if sock.name.starts_with("Neck") { crate::anatomy::Region::Neck } else if sock.name.starts_with("Shoulder") { crate::anatomy::Region::Shoulder } else { crate::anatomy::Region::Hip };
+                    for s in self.suggestions.iter_mut().filter(|s| s.region == region && !s.locked) {
+                        s.diameter = (sock.diameter_ratio * width).max(2.0);
+                        s.size_exact = true;
+                        n += 1;
+                    }
+                }
+                self.good(format!("Torso style applied: {} clamshell, {} registration pins, {n} socket size(s) set", if item.dims.get("clamshell").copied().unwrap_or(0.0) > 0.5 { "front/back" } else { "no" }, self.clam.pins));
+            }
+            LearnMode::HeadNeck => {
+                let head = m.parts.iter().find(|p| p.name.to_lowercase().contains("head")).map(|p| p.bounds()).unwrap_or(([lo[0], lo[1] + 0.86 * h, lo[2]], hi));
+                let (hw, hh) = ((head.1[0] - head.0[0]).max(head.1[2] - head.0[2]), head.1[1] - head.0[1]);
+                let mut n = 0;
+                if let Some(sock) = item.sockets.first() {
+                    for s in self.suggestions.iter_mut().filter(|s| s.region == crate::anatomy::Region::Neck) {
+                        s.diameter = (sock.diameter_ratio * hw).max(2.0);
+                        s.size_exact = true;
+                        if let Some(r) = item.dims.get("pivot_height_ratio") {
+                            s.depth = (r * hh).max(3.0);
+                        }
+                        n += 1;
+                    }
+                }
+                self.good(if n > 0 { "Head & neck style applied to the neck joint (socket size and pivot height)".to_string() } else { "No neck socket was learned from that head, or the figure has no neck joint yet".to_string() });
+            }
+        }
+        let fixed = self.enforce_containment(None);
+        if !fixed.is_empty() {
+            self.info(format!("Containment: {}", fixed.join("; ")));
+        }
+    }
+
+    pub fn learn_window(&mut self, ctx: &egui::Context) {
+        if !self.learn.open {
+            return;
+        }
+        if !self.learn.loaded {
+            self.learn.items = learn::list();
+            self.learn.loaded = true;
+        }
+        let mut open = true;
+        let mut apply: Option<LearnedItem> = None;
+        let mut remove: Option<LearnedItem> = None;
+        let mut view: Option<LearnedItem> = None;
+        let mut pick = false;
+        egui::Window::new("Import & Learn from 3D Model").open(&mut open).default_width(460.0).default_height(560.0).show(ctx, |ui| {
+            ui.label(RichText::new("Reads STL, OBJ, GLB, GLTF and 3MF files natively at full resolution (nothing is simplified) and learns a reusable pattern on this PC. No Blender, Python or AI needed.").size(12.0));
+            for m in LearnMode::ALL {
+                ui.radio_value(&mut self.learn.mode, m, m.label()).on_hover_text(m.help());
+            }
+            ui.label(RichText::new(format!("{} Saved as a {}.", self.learn.mode.help(), self.learn.mode.saves_as())).size(11.5).color(Color32::from_gray(165)));
+            ui.horizontal(|ui| {
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut self.learn.name).hint_text("(the file's name)").desired_width(200.0));
+            });
+            match &self.learn.task {
+                Some((_, cancel, t0, file)) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(format!("Learning from {file}… {:.0} s", t0.elapsed().as_secs_f32()));
+                        if ui.button("Cancel").clicked() {
+                            cancel.store(true, Ordering::Relaxed);
+                        }
+                    });
+                }
+                None => {
+                    if ui.button(RichText::new("📂 Import & Learn from 3D Model…").strong()).clicked() {
+                        pick = true;
+                    }
+                }
+            }
+            ui.separator();
+            section(ui, &format!("Learned Library ({})", self.learn.items.len()));
+            ui.label(RichText::new(format!("Kept on this PC in {}", learn::library_dir().display())).size(11.0).color(Color32::from_gray(140)));
+            let items = self.learn.items.clone();
+            egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
+                for item in &items {
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            if let Some(t) = self.learned_thumb(ctx, item) {
+                                ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(64.0, 64.0)));
+                            }
+                            ui.vertical(|ui| {
+                                let editing = self.learn.rename.as_ref().map(|r| r.0 == item.id).unwrap_or(false);
+                                if editing {
+                                    let mut saved = None;
+                                    if let Some((_, text)) = self.learn.rename.as_mut() {
+                                        ui.horizontal(|ui| {
+                                            ui.text_edit_singleline(text);
+                                            if ui.small_button("Save").clicked() {
+                                                saved = Some(text.trim().to_string());
+                                            }
+                                        });
+                                    }
+                                    if let Some(new_name) = saved {
+                                        let mut it = item.clone();
+                                        it.name = new_name;
+                                        let _ = learn::save(&it);
+                                        self.learn.rename = None;
+                                        self.learn.items = learn::list();
+                                    }
+                                } else {
+                                    ui.label(RichText::new(&item.name).strong());
+                                }
+                                ui.label(RichText::new(format!("{} · {} part(s) · {} triangles", item.mode.saves_as(), item.parts, item.triangles)).size(11.0).color(Color32::from_gray(160)));
+                                let dims: Vec<String> = item.dims.iter().take(6).map(|(k, v)| format!("{} {v:.2}", k.replace('_', " "))).collect();
+                                ui.label(RichText::new(dims.join(" · ")).size(10.5).color(Color32::from_gray(150)));
+                                for n in item.notes.iter().take(2) {
+                                    ui.label(RichText::new(n).size(10.5).color(Color32::from_rgb(150, 200, 255)));
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("Apply Learned Style to Current Figure").clicked() {
+                                        apply = Some(item.clone());
+                                    }
+                                    if ui.small_button("View").on_hover_text("Open the learned model (full resolution) in the 3D view").clicked() {
+                                        view = Some(item.clone());
+                                    }
+                                    if ui.small_button("Rename").clicked() {
+                                        self.learn.rename = Some((item.id.clone(), item.name.clone()));
+                                    }
+                                    if ui.small_button("Delete").clicked() {
+                                        remove = Some(item.clone());
+                                    }
+                                });
+                            });
+                        });
+                    });
+                }
+            });
+        });
+        self.learn.open = open;
+        if pick {
+            if let Some(p) = rfd::FileDialog::new().set_title("Pick a 3D model to learn from").add_filter("3D models", &["stl", "obj", "glb", "gltf", "3mf"]).pick_file() {
+                self.start_learning(p);
+            }
+        }
+        if let Some(it) = apply {
+            self.apply_learned(&it);
+        }
+        if let Some(it) = view {
+            match learn::read_mesh(&it.dir().join("mesh.acm")) {
+                Ok(mut m) => {
+                    m.name = format!("{} (learned)", it.name);
+                    self.push_undo();
+                    let n = m.tri_count();
+                    self.load_model(m, &format!("Opened learned model \"{}\" ({n} triangles, full resolution)", it.name));
+                }
+                Err(e) => self.warn(format!("Couldn't open the learned model: {e}")),
+            }
+        }
+        if let Some(it) = remove {
+            match learn::delete(&it) {
+                Ok(()) => {
+                    self.learn.thumbs.remove(&it.id);
+                    self.learn.items = learn::list();
+                    self.templates = crate::templates::list();
+                    self.good(format!("Deleted \"{}\" from the learned library", it.name));
+                }
+                Err(e) => self.warn(e),
+            }
+        }
+    }
+}

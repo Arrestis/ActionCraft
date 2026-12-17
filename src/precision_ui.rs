@@ -38,6 +38,49 @@ impl App {
         notes
     }
 
+    /// Give joints the character's architecture (Classic / Hero Hack) and restraint ranges (all if None;
+    /// `force` also re-does locked, hand-placed ones).
+    pub fn apply_articulation(&mut self, which: Option<Vec<usize>>, force: bool) {
+        let (a, r) = (self.arch, self.restraint);
+        let idx: Vec<usize> = which.unwrap_or_else(|| (0..self.suggestions.len()).collect());
+        for i in idx {
+            if let Some(s) = self.suggestions.get_mut(i) {
+                if force || !s.locked {
+                    anatomy::apply_architecture(s, a, r);
+                }
+            }
+        }
+    }
+
+    /// The architecture / restraint selectors (Steps 3 and 4).
+    pub fn articulation_ui(&mut self, ui: &mut egui::Ui) {
+        let (a0, r0) = (self.arch, self.restraint);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Joint Architecture").strong());
+            egui::ComboBox::from_id_salt("arch_all").selected_text(self.arch.label()).width(250.0).show_ui(ui, |ui| {
+                for a in anatomy::Architecture::ALL {
+                    ui.selectable_value(&mut self.arch, a, a.label());
+                }
+            });
+        });
+        ui.label(RichText::new(match self.arch {
+            anatomy::Architecture::Classic => "Pinned clevis hinges (1.5 mm rod or printed pins), disc shoulders and a glued front/back clamshell torso.",
+            anatomy::Architecture::HeroHack => "Modular pop-and-swap: ball-socket wells at neck, shoulders, ab crunch and hips with chamfered entry lips (no glue), mushroom swivel pegs at biceps, thighs, wrists and ankles, and snap-in hinge-pegs at elbows and knees.",
+        }).size(11.5).color(Color32::from_gray(165)));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Movement").strong());
+            ui.selectable_value(&mut self.restraint, anatomy::RestraintMode::Strict, anatomy::RestraintMode::Strict.label())
+                .on_hover_text("Natural ranges: knees and elbows stop at 0–5° backwards; neck -25°/+20° pitch, ±15° roll, ±65° turn; shoulders 95° out, -45°/+165° forward; hips -20°/+95°, 45° split; ankles -20°/+35° and ±15° rocker");
+            ui.selectable_value(&mut self.restraint, anatomy::RestraintMode::Heroic, anatomy::RestraintMode::Heroic.label())
+                .on_hover_text("Wider, action-pose ranges; every joint's limits can still be set by hand");
+        });
+        if (a0, r0) != (self.arch, self.restraint) && !self.suggestions.is_empty() {
+            self.apply_articulation(None, true);
+            let fixed = self.enforce_containment(None);
+            self.good(format!("{} · {}: joint types and stop angles updated on {} joints{}", self.arch.short(), self.restraint.label(), self.suggestions.len(), if fixed.is_empty() { String::new() } else { format!("; {} refitted inside the figure", fixed.len()) }));
+        }
+    }
+
     /// Keep the live containment results current (quick rest-pose check, only for joints that moved).
     pub fn refresh_containment(&mut self) {
         if !matches!(self.tab, Tab::Cut | Tab::Joints) || self.suggestions.is_empty() {

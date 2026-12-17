@@ -1,6 +1,6 @@
 [package]
 name = "actioncraft"
-version = "0.8.1"
+version = "0.9.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Turn reference pictures into articulated, print-ready 5.5-inch (140 mm) action figures for resin and filament 3D printing."
@@ -18,6 +18,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# parallel mesh work (containment rays, viewport triangle prep, learner analysis)
+rayon = "1"
+# .3mf files are zip archives
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # macOS only: start --screenshot runs without stealing focus (same winit as eframe uses)
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -30,13 +34,13 @@ winresource = "0.1"
 opt-level = 3
 lto = "thin"
 strip = true
-codegen-units = 4
+codegen-units = 1
 
 [profile.dev]
 opt-level = 1
 
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 3
 
 # ---------------------------------------------------------------- Linux packages
 # Blender is NOT bundled: ActionCraft finds the user's own Blender (or lets them pick it).

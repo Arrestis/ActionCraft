@@ -111,7 +111,7 @@ Online services such as **Meshy**, **Tripo AI** or **Rodin AI** can also make a 
 
 Click **📥 Import…** in the Scene panel, or drag a file onto the window. ActionCraft opens:
 
-- **.stl**, **.obj** and **.glb** files directly.
+- **.stl**, **.obj**, **.glb**, **.gltf** and **.3mf** files directly in ActionCraft itself, at full resolution. These don't need Blender. A multi-part **.3mf**, **.glb** or **.gltf** kit arrives as separate parts.
 - **.blend**, **.ply** and **.fbx** files through Blender.
 
 Every import is scaled to 140 mm tall and checked for holes, and nothing else is changed: every point and face of your model is kept exactly as it is (no thinning out or smoothing). If a messy AI model needs cleaning, tick **Fix holes and loose bits when importing** before importing, or click **Make watertight (Blender remesh)** afterwards. The remesh shows the triangle count **Before / After** so you can see what changes.
@@ -318,6 +318,23 @@ Set up one side, then click **⇋ Mirror Left ↔ Right**. The position, angle, 
 
 Joints you place or move by hand are locked automatically (🔒), so suggesting joints again won't move them. Click the lock to unlock.
 
+### Learn from 3D models (Design Learner)
+
+Click **◈ Design Learner** in the top bar. Choose what to learn, then click **📂 Import & Learn from 3D Model…** and pick a `.stl`, `.obj`, `.glb`, `.gltf` or `.3mf` file. ActionCraft reads it at full resolution and studies it on your PC. It doesn't need Blender, Python, AI or the internet.
+
+1. **Learn Joint Mechanism:** a joint on its own, or the cut-off end of a limb: a clevis hinge, a ball and socket, a disc hinge, a kneecap lug or a swivel peg. ActionCraft measures the moving piece, any pin holes (it recognises a 1.5 mm rod hole), a ball's size, and the gap between the piece and its socket. It saves the result as a **Custom Joint Template** in **My Templates**, which sizes itself to each limb.
+2. **Learn Limb & Split Pattern:** a figure that has already been cut up, as one multi-part file or one file with several pieces. ActionCraft finds every cut: two flat faces meeting on the same plane. It remembers each cut's height, side and angle relative to the figure, and any joint pocket in the cut face, as a **Character Split & Articulation Profile**.
+3. **Learn Body / Torso Shell Architecture:** a torso or pelvis shell. ActionCraft works out whether it's a front/back clamshell, how many registration pins it has, where the neck, shoulder and hip sockets are and how big, and the thinnest wall around them.
+4. **Learn Head & Neck Socket Style:** a sculpted head. ActionCraft measures the neck socket's width and depth, how high up the head it pivots, and the room under the head for a collar.
+
+Everything you teach it appears in the **Learned Library**, with a picture and its measurements:
+
+- **Apply Learned Style to Current Figure** puts the learned joint on every joint of that kind, places the learned cuts on your figure, sets the clamshell and socket sizes, or sets the neck socket.
+- **View** opens the learned model in the 3D view.
+- **Rename** and **Delete** manage the list.
+
+The library is kept on your PC (in your ActionCraft settings folder, under `learned_models`), never inside a project you share.
+
 ### Use your own joint shapes (My Templates)
 
 Click **📥 Import Custom Joint Template…** and pick your joint parts (.stl, .obj, .glb or .blend): the male part, and optionally the socket/cutter and an insert.
@@ -359,6 +376,48 @@ Pins and inserts come out as separate small parts.
 > **Tip:** **Advanced: build one joint by hand** at the bottom of Step 4 still offers the classic single-joint builder.
 
 ## Step 5 — Relief Cuts, Posing & Exporting
+
+### Joint Architecture: Classic or Hero Hack
+
+At the top of **4. Add Joints**, choose how the whole figure goes together. You can also change it for a single limb in that joint's settings (**Architecture**).
+
+- **Classic Character Options (Pinned Clevis + Clamshell):** pinned elbow and knee hinges (a 1.5 mm craft rod or printed pins), disc-and-peg shoulders, and a front/back torso clamshell that you glue shut.
+- **Hero Hack (HoH Modular Ball-Socket & Swivel):** a modular pop-and-swap figure.
+  - Deep ball-socket wells at the neck, shoulders, ab crunch and hips. Their mouths have a chamfered **entry lip** (0.25 mm for resin, 0.375 mm for filament), so the balls pop in firmly without glue.
+  - Mushroom swivel pegs at the biceps, thighs, wrists and ankles.
+  - Snap-in hinge-pegs at the elbows and knees.
+  - Limbs and hands can be swapped after printing. The mesh-containment check still keeps every well inside the figure.
+
+### Kneecaps
+
+In a **knee** joint's settings, choose a **Kneecap Style**:
+
+- **None:** a plain knee.
+- **Sculpted Floating Kneecap:** the kneecap is cut from the front of the knee, keeping its sculpted shape, and becomes its own part. It sits on a small lug that rides on the knee's pin (the 1.5 mm rod or a printed pin). The thigh and shin get matching pockets, so when the knee bends (up to about 115°) the kneecap covers the gap instead of showing a hollow hinge.
+- **Double-Jointed Clevis Kneecap:** an upper and a lower hinge either side of an armoured kneecap block, for deep kneeling (up to about 125°). Standing straight, it looks smooth.
+
+Under a long robe, kilt or coat, a floating kneecap is switched off automatically, because nobody would see it. Tick **Build it anyway** to keep it.
+
+### Movement limits and hard stops
+
+Choose **Strict Anatomical Stops** or **Heroic / Custom Range** under **Movement** (Step 4). Every joint gets ranges like a real body:
+
+| Joint | Strict range |
+|---|---|
+| Knee | 0–5° backwards, 110° forwards (115° with a floating kneecap, 125° double-jointed) |
+| Elbow | 0–5° backwards, 130° forwards |
+| Neck | 25° down, 20° up, ±15° tilt, ±65° turn |
+| Shoulder | 95° out to the side, 45° back, 165° forwards and up |
+| Bicep / thigh swivel | turns all the way round |
+| Hip | 20° back, 95° forwards, 45° split |
+| Ankle | 20° down, 35° up, ±15° side rocker |
+
+With **Physical hard stop at the limits** ticked (the default), building the joints makes the stops *real*. Blender looks at each limit:
+
+- If the parts already meet just past the limit, that contact is the stop.
+- If not, it adds a small stop shelf on the part the limb fits into, made only of the space the limb would swing into past the limit. The shelf stays inside the figure and leaves the normal range free.
+
+You can change any joint's angles by hand, or click **Anatomical** / **Heroic** to reset them. The movement limits are listed on the Tab 5 assembly sheet.
 
 ### Set how far each joint moves
 
@@ -409,7 +468,9 @@ The drain hole lets liquid resin run out. Put it somewhere hidden, like the bott
 Under **Export**:
 
 - **💾 STL for Resin, one file per part** (or Filament): pick a folder and every part is saved as its own `.stl`, in millimetres. This is the best choice for printing.
-- **STL (one file)**, **OBJ**, **.blend** and **.glb** save the whole figure in one file.
+- **STL (one file)**, **OBJ**, **.glb**, **.3mf** and **.blend** save the whole figure in one file. STL, OBJ, GLB and 3MF are written by ActionCraft itself.
+
+Every export is always the **full-resolution** mesh. The lighter copy the 3D view may draw for very heavy sculpts is never saved. After saving, ActionCraft reads the file back and shows the count, for example *766,976 triangles in → 766,976 triangles in the file (100%, full resolution)*, so you can see that nothing was reduced.
 
 Click **💾 Save project…** to keep your work (pictures, joints, settings) and **📂 Open project…** to carry on later.
 

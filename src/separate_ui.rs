@@ -668,6 +668,7 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
                 let i = self.suggestions.len() - 1;
                 self.sugg_sel = Some(i);
                 self.sel_item = Some(crate::xform::SelItem::Joint(i));
+                self.apply_articulation(Some(vec![i]), true);
                 let fixed = self.enforce_containment(Some(vec![i]));
                 self.good(if fixed.is_empty() { msg } else { format!("{msg}. Kept inside: {}", fixed.join("; ")) });
             }
@@ -695,6 +696,7 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         }
         self.sugg_sel = None;
         self.sel_item = None;
+        self.apply_articulation(None, false);
         let contained = self.enforce_containment(None);
         let thin: Vec<String> = self.suggestions.iter().filter(|s| s.diameter <= 2.0 + 1e-3).map(|s| s.name()).collect();
         let mut msg = format!("{n} joints placed on the seams, each centred in its own part, 50–60% of the part's width, 1/5 deep");
@@ -731,6 +733,7 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
             ui.toggle_value(&mut self.place_mode, "➕ Click a part to place a joint")
                 .on_hover_text("While this is on, clicking a body part in the 3D view drops a joint on its nearest seam");
         });
+        self.articulation_ui(ui);
         self.precision_panel(ui);
         if !self.suggestions.is_empty() {
             self.joint_list_ui(ui);

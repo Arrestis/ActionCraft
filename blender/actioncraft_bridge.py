@@ -1538,7 +1538,8 @@ def build_joint(p, by_name):
             sweeps = [([(o, X, 1.0)], [-s_, s_]), ([(o, Y, 1.0)], [-s_, s_])]
         else:
             sweeps = [([(o, X, 1.0)], rom)]
-        rep["_rom"] = {"a": a.name, "b": b.name, "sweeps": sweeps, "centre": o, "zone": max(2.4 * R, 0.6 * width), "clearance": c}
+        rep["_rom"] = {"a": a.name, "b": b.name, "sweeps": sweeps, "centre": o, "zone": max(2.4 * R, 0.6 * width), "clearance": c,
+                       "hard_stop": bool(p.get("hard_stop"))}
         rom = None
     # rom = bend (min/max about the hinge axis); rom2 = twist about the joint's own axis (swivels,
     # swivel hinges) or the side swing (ball joints)
@@ -1575,10 +1576,43 @@ def build_joint(p, by_name):
             sweeps.append(([(at(zc), Y, 1.0)], rom2 or [-abs((rom or [0, 30])[1]), abs((rom or [0, 30])[1])]))
         if sweeps:
             rep["_rom"] = {"a": a.name, "b": b.name, "sweeps": sweeps, "centre": centre, "zone": zone, "clearance": c,
+                           "hard_stop": bool(p.get("hard_stop")),
                            "clearance_max": float(c_hi), "widen": clevis_widen, "kind": kind}
     rep["extras"] = [e.name for e in extras]
     if pins_report:
         rep["pins"] = pins_report
+    # Hero Hack pop-in sockets: a chamfered entry lip on whichever side holds the socket mouth
+    ch = float(p.get("entry_chamfer_mm", 0.0) or 0.0)
+    if ch > 0:
+        r_m = float(rep.get("diameter_mm", p.get("diameter_mm", 5.0))) / 2 + c
+        lipped = []
+        for ob, sgn in ((a, -1.0), (b, 1.0)):
+            probe = point + normal * (sgn * 0.08)
+            ok, loc, nrm, _i = ob.closest_point_on_mesh(probe)
+            in_air = ok and (loc - probe).dot(nrm) < 0  # the probe is outside this part: a socket mouth
+            if not in_air:
+                continue
+            fr = Matrix.Translation(point) @ (normal * sgn).to_track_quat('Z', 'Y').to_matrix().to_4x4()
+            keep = ob.data.copy()
+            cut_with(ob, lambda bm, fr=fr: lathe(bm, fr, [(0, -0.05), (r_m + ch, -0.05), (r_m, 2 * ch), (0, 2 * ch)], RADIAL, fillet=False), "ac_entry_lip")
+            if manifold_report([ob])["watertight"]:
+                bpy.data.meshes.remove(keep)
+                lipped.append(ob.name.replace("_", " "))
+            else:
+                old = ob.data
+                ob.data = keep
+                bpy.data.meshes.remove(old)
+        if lipped:
+            rep["entry_lip_mm"] = round(ch, 3)
+    # floating kneecap (modern collector-figure style)
+    if p.get("kneecap") == "floating" and kind in ("hinge", "doublepin", "swivelhinge"):
+        cap = build_floating_kneecap(a, b, point, normal, Vector(p.get("hinge_axis") or (1, 0, 0)), float(rep.get("diameter_mm", 5.0)), width, c,
+                                     float((p.get("pin") or {}).get("hole_mm", p.get("pin_mm", 1.5))), rep["label"])
+        if cap is not None:
+            extras.append(cap)
+            rep["kneecap"] = cap.name
+        else:
+            warn.append("%s: no room for a floating kneecap here (left as a plain knee)" % rep["label"])
     # zero-protrusion check on the finished parts: the joint's socket / disc / clevis zone must stay
     # min_wall inside the outer skin of the parent and the limb together
     ct = p.get("contain")
@@ -1593,6 +1627,83 @@ def build_joint(p, by_name):
                 warn.append("%s: only %.2f mm of wall outside the joint (needs %.1f mm)%s" % (
                     rep["label"], m, need, " (override on)" if ct.get("override") else ""))
     return rep
+
+
+def build_floating_kneecap(a, b, point, normal, hinge_axis, d, width, c, pin_d, label):
+    """Carve the patella off the front of the knee as its own part: the cap keeps the original sculpted
+    front surface, rides on a retaining lug drilled for the knee's pin (1.5 mm rod or printed pin), and
+    the thigh and shin get matching recess pockets (and a slot for the lug) with the running gap, so it
+    bridges the joint when the knee bends instead of showing a hollow hinge. Undone unless everything
+    stays closed. Returns the kneecap object or None."""
+    n = Vector(normal).normalized()
+    h = Vector(hinge_axis).normalized()
+    front = h.cross(n).normalized()
+    if front.dot(Vector((0, -1, 0))) < 0:
+        front = -front  # the figure faces -Y in Blender
+    from mathutils.bvhtree import BVHTree
+    dg = bpy.context.evaluated_depsgraph_get()
+    reach = 0.0
+    for ob in (a, b):
+        tree = BVHTree.FromObject(ob, dg)
+        loc, _n, _i, dist = tree.ray_cast(Vector(point), front, 50.0)
+        if loc is not None:
+            reach = max(reach, dist)
+    if reach < 2.0:
+        return None
+    cap_d = max(1.2, 0.32 * reach * 2)
+    w = max(2.0, 0.7 * width)
+    tall = max(3.0, 1.2 * width)
+    pivot = Vector(point) - n * (0.55 * d)
+    keeps = {ob.name: ob.data.copy() for ob in (a, b)}
+
+    def box_at(centre, size_h, size_n, size_f, grow=0.0):
+        m = Matrix.Identity(4)
+        m.col[0][:3] = h * (size_h + 2 * grow)
+        m.col[1][:3] = n * (size_n + 2 * grow)
+        m.col[2][:3] = front * (size_f + 2 * grow)
+        m.col[3][:3] = centre
+        return lambda bm: bmesh.ops.create_cube(bm, size=1.0, matrix=m)
+
+    cap_centre = Vector(point) + front * (reach - cap_d / 2 + 0.3)
+    cap = None
+    pieces = []
+    for ob in (a, b):
+        piece = bpy.data.objects.new("ac_cap_piece", ob.data.copy())
+        bpy.context.scene.collection.objects.link(piece)
+        cut_with(piece, box_at(cap_centre, w, tall, cap_d + 0.6), "ac_cap_box", 'INTERSECT')
+        if piece.data.polygons:
+            pieces.append(piece)
+        else:
+            bpy.data.objects.remove(piece, do_unlink=True)
+    if not pieces:
+        return None
+    cap = pieces[0]
+    for other in pieces[1:]:
+        boolean(cap, other, 'UNION')
+        bpy.data.objects.remove(other, do_unlink=True)
+    cap.name = "Kneecap_" + label.replace(" ", "_").replace("/", "")
+    # the retaining lug from the back of the cap to the pin, drilled on the pin's line
+    lug_len = (cap_centre - pivot).dot(front)
+    lug_c = pivot + front * (lug_len / 2)
+    cut_with(cap, box_at(lug_c, max(1.2, 0.28 * width), max(1.5, 0.45 * d), lug_len + 0.2), "ac_lug", 'UNION')
+    hole_fr = Matrix.Translation(pivot - h * width) @ h.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+    cut_with(cap, lambda bm: lathe(bm, hole_fr, [(0, 0), (pin_d / 2 + 0.05, 0), (pin_d / 2 + 0.05, 2 * width), (0, 2 * width)], RADIAL, fillet=False), "ac_cap_pin")
+    # pockets in the thigh and shin for the cap and the lug, with the running gap
+    for ob in (a, b):
+        cut_with(ob, box_at(cap_centre, w, tall, cap_d + 0.6, grow=c), "ac_cap_pocket")
+        cut_with(ob, box_at(lug_c, max(1.2, 0.28 * width), max(1.5, 0.45 * d), lug_len + 0.2, grow=c), "ac_lug_slot")
+    ok = all(o.data.polygons and manifold_report([o])["watertight"] for o in (a, b, cap))
+    if not ok:
+        for ob in (a, b):
+            old = ob.data
+            ob.data = keeps[ob.name]
+            bpy.data.meshes.remove(old)
+        bpy.data.objects.remove(cap, do_unlink=True)
+        return None
+    for me in keeps.values():
+        bpy.data.meshes.remove(me)
+    log("KNEECAP", label, "cap", round(part_volume(cap), 2), "mm3 on a", round(lug_len, 2), "mm lug")
+    return cap
 
 
 def _crossings(trees, o, d, reach=60.0):
@@ -2039,12 +2150,89 @@ def relieve_rom(info):
         lo = max([x for x in bad if x < 0] or [min(rng) - ROM_STEP_DEG]) + ROM_STEP_DEG
         hi = min([x for x in bad if x > 0] or [max(rng) + ROM_STEP_DEG]) - ROM_STEP_DEG
         free.append([round(max(lo, min(rng)), 1), round(min(hi, max(rng)), 1)])
+    stops = add_hard_stops(info, a, b, fat, end_mesh, state, centre, zone) if info.get("hard_stop") else []
     cleanup(end)
     cleanup(fat)
     shaved = round(100.0 * (1.0 - part_volume(a) / max(vol_before, 1e-9)), 2)
     return {"label": label, "relieved_angles": [round(x[1], 1) for x in first], "relief_cuts": total_cuts, "passes": passes,
             "also_relieved": also, "clevis_eased_mm": round(eased, 2), "shaved_pct": shaved,
-            "remaining_collisions": remaining, "free_range": free, "zone_mm": round(zone, 2)}
+            "remaining_collisions": remaining, "free_range": free, "zone_mm": round(zone, 2), "stops": stops}
+
+
+STOP_PAST_DEG = 10.0    # a stop must catch the limb within this many degrees past its range
+
+
+def add_hard_stops(info, a, b, fat, end_mesh, state, centre, zone):
+    """Anatomical hard stops: wherever the limb could swing past its range limit without touching the
+    part it fits into, grow a stop (shelf / lug) on that part, made only of the space the limb would
+    enter past the limit, kept inside the figure's own skin (so it never sticks out) and clear of the
+    whole allowed range by the running gap. Where the parts already meet past the limit, that contact
+    is the stop. Returns one entry per limit."""
+    out = []
+
+    def ghost_union(chain, angs, name):
+        obj = None
+        for ang in angs:
+            g = bpy.data.objects.new(name, fat.data.copy())
+            bpy.context.scene.collection.objects.link(g)
+            g.data.transform(chain_matrix(chain, ang))
+            if obj is None:
+                obj = g
+            else:
+                boolean(obj, g, 'UNION')
+                me = g.data
+                bpy.data.objects.remove(g, do_unlink=True)
+                bpy.data.meshes.remove(me)
+        return obj
+
+    def drop(ob):
+        if ob is not None:
+            me = ob.data
+            bpy.data.objects.remove(ob, do_unlink=True)
+            bpy.data.meshes.remove(me)
+
+    for chain, rng in info["sweeps"]:
+        lo, hi = float(min(rng)), float(max(rng))
+        if hi - lo >= 359.0:
+            continue  # a free swivel has no stop
+        for lim, sgn in ((hi, 1.0), (lo, -1.0)):
+            past = lim + sgn * STOP_PAST_DEG
+            am, atr = state(a)
+            if atr is not None and contacts(am, atr, end_mesh, chain_matrix(chain, past)):
+                out.append({"limit": round(lim, 1), "kind": "natural"})
+                continue
+            beyond = ghost_union(chain, [lim + sgn * k for k in (4.0, 9.0, 15.0)], "ac_beyond")
+            allowed = ghost_union(chain, angles(lo, hi) + [lim], "ac_allowed")
+            # the figure's own skin around the joint: the parent and the limb at rest
+            env = bpy.data.objects.new("ac_env", a.data.copy())
+            bpy.context.scene.collection.objects.link(env)
+            boolean(env, b, 'UNION')
+            boolean(beyond, env, 'INTERSECT')
+            boolean(beyond, allowed, 'DIFFERENCE')
+            zone_s = tool_object("ac_stopzone", lambda bm: lathe(bm, Matrix.Translation(centre), [(0, -zone)] + arc(zone, 0.0, 0.0)[1:], RADIAL, fillet=False))
+            boolean(beyond, zone_s, 'INTERSECT')
+            drop(zone_s)
+            drop(env)
+            drop(allowed)
+            vol = part_volume(beyond) if beyond.data.polygons else 0.0
+            if vol > 0.05 and manifold_report([beyond])["watertight"]:
+                keep = a.data.copy()
+                boolean(a, beyond, 'UNION')
+                am, atr = state(a)
+                caught = atr is not None and bool(contacts(am, atr, end_mesh, chain_matrix(chain, past)))
+                if manifold_report([a])["watertight"] and caught:
+                    bpy.data.meshes.remove(keep)
+                    out.append({"limit": round(lim, 1), "kind": "built", "mm3": round(vol, 2)})
+                    log("STOP", info.get("label"), "stop built at", round(lim, 1), "deg,", round(vol, 2), "mm3")
+                else:
+                    old = a.data
+                    a.data = keep
+                    bpy.data.meshes.remove(old)
+                    out.append({"limit": round(lim, 1), "kind": "no room"})
+            else:
+                out.append({"limit": round(lim, 1), "kind": "no room"})
+            drop(beyond)
+    return out
 
 
 def run_joints(joints, prep_voxel=0.0):
@@ -2201,6 +2389,17 @@ def op_joints(job):
             msg += "; %d craft rod(s) to cut: %s" % (len(rods), ", ".join("%s %.1f mm" % (x["joint"], x["length_mm"]) for x in rods[:6]))
         if printed:
             msg += "; %d printed pin(s)" % len(printed)
+    stops = [s for r in reports for x in r.get("rom", []) for s in x.get("stops", [])]
+    if stops:
+        built = sum(1 for s in stops if s["kind"] == "built")
+        natural = sum(1 for s in stops if s["kind"] == "natural")
+        msg += "; hard stops: %d built, %d where the parts already meet, %d without room" % (built, natural, len(stops) - built - natural)
+    caps = [r["kneecap"] for r in reports if r.get("kneecap")]
+    if caps:
+        msg += "; %d floating kneecap(s)" % len(caps)
+    lips = [r for r in reports if r.get("entry_lip_mm")]
+    if lips:
+        msg += "; %d pop-in socket(s) with a %.2f mm entry lip" % (len(lips), lips[0]["entry_lip_mm"])
     walls = [r for r in reports if r.get("wall_margin_mm") is not None]
     if walls:
         thin = [r for r in walls if r["wall_margin_mm"] < r.get("wall_need_mm", 1.5)]

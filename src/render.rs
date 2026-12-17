@@ -243,121 +243,7 @@ pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Opti
     }
 
     let Some(model) = model else { return 0 };
-    let xfs = part_transforms(model, opt.explode);
-    let light_key = normalize([0.45, 0.8, 0.55]);
-    let light_fill = normalize([-0.6, 0.3, -0.4]);
-
-    struct Tri {
-        depth: f32,
-        p: [Pos2; 3],
-        color: [Color32; 3],
-    }
-    let mut tris: Vec<Tri> = Vec::new();
-    let mut lines: Vec<[Pos2; 2]> = Vec::new();
-    let mut drawn = 0usize;
-    for (pi, part) in model.parts.iter().enumerate() {
-        if !part.visible {
-            continue;
-        }
-        let xf = xfs[pi];
-        let world: Vec<V3> = part.positions.iter().map(|p| xf.apply(*p)).collect();
-        let proj: Vec<Option<(Pos2, f32)>> = world.iter().map(|p| view.project(*p)).collect();
-        // smooth shading: per-vertex normals (rotated with the part) so curved and sculpted surfaces look round
-        let vnormals: Vec<V3> = if opt.smooth && opt.shading == Shading::Solid && opt.section.is_none() {
-            part.vertex_normals().into_iter().map(|n| xf.rot(n)).collect()
-        } else {
-            Vec::new()
-        };
-        let base = if Some(pi) == opt.selected {
-            [255, 196, 90]
-        } else if opt.highlight.contains(&pi) {
-            [235, 80, 70]
-        } else {
-            part.color
-        };
-        for t in &part.tris {
-            // cutaway section: drop what is in front of the plane, clip what crosses it,
-            // and show the inside surfaces in a darker "interior" shade
-            if let Some((sp, sn)) = opt.section {
-                let w = [world[t[0] as usize], world[t[1] as usize], world[t[2] as usize]];
-                let d = w.map(|p| dot(sub(p, sp), sn));
-                if d.iter().all(|&x| x > 0.0) {
-                    continue;
-                }
-                let n = normalize(cross(sub(w[1], w[0]), sub(w[2], w[0])));
-                let facing = dot(n, sub(view.eye, w[0]));
-                let inside = facing < 0.0;
-                let k = if inside { 0.42 } else { 0.26 + dot(n, light_key).max(0.0) * 0.72 + dot(n, light_fill).max(0.0) * 0.22 };
-                let rgb = if inside { [200u8, 70, 60] } else { base };
-                let color = Color32::from_rgb(((rgb[0] as f32) * k).min(255.0) as u8, ((rgb[1] as f32) * k).min(255.0) as u8, ((rgb[2] as f32) * k).min(255.0) as u8);
-                // Sutherland-Hodgman clip against the plane (keep d <= 0)
-                let mut poly: Vec<V3> = Vec::with_capacity(4);
-                for i in 0..3 {
-                    let (p, q, dp, dq) = (w[i], w[(i + 1) % 3], d[i], d[(i + 1) % 3]);
-                    if dp <= 0.0 {
-                        poly.push(p);
-                    }
-                    if (dp <= 0.0) != (dq <= 0.0) {
-                        poly.push(lerp(p, q, dp / (dp - dq)));
-                    }
-                }
-                let pr: Vec<Option<(Pos2, f32)>> = poly.iter().map(|p| view.project(*p)).collect();
-                if pr.iter().any(|p| p.is_none()) || poly.len() < 3 {
-                    continue;
-                }
-                drawn += 1;
-                for i in 1..poly.len() - 1 {
-                    let (a, b, c) = (pr[0].unwrap(), pr[i].unwrap(), pr[i + 1].unwrap());
-                    if opt.shading == Shading::Wireframe {
-                        lines.push([a.0, b.0]);
-                        lines.push([b.0, c.0]);
-                        lines.push([c.0, a.0]);
-                    } else {
-                        tris.push(Tri { depth: (a.1 + b.1 + c.1) / 3.0, p: [a.0, b.0, c.0], color: [color; 3] });
-                    }
-                }
-                continue;
-            }
-            let (Some(a), Some(b), Some(c)) = (proj[t[0] as usize], proj[t[1] as usize], proj[t[2] as usize]) else { continue };
-            drawn += 1;
-            if opt.shading == Shading::Wireframe {
-                lines.push([a.0, b.0]);
-                lines.push([b.0, c.0]);
-                lines.push([c.0, a.0]);
-                continue;
-            }
-            let wa = world[t[0] as usize];
-            let n = normalize(cross(sub(world[t[1] as usize], wa), sub(world[t[2] as usize], wa)));
-            let facing = dot(n, sub(view.eye, wa));
-            if opt.shading == Shading::Solid && facing < 0.0 {
-                continue; // back-face cull
-            }
-            let ndl = dot(n, light_key).max(0.0) * 0.72 + dot(n, light_fill).max(0.0) * 0.22;
-            let rim = (1.0 - (facing / length(sub(view.eye, wa)).max(1e-3)).abs()).powi(3) * 0.18;
-            let k = 0.26 + ndl + rim;
-            let col = |c: u8, k: f32| ((c as f32 * k).min(255.0)) as u8;
-            let color = if opt.shading == Shading::XRay {
-                [Color32::from_rgba_unmultiplied(col(base[0], k), col(base[1], k), col(base[2], k), 70); 3]
-            } else if !vnormals.is_empty() {
-                let shade = |vi: u32| {
-                    // keep hard edges (box corners, cut caps) crisp: smooth only where the surface is curved
-                    let vn = if dot(vnormals[vi as usize], n) > 0.8 { vnormals[vi as usize] } else { n };
-                    let wv = world[vi as usize];
-                    let f = dot(vn, normalize(sub(view.eye, wv)));
-                    let k = 0.26 + dot(vn, light_key).max(0.0) * 0.72 + dot(vn, light_fill).max(0.0) * 0.22 + (1.0 - f.abs()).powi(3) * 0.18;
-                    Color32::from_rgb(col(base[0], k), col(base[1], k), col(base[2], k))
-                };
-                [shade(t[0]), shade(t[1]), shade(t[2])]
-            } else {
-                [Color32::from_rgb(col(base[0], k), col(base[1], k), col(base[2], k)); 3]
-            };
-            tris.push(Tri { depth: (a.1 + b.1 + c.1) / 3.0, p: [a.0, b.0, c.0], color });
-            if opt.shading == Shading::XRay {
-                lines.push([a.0, b.0]);
-            }
-        }
-    }
-    tris.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
+    let (tris, lines, drawn) = prepare_frame(&view, model, opt, FAST.with(|f| f.get()));
     let mut mesh = egui::Mesh::default();
     for t in &tris {
         if mesh.vertices.len() > 60_000 {
@@ -439,6 +325,277 @@ pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Opti
         draw_axis_gizmo(painter, &view, cam);
     }
     drawn
+}
+
+// ---------------------------------------------------------------- frame preparation (fast path)
+//
+// The full-resolution mesh is never changed for display. For drawing, each part's per-vertex normals
+// are cached (re-made only when the part changes), parts heavier than PROXY_TRIS are drawn from a
+// cached display-only proxy (vertex clustering), and the per-triangle shading runs on every core.
+// Picking, cutting, containment and every export use the full mesh.
+
+/// Parts with more triangles than this are drawn from a lighter display copy.
+pub const PROXY_TRIS: usize = 250_000;
+
+thread_local! {
+    /// Fast path on (cached normals, display proxies, parallel shading); off = the old single-threaded path.
+    pub static FAST: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static CACHE: std::cell::RefCell<std::collections::HashMap<u64, std::sync::Arc<PartCache>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+pub struct PartCache {
+    pub positions: Vec<V3>,
+    pub tris: Vec<[u32; 3]>,
+    pub normals: Vec<V3>,
+    pub proxy: bool,
+}
+
+/// Fingerprint of a part's geometry (changes whenever any vertex or triangle changes).
+pub fn fingerprint(p: &Part) -> u64 {
+    use rayon::prelude::*;
+    let mix = |h: u64, x: u64| (h ^ x).wrapping_mul(0x100_0000_01b3).rotate_left(5);
+    let a = p.positions.par_chunks(4096).map(|c| c.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| mix(mix(mix(h, v[0].to_bits() as u64), v[1].to_bits() as u64), v[2].to_bits() as u64))).reduce(|| 0, |x, y| mix(x, y));
+    let b = p.tris.par_chunks(8192).map(|c| c.iter().fold(7u64, |h, t| mix(mix(mix(h, t[0] as u64), t[1] as u64), t[2] as u64))).reduce(|| 0, |x, y| mix(x, y));
+    mix(mix(a, b), (p.positions.len() as u64) << 32 | p.tris.len() as u64)
+}
+
+/// Display-only lighter copy of a heavy part: vertices merged on a grid sized for about `target` triangles.
+pub fn make_proxy(p: &Part, target: usize) -> (Vec<V3>, Vec<[u32; 3]>) {
+    let (lo, hi) = p.bounds();
+    let ext = sub(hi, lo);
+    let big = ext[0].max(ext[1]).max(ext[2]).max(1e-6);
+    // a closed surface on an n-cell grid has about 4n² triangles at this resolution
+    let n = ((target as f32 / 1.5).sqrt()).max(8.0);
+    let cell = big / n;
+    let mut map: std::collections::HashMap<(i32, i32, i32), u32> = std::collections::HashMap::new();
+    let mut sums: Vec<(V3, u32)> = Vec::new();
+    let remap: Vec<u32> = p
+        .positions
+        .iter()
+        .map(|v| {
+            let k = (((v[0] - lo[0]) / cell) as i32, ((v[1] - lo[1]) / cell) as i32, ((v[2] - lo[2]) / cell) as i32);
+            let id = *map.entry(k).or_insert_with(|| {
+                sums.push(([0.0; 3], 0));
+                (sums.len() - 1) as u32
+            });
+            let e = &mut sums[id as usize];
+            e.0 = add(e.0, *v);
+            e.1 += 1;
+            id
+        })
+        .collect();
+    let pos: Vec<V3> = sums.iter().map(|(s, c)| scale(*s, 1.0 / *c as f32)).collect();
+    let mut seen = std::collections::HashSet::new();
+    let tris = p
+        .tris
+        .iter()
+        .map(|t| [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]])
+        .filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2])
+        .filter(|t| {
+            let mut k = *t;
+            k.sort_unstable();
+            seen.insert(k)
+        })
+        .collect();
+    (pos, tris)
+}
+
+fn normals_of(positions: &[V3], tris: &[[u32; 3]]) -> Vec<V3> {
+    let mut n = vec![[0.0f32; 3]; positions.len()];
+    for t in tris {
+        let (a, b, c) = (positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize]);
+        let f = cross(sub(b, a), sub(c, a));
+        for &i in t {
+            n[i as usize] = add(n[i as usize], f);
+        }
+    }
+    n.into_iter().map(normalize).collect()
+}
+
+/// Cached display data for a part (normals, and a proxy if it's heavy).
+pub fn part_cache(p: &Part) -> std::sync::Arc<PartCache> {
+    let key = fingerprint(p);
+    if let Some(c) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return c;
+    }
+    let c = if p.tris.len() > PROXY_TRIS {
+        let (pos, tris) = make_proxy(p, PROXY_TRIS);
+        let normals = normals_of(&pos, &tris);
+        PartCache { positions: pos, tris, normals, proxy: true }
+    } else {
+        PartCache { positions: p.positions.clone(), tris: p.tris.clone(), normals: p.vertex_normals(), proxy: false }
+    };
+    let c = std::sync::Arc::new(c);
+    CACHE.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() > 256 {
+            m.clear();
+        }
+        m.insert(key, c.clone());
+    });
+    c
+}
+
+pub struct Tri {
+    pub depth: f32,
+    pub p: [Pos2; 3],
+    pub color: [Color32; 3],
+}
+
+/// Project, cull and shade every visible triangle. `fast`: cached normals, display proxies for heavy
+/// parts and all CPU cores; otherwise the original single-threaded full-mesh path (kept for timing).
+pub fn prepare_frame(view: &View, model: &Model, opt: &DrawOptions, fast: bool) -> (Vec<Tri>, Vec<[Pos2; 2]>, usize) {
+    use rayon::prelude::*;
+    let xfs = part_transforms(model, opt.explode);
+    let light_key = normalize([0.45, 0.8, 0.55]);
+    let light_fill = normalize([-0.6, 0.3, -0.4]);
+    let mut all_tris: Vec<Tri> = Vec::new();
+    let mut all_lines: Vec<[Pos2; 2]> = Vec::new();
+    let mut drawn = 0usize;
+    for (pi, part) in model.parts.iter().enumerate() {
+        if !part.visible {
+            continue;
+        }
+        let xf = xfs[pi];
+        let smooth = opt.smooth && opt.shading == Shading::Solid && opt.section.is_none();
+        // geometry to draw: the cached (maybe proxy) copy on the fast path, the part itself otherwise
+        let cache = if fast { Some(part_cache(part)) } else { None };
+        let (positions, ptris): (&[V3], &[[u32; 3]]) = match &cache {
+            Some(c) if opt.section.is_none() => (&c.positions, &c.tris),
+            _ => (&part.positions, &part.tris),
+        };
+        let use_cache_normals = cache.as_ref().map(|c| opt.section.is_none() || !c.proxy).unwrap_or(false);
+        let (world, proj): (Vec<V3>, Vec<Option<(Pos2, f32)>>) = if fast {
+            let w: Vec<V3> = positions.par_iter().map(|p| xf.apply(*p)).collect();
+            let pr = w.par_iter().map(|p| view.project(*p)).collect();
+            (w, pr)
+        } else {
+            let w: Vec<V3> = positions.iter().map(|p| xf.apply(*p)).collect();
+            let pr = w.iter().map(|p| view.project(*p)).collect();
+            (w, pr)
+        };
+        let vnormals: Vec<V3> = if smooth {
+            match (&cache, use_cache_normals) {
+                (Some(c), true) => c.normals.par_iter().map(|n| xf.rot(*n)).collect(),
+                _ => part.vertex_normals().into_iter().map(|n| xf.rot(n)).collect(),
+            }
+        } else {
+            Vec::new()
+        };
+        let base = if Some(pi) == opt.selected {
+            [255, 196, 90]
+        } else if opt.highlight.contains(&pi) {
+            [235, 80, 70]
+        } else {
+            part.color
+        };
+        let work = |chunk: &[[u32; 3]]| -> (Vec<Tri>, Vec<[Pos2; 2]>, usize) {
+            let mut tris = Vec::with_capacity(chunk.len());
+            let mut lines = Vec::new();
+            let mut drawn = 0usize;
+            for t in chunk {
+                // cutaway section: drop what is in front of the plane, clip what crosses it,
+                // and show the inside surfaces in a darker "interior" shade
+                if let Some((sp, sn)) = opt.section {
+                    let w = [world[t[0] as usize], world[t[1] as usize], world[t[2] as usize]];
+                    let d = w.map(|p| dot(sub(p, sp), sn));
+                    if d.iter().all(|&x| x > 0.0) {
+                        continue;
+                    }
+                    let n = normalize(cross(sub(w[1], w[0]), sub(w[2], w[0])));
+                    let facing = dot(n, sub(view.eye, w[0]));
+                    let inside = facing < 0.0;
+                    let k = if inside { 0.42 } else { 0.26 + dot(n, light_key).max(0.0) * 0.72 + dot(n, light_fill).max(0.0) * 0.22 };
+                    let rgb = if inside { [200u8, 70, 60] } else { base };
+                    let color = Color32::from_rgb(((rgb[0] as f32) * k).min(255.0) as u8, ((rgb[1] as f32) * k).min(255.0) as u8, ((rgb[2] as f32) * k).min(255.0) as u8);
+                    // Sutherland-Hodgman clip against the plane (keep d <= 0)
+                    let mut poly: Vec<V3> = Vec::with_capacity(4);
+                    for i in 0..3 {
+                        let (p, q, dp, dq) = (w[i], w[(i + 1) % 3], d[i], d[(i + 1) % 3]);
+                        if dp <= 0.0 {
+                            poly.push(p);
+                        }
+                        if (dp <= 0.0) != (dq <= 0.0) {
+                            poly.push(lerp(p, q, dp / (dp - dq)));
+                        }
+                    }
+                    let pr: Vec<Option<(Pos2, f32)>> = poly.iter().map(|p| view.project(*p)).collect();
+                    if pr.iter().any(|p| p.is_none()) || poly.len() < 3 {
+                        continue;
+                    }
+                    drawn += 1;
+                    for i in 1..poly.len() - 1 {
+                        let (a, b, c) = (pr[0].unwrap(), pr[i].unwrap(), pr[i + 1].unwrap());
+                        if opt.shading == Shading::Wireframe {
+                            lines.push([a.0, b.0]);
+                            lines.push([b.0, c.0]);
+                            lines.push([c.0, a.0]);
+                        } else {
+                            tris.push(Tri { depth: (a.1 + b.1 + c.1) / 3.0, p: [a.0, b.0, c.0], color: [color; 3] });
+                        }
+                    }
+                    continue;
+                }
+                let (Some(a), Some(b), Some(c)) = (proj[t[0] as usize], proj[t[1] as usize], proj[t[2] as usize]) else { continue };
+                drawn += 1;
+                if opt.shading == Shading::Wireframe {
+                    lines.push([a.0, b.0]);
+                    lines.push([b.0, c.0]);
+                    lines.push([c.0, a.0]);
+                    continue;
+                }
+                let wa = world[t[0] as usize];
+                let n = normalize(cross(sub(world[t[1] as usize], wa), sub(world[t[2] as usize], wa)));
+                let facing = dot(n, sub(view.eye, wa));
+                if opt.shading == Shading::Solid && facing < 0.0 {
+                    continue; // back-face cull
+                }
+                let ndl = dot(n, light_key).max(0.0) * 0.72 + dot(n, light_fill).max(0.0) * 0.22;
+                let rim = (1.0 - (facing / length(sub(view.eye, wa)).max(1e-3)).abs()).powi(3) * 0.18;
+                let k = 0.26 + ndl + rim;
+                let col = |c: u8, k: f32| ((c as f32 * k).min(255.0)) as u8;
+                let color = if opt.shading == Shading::XRay {
+                    [Color32::from_rgba_unmultiplied(col(base[0], k), col(base[1], k), col(base[2], k), 70); 3]
+                } else if !vnormals.is_empty() {
+                    let shade = |vi: u32| {
+                        // keep hard edges (box corners, cut caps) crisp: smooth only where the surface is curved
+                        let vn = if dot(vnormals[vi as usize], n) > 0.8 { vnormals[vi as usize] } else { n };
+                        let wv = world[vi as usize];
+                        let f = dot(vn, normalize(sub(view.eye, wv)));
+                        let k = 0.26 + dot(vn, light_key).max(0.0) * 0.72 + dot(vn, light_fill).max(0.0) * 0.22 + (1.0 - f.abs()).powi(3) * 0.18;
+                        Color32::from_rgb(col(base[0], k), col(base[1], k), col(base[2], k))
+                    };
+                    [shade(t[0]), shade(t[1]), shade(t[2])]
+                } else {
+                    [Color32::from_rgb(col(base[0], k), col(base[1], k), col(base[2], k)); 3]
+                };
+                tris.push(Tri { depth: (a.1 + b.1 + c.1) / 3.0, p: [a.0, b.0, c.0], color });
+                if opt.shading == Shading::XRay {
+                    lines.push([a.0, b.0]);
+                }
+            }
+            (tris, lines, drawn)
+        };
+        if fast {
+            let parts: Vec<(Vec<Tri>, Vec<[Pos2; 2]>, usize)> = ptris.par_chunks(8192).map(work).collect();
+            for (t, l, d) in parts {
+                all_tris.extend(t);
+                all_lines.extend(l);
+                drawn += d;
+            }
+        } else {
+            let (t, l, d) = work(ptris);
+            all_tris.extend(t);
+            all_lines.extend(l);
+            drawn += d;
+        }
+    }
+    if fast {
+        all_tris.par_sort_unstable_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
+    } else {
+        all_tris.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
+    }
+    (all_tris, all_lines, drawn)
 }
 
 fn draw_grid(painter: &egui::Painter, view: &View) {

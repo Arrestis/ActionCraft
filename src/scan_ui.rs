@@ -196,6 +196,7 @@ impl App {
         self.suggestions = fresh;
         self.sugg_sel = None;
         self.sel_item = None;
+        self.apply_articulation(None, false);
         let contained = self.enforce_containment(None);
         let mut notes = vec![format!("Offline engine ({}) found {} spots ({}), sized from each limb's local width.", self.outfit.short(), self.suggestions.len(), base.pose)];
         if !thin.is_empty() {
@@ -272,6 +273,29 @@ impl App {
         if !contained.is_empty() {
             self.info(format!("Containment: {}", contained.join("; ")));
         }
+        // the movement limits (and kneecaps) for the assembly sheet callouts
+        self.sheet_ranges = self
+            .suggestions
+            .iter()
+            .filter(|s| s.enabled && (s.has_rom() || s.has_rom2() || s.region == anatomy::Region::Knee))
+            .map(|s| {
+                let mut t = format!("{} {:.0}°…{:.0}°", s.name(), s.rom[0], s.rom[1]);
+                if s.has_rom2() {
+                    t += &format!(", {} {:.0}°…{:.0}°", s.rom2_label().unwrap_or("twist").to_lowercase(), s.rom2[0], s.rom2[1]);
+                }
+                if let Some(l) = anatomy::rom3_label(s) {
+                    t += &format!(", {} {:.0}°…{:.0}°", l.to_lowercase(), s.rom3[0], s.rom3[1]);
+                }
+                if s.hard_stop {
+                    t += " (stops)";
+                }
+                match anatomy::kneecap_active(s) {
+                    anatomy::KneecapStyle::None => {}
+                    k => t += &format!(", {}", k.label().to_lowercase()),
+                }
+                t
+            })
+            .collect();
         let Some(model) = &self.model else { return };
         let plan = plan_cuts_and_joints(model, &self.suggestions, self.settings(), self.rom_relief, &self.templates, &self.manual_cuts);
         if plan.built.is_empty() {
@@ -451,6 +475,7 @@ impl App {
         });
         let contain = self.containment_of(i);
         let mut fit_now = false;
+        let (rmode, char_arch) = (self.restraint, self.arch);
         let s = &mut self.suggestions[i];
         let before = (s.point, s.normal, s.hinge_deg, s.cut_offset);
         ui.group(|ui| {
@@ -564,6 +589,55 @@ impl App {
                     }
                 });
             }
+            if let Some(what) = anatomy::rom3_label(s) {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{what} min / max"));
+                    ui.add(egui::DragValue::new(&mut s.rom3[0]).range(-180.0..=0.0).speed(1.0).suffix("°"));
+                    ui.label("to");
+                    ui.add(egui::DragValue::new(&mut s.rom3[1]).range(0.0..=180.0).speed(1.0).suffix("°"));
+                });
+            }
+            // anatomical movement restraints: real stops built into the parts
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut s.hard_stop, "Physical hard stop at the limits")
+                    .on_hover_text("Blender builds a stop shelf / lug inside the parts so the limb physically stops at these angles (where the parts already meet past the limit, that contact is the stop)");
+                if ui.small_button(match rmode { anatomy::RestraintMode::Strict => "Anatomical", anatomy::RestraintMode::Heroic => "Heroic" }).on_hover_text("Reset this joint's ranges to the current restraint mode").clicked() {
+                    anatomy::apply_restraints(s, rmode);
+                }
+            });
+            if s.region == anatomy::Region::Knee {
+                ui.horizontal(|ui| {
+                    ui.label("Kneecap Style");
+                    let before = s.kneecap;
+                    egui::ComboBox::from_id_salt(("kneecap", i)).selected_text(s.kneecap.label()).show_ui(ui, |ui| {
+                        for k in anatomy::KneecapStyle::ALL {
+                            ui.selectable_value(&mut s.kneecap, k, k.label());
+                        }
+                    });
+                    if before != s.kneecap {
+                        anatomy::apply_restraints(s, rmode);
+                    }
+                });
+                if s.kneecap == anatomy::KneecapStyle::Floating && anatomy::kneecap_active(s) == anatomy::KneecapStyle::None {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("A robe, kilt or coat covers this knee, so the floating kneecap is off.").size(11.5).color(WARN));
+                        ui.checkbox(&mut s.kneecap_force, "Build it anyway");
+                    });
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.label("Architecture");
+                let cur = s.arch;
+                egui::ComboBox::from_id_salt(("arch", i)).selected_text(match s.arch { None => format!("Character ({})", char_arch.short()), Some(a) => a.short().to_string() }).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut s.arch, None, format!("Character ({})", char_arch.short()));
+                    for a in anatomy::Architecture::ALL {
+                        ui.selectable_value(&mut s.arch, Some(a), a.label());
+                    }
+                });
+                if cur != s.arch {
+                    anatomy::apply_architecture(s, char_arch, rmode);
+                }
+            });
             ui.label(
                 RichText::new(match s.kind {
                     JointKind::Peg => "Swivel: turns a full 360°. Set a twist range (Typical) to have Blender swing it and relieve anything it would hit, like armour or a coat. Cyan arc = twist.",
@@ -1029,7 +1103,8 @@ pub fn plan_cuts_and_joints(model: &Model, suggestions: &[anatomy::Suggestion], 
         plan.built.push(s.name());
         plan.joints.push(json!({
             "label": s.name(),
-            "kind": s.kind.bridge_name(),
+            // a double-jointed clevis kneecap is a double-pin knee round an armoured patella block
+            "kind": if anatomy::kneecap_active(s) == anatomy::KneecapStyle::DoubleClevis { JointKind::DoublePin.bridge_name() } else { s.kind.bridge_name() },
             "part_a": model.parts[ti].name.replace(' ', "_"),
             "part_b": model.parts[ci].name.replace(' ', "_"),
             "point": crate::blender::to_blender(if s.linked { cp } else { s.point }),
@@ -1056,6 +1131,12 @@ pub fn plan_cuts_and_joints(model: &Model, suggestions: &[anatomy::Suggestion], 
             "depth_exact": s.parts.is_some(),
             "host_len_mm": s.host_len,
             "trim_seam": s.parts.is_some(),
+            // anatomical hard stops: Blender builds a physical stop where the limb would swing past its range
+            "hard_stop": rom_relief && s.hard_stop && (s.has_rom() || s.has_rom2()),
+            "rom3": if s.rom3[1] - s.rom3[0] > 0.5 { json!(s.rom3) } else { json!(null) },
+            "kneecap": anatomy::kneecap_active(s).key(),
+            // Hero Hack pop-in sockets: chamfered entry lip (flex relief), resin 0.25 / filament 0.375 mm
+            "entry_chamfer_mm": if s.snap_fit { anatomy::entry_chamfer(if st.min_wall < 1.75 { crate::settings::Material::Resin } else { crate::settings::Material::Filament }) } else { 0.0 },
         }));
         // Blender re-checks containment against the real parts before building (unless overridden)
         {

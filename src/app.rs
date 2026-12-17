@@ -228,6 +228,14 @@ pub struct App {
     pub step_tick: u64,
     /// Live Mesh Containment per joint: (state fingerprint, result).
     pub contain_cache: HashMap<usize, (u64, crate::anatomy::Containment)>,
+    /// Joint architecture for the character (Classic pinned or Hero Hack modular).
+    pub arch: crate::anatomy::Architecture,
+    /// Strict anatomical stops or heroic / custom ranges.
+    pub restraint: crate::anatomy::RestraintMode,
+    /// Design Learner window.
+    pub learn: crate::template_ui::LearnState,
+    /// Movement limits, stops and kneecaps of the last joint build, for the assembly sheet.
+    pub sheet_ranges: Vec<String>,
 }
 
 impl App {
@@ -344,9 +352,14 @@ impl App {
             blender_step: None,
             step_tick: 0,
             contain_cache: HashMap::new(),
+            arch: Default::default(),
+            restraint: Default::default(),
+            learn: Default::default(),
+            sheet_ranges: Vec::new(),
         };
         app.outfit = app.config.outfit;
         app.brain_open = std::env::args().any(|a| a == "--ai-brain");
+        app.learn.open = std::env::args().any(|a| a == "--learn");
         // --manual [section number] [search words]: open the User Manual at start
         {
             let args: Vec<String> = std::env::args().collect();
@@ -796,7 +809,7 @@ impl App {
 
     pub fn import_dialog(&mut self) {
         let picked = rfd::FileDialog::new()
-            .add_filter("3D models", &["stl", "obj", "glb", "gltf", "blend", "ply", "fbx"])
+            .add_filter("3D models", &["stl", "obj", "glb", "gltf", "3mf", "blend", "ply", "fbx"])
             .set_title("Import a 3D model")
             .pick_file();
         if let Some(path) = picked {
@@ -806,7 +819,9 @@ impl App {
 
     pub fn import_path(&mut self, path: &Path) {
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if self.blender_ready() {
+        // STL, OBJ, GLB/GLTF and 3MF open natively in Rust at full resolution; Blender is only needed
+        // for .blend (and other formats it reads), or when 'Fix holes on import' is on
+        if self.blender_ready() && (!crate::formats::is_native(&ext) || self.fix_on_import) {
             let fix = self.fix_on_import;
             let bridge = self.bridge.as_mut().unwrap();
             let out = bridge.temp("import.obj");
@@ -828,11 +843,8 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let res = match ext.as_str() {
-                "stl" => mesh::load_stl(&p),
-                "obj" => mesh::load_obj(&p),
-                _ => Err(format!(".{ext} files need Blender to open. Use 'Find Blender…' in the top bar.")),
-            };
+            let _ = &ext;
+            let res = crate::formats::load_any(&p);
             let _ = tx.send(res);
         });
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -1067,8 +1079,23 @@ impl App {
         }
     }
 
+    /// Report on a finished export: what went in, what the file holds when read back (100% expected).
+    fn export_report(&mut self, parts: &[&Part], file: &std::path::Path) -> String {
+        match crate::formats::verify_written(parts, file) {
+            Ok((v, tin, tout)) if tout == tin => {
+                eprintln!("ActionCraft export {}: {v} vertices, {tin} triangles in; {tout} triangles in the file (100%)", file.display());
+                format!("{v} vertices / {tin} triangles in → {tout} triangles in the file (100%, full resolution)")
+            }
+            Ok((_, tin, tout)) => {
+                eprintln!("ActionCraft export {}: {tin} triangles in, {tout} in the file", file.display());
+                format!("WARNING: {tin} triangles went in but the file holds {tout}")
+            }
+            Err(e) => format!("(couldn't read it back to check: {e})"),
+        }
+    }
+
     pub fn export_stl(&mut self, per_part: bool) {
-        let Some(model) = &self.model else { return };
+        let Some(model) = self.model.clone() else { return };
         let tag = match self.material {
             Material::Resin => "resin",
             Material::Filament => "filament",
@@ -1076,19 +1103,27 @@ impl App {
         let base = model.name.split('(').next().unwrap_or("figure").trim().replace([' ', ','], "_");
         if per_part {
             let Some(dir) = rfd::FileDialog::new().set_title("Choose a folder for the part STLs").pick_folder() else { return };
-            let mut n = 0;
+            let (mut n, mut tin, mut tout) = (0, 0, 0);
             for p in model.parts.iter().filter(|p| p.visible) {
                 let file = dir.join(format!("{base}_{}_{tag}.stl", p.name.replace(' ', "_").replace(['(', ')', '/'], "")));
                 if mesh::save_stl(&[p], &file).is_ok() {
                     n += 1;
+                    if let Ok((_, a, b)) = crate::formats::verify_written(&[p], &file) {
+                        tin += a;
+                        tout += b;
+                    }
                 }
             }
-            self.good(format!("Saved {n} part STLs (mm, Z up) to {}", dir.display()));
+            eprintln!("ActionCraft export {}: {tin} triangles in, {tout} in the files", dir.display());
+            self.good(format!("Saved {n} part STLs (mm, Z up) to {} · {tin} triangles in → {tout} in the files{}", dir.display(), if tin == tout { " (100%, full resolution)" } else { " — MISMATCH" }));
         } else {
             let Some(file) = rfd::FileDialog::new().add_filter("STL", &["stl"]).set_file_name(format!("{base}_{tag}.stl")).save_file() else { return };
             let parts: Vec<&Part> = model.parts.iter().filter(|p| p.visible).collect();
             match mesh::save_stl(&parts, &file) {
-                Ok(()) => self.good(format!("Saved {}", file.display())),
+                Ok(()) => {
+                    let r = self.export_report(&parts, &file);
+                    self.good(format!("Saved {} · {r}", file.display()));
+                }
                 Err(e) => self.warn(e),
             }
         }
@@ -1096,9 +1131,28 @@ impl App {
 
     pub fn export_obj(&mut self) {
         let Some(f) = rfd::FileDialog::new().add_filter("OBJ", &["obj"]).set_file_name("figure.obj").save_file() else { return };
-        let Some(m) = &self.model else { return };
-        match mesh::save_obj(m, &f, true) {
-            Ok(()) => self.good(format!("Saved {}", f.display())),
+        let Some(m) = self.model.clone() else { return };
+        match mesh::save_obj(&m, &f, true) {
+            Ok(()) => {
+                let parts: Vec<&Part> = m.parts.iter().filter(|p| p.visible).collect();
+                let r = self.export_report(&parts, &f);
+                self.good(format!("Saved {} · {r}", f.display()))
+            }
+            Err(e) => self.warn(e),
+        }
+    }
+
+    /// .glb / .3mf, written natively at full resolution (no Blender needed).
+    pub fn export_native(&mut self, format: &str) {
+        let Some(f) = rfd::FileDialog::new().add_filter(format, &[format]).set_file_name(format!("figure.{format}")).save_file() else { return };
+        let Some(m) = self.model.clone() else { return };
+        let parts: Vec<&Part> = m.parts.iter().filter(|p| p.visible).collect();
+        let res = if format == "3mf" { crate::formats::save_3mf(&parts, &f) } else { crate::formats::save_glb(&parts, &f) };
+        match res {
+            Ok(()) => {
+                let r = self.export_report(&parts, &f);
+                self.good(format!("Saved {} · {r}", f.display()))
+            }
             Err(e) => self.warn(e),
         }
     }
@@ -1203,7 +1257,7 @@ pub fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> Opti
     Some(child_i)
 }
 
-fn components(part: &Part) -> Vec<Part> {
+pub fn components(part: &Part) -> Vec<Part> {
     let n = part.positions.len();
     let mut parent: Vec<usize> = (0..n).collect();
     fn find(p: &mut [usize], mut x: usize) -> usize {

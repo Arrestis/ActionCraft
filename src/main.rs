@@ -5,8 +5,12 @@
 
 mod anatomy;
 mod app;
+mod articulation;
 mod autoseg;
+mod bench;
 mod contain;
+mod formats;
+mod learn;
 mod draw_cut;
 mod vision;
 mod blender;
@@ -36,6 +40,10 @@ use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--bench") {
+        bench::run();
+        return Ok(());
+    }
     let mut screenshot: Option<PathBuf> = None;
     let mut i = 1;
     while i < args.len() {

@@ -65,6 +65,7 @@ impl eframe::App for App {
         self.poll_brain();
         self.poll_loading();
         self.poll_vision();
+        self.poll_learning();
         if self.draw_demo_pending && self.blender_ready() && !self.startup_check_pending {
             self.draw_demo_pending = false;
             self.apply_draw_cut();
@@ -122,6 +123,7 @@ impl eframe::App for App {
         self.manual_window(ctx);
         self.reference_window(ctx);
         self.template_window(ctx);
+        self.learn_window(ctx);
         self.handle_screenshot(ctx);
     }
 }
@@ -151,6 +153,10 @@ impl App {
                         self.manual.open = !self.manual.open;
                     }
                     ui.separator();
+                    let learn_label = if self.learn.task.is_some() { "Design Learner (working…)" } else { "Design Learner" };
+                    if ui.selectable_label(self.learn.open, learn_label).on_hover_text("Import & Learn from 3D Model: learn joints, split patterns, torsos and heads from model files, natively").clicked() {
+                        self.learn.open = !self.learn.open;
+                    }
                     if ui.selectable_label(self.refs.open, "📚 References").on_hover_text("Joint & Shell Reference Viewer: your assembly sheets and breakdowns at full resolution, beside the 3D view").clicked() {
                         self.refs.open = !self.refs.open;
                     }

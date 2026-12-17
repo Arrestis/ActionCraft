@@ -42,6 +42,103 @@ const DIRS: [V3; 14] = {
 pub struct Patch {
     /// (corners, outward normal, lies on the joint's seam)
     tris: Vec<([V3; 3], V3, bool)>,
+    /// AABB tree over `tris`, so each ray only tests the triangles it can hit
+    bvh: Bvh,
+}
+
+/// A simple bounding-volume hierarchy (axis-aligned boxes, median splits, small leaves).
+struct Bvh {
+    /// (box min, box max, first, count or child): leaves hold `count` triangles from `order[first..]`;
+    /// inner nodes have count 0, left child = this + 1, right child = `first`.
+    nodes: Vec<(V3, V3, u32, u32)>,
+    order: Vec<u32>,
+}
+
+impl Bvh {
+    fn build(tris: &[([V3; 3], V3, bool)]) -> Bvh {
+        let boxes: Vec<(V3, V3, V3)> = tris
+            .iter()
+            .map(|(v, _, _)| {
+                let lo = [v[0][0].min(v[1][0]).min(v[2][0]), v[0][1].min(v[1][1]).min(v[2][1]), v[0][2].min(v[1][2]).min(v[2][2])];
+                let hi = [v[0][0].max(v[1][0]).max(v[2][0]), v[0][1].max(v[1][1]).max(v[2][1]), v[0][2].max(v[1][2]).max(v[2][2])];
+                (lo, hi, scale(add(lo, hi), 0.5))
+            })
+            .collect();
+        let mut order: Vec<u32> = (0..tris.len() as u32).collect();
+        let mut nodes = Vec::with_capacity(tris.len() / 2 + 1);
+        fn rec(boxes: &[(V3, V3, V3)], order: &mut [u32], first: usize, nodes: &mut Vec<(V3, V3, u32, u32)>) {
+            let mut lo = [f32::MAX; 3];
+            let mut hi = [f32::MIN; 3];
+            for &i in order.iter() {
+                let b = &boxes[i as usize];
+                for k in 0..3 {
+                    lo[k] = lo[k].min(b.0[k]);
+                    hi[k] = hi[k].max(b.1[k]);
+                }
+            }
+            let me = nodes.len();
+            if order.len() <= 8 {
+                nodes.push((lo, hi, first as u32, order.len() as u32));
+                return;
+            }
+            nodes.push((lo, hi, 0, 0));
+            let ext = sub(hi, lo);
+            let ax = if ext[0] >= ext[1] && ext[0] >= ext[2] { 0 } else if ext[1] >= ext[2] { 1 } else { 2 };
+            let mid = order.len() / 2;
+            order.select_nth_unstable_by(mid, |a, b| boxes[*a as usize].2[ax].partial_cmp(&boxes[*b as usize].2[ax]).unwrap_or(std::cmp::Ordering::Equal));
+            let (l, r) = order.split_at_mut(mid);
+            rec(boxes, l, first, nodes);
+            let right = nodes.len();
+            rec(boxes, r, first + mid, nodes);
+            nodes[me].2 = right as u32;
+        }
+        if !order.is_empty() {
+            rec(&boxes, &mut order, 0, &mut nodes);
+        }
+        Bvh { nodes, order }
+    }
+
+    /// Every triangle a ray from `o` along `d` could hit.
+    fn ray_candidates(&self, o: V3, d: V3, out: &mut Vec<u32>) {
+        out.clear();
+        if self.nodes.is_empty() {
+            return;
+        }
+        let inv = [1.0 / d[0], 1.0 / d[1], 1.0 / d[2]];
+        let hit = |lo: V3, hi: V3| {
+            let (mut t0, mut t1) = (0.0f32, f32::MAX);
+            for k in 0..3 {
+                if d[k].abs() < 1e-12 {
+                    // parallel to this slab: inside it or not at all (avoids 0 × ∞)
+                    if o[k] < lo[k] - 1e-6 || o[k] > hi[k] + 1e-6 {
+                        return false;
+                    }
+                    continue;
+                }
+                let (a, b) = ((lo[k] - o[k]) * inv[k], (hi[k] - o[k]) * inv[k]);
+                let (a, b) = if a < b { (a, b) } else { (b, a) };
+                t0 = t0.max(a);
+                t1 = t1.min(b);
+                if t0 > t1 {
+                    return false;
+                }
+            }
+            true
+        };
+        let mut stack = vec![0usize];
+        while let Some(i) = stack.pop() {
+            let (lo, hi, a, n) = self.nodes[i];
+            if !hit(lo, hi) {
+                continue;
+            }
+            if n > 0 {
+                out.extend_from_slice(&self.order[a as usize..(a + n) as usize]);
+            } else {
+                stack.push(i + 1);
+                stack.push(a as usize);
+            }
+        }
+    }
 }
 
 impl Patch {
@@ -88,7 +185,8 @@ impl Patch {
                 tris.push((v, n, on_seam));
             }
         }
-        Patch { tris }
+        let bvh = Bvh::build(&tris);
+        Patch { tris, bvh }
     }
 
     pub fn len(&self) -> usize {
@@ -98,7 +196,15 @@ impl Patch {
     /// How far the solid reaches from `p` along `d` before the outer skin (None = `p` isn't inside).
     pub fn exit_along(&self, p: V3, d: V3) -> Option<f32> {
         let d = normalize(d);
-        let mut hits: Vec<(f32, i32, bool)> = self.tris.iter().filter_map(|(v, n, seam)| ray_tri(p, d, v).map(|t| (t, if dot(*n, d) > 0.0 { 1 } else { -1 }, *seam))).collect();
+        let mut cand = Vec::new();
+        self.bvh.ray_candidates(p, d, &mut cand);
+        let mut hits: Vec<(f32, i32, bool)> = cand
+            .iter()
+            .filter_map(|&i| {
+                let (v, n, seam) = &self.tris[i as usize];
+                ray_tri(p, d, v).map(|t| (t, if dot(*n, d) > 0.0 { 1 } else { -1 }, *seam))
+            })
+            .collect();
         outer_exit(&mut hits)
     }
 
@@ -108,9 +214,12 @@ impl Patch {
         let mut best = f32::MAX;
         let mut nearest_any = f32::MAX;
         let mut hits: Vec<(f32, i32, bool)> = Vec::with_capacity(16);
+        let mut cand: Vec<u32> = Vec::new();
         for d in DIRS {
             hits.clear();
-            for (v, n, seam) in &self.tris {
+            self.bvh.ray_candidates(p, d, &mut cand);
+            for &i in &cand {
+                let (v, n, seam) = &self.tris[i as usize];
                 if let Some(t) = ray_tri(p, d, v) {
                     // leaving a solid (+1) or entering one (-1), from the outward normal
                     hits.push((t, if dot(*n, d) > 0.0 { 1 } else { -1 }, *seam));
@@ -250,18 +359,18 @@ fn check_with(patch: &Patch, s: &Suggestion, pts: &[(V3, bool)], swing: bool) ->
     if patch.len() == 0 {
         return Containment { margin: -1.0, protrudes: true, ..res };
     }
+    use rayon::prelude::*;
     let angles = if swing { swing_angles(s) } else { vec![0.0] };
     let piv = s.pivot();
     let axis = s.hinge_axis();
-    for a in angles {
-        for (p, moves) in pts {
-            let q = if *moves && a != 0.0 { add(piv, rotate_axis(sub(*p, piv), axis, a.to_radians())) } else { *p };
-            let c = patch.clearance(q);
-            if c < res.margin {
-                res.margin = c;
-                res.worst = q;
-            }
-        }
+    // still points once, swinging points at every angle; all checked in parallel
+    let mut qs: Vec<V3> = pts.iter().map(|(p, _)| *p).collect();
+    for a in angles.iter().filter(|a| **a != 0.0) {
+        qs.extend(pts.iter().filter(|(_, m)| *m).map(|(p, _)| add(piv, rotate_axis(sub(*p, piv), axis, a.to_radians()))));
+    }
+    if let Some((c, q)) = qs.par_iter().map(|q| (patch.clearance(*q), *q)).min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)) {
+        res.margin = c;
+        res.worst = q;
     }
     res.protrudes = res.margin < 0.0;
     res
