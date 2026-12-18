@@ -147,12 +147,16 @@ pub fn icns_bytes() -> Vec<u8> {
 #[cfg(test)]
 pub const HICOLOR_SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
 
-/// Recolour the warm, coloured background (paper, ground) to silver grey, keeping its texture and
+/// The icon's background colour: deep blue, to set off the silver figure. The app's highlight colour
+/// (ACCENT in app.rs) is a brighter shade of the same blue.
+#[cfg(test)]
+pub const ICON_BG: [f32; 3] = [28.0, 74.0, 168.0];
+
+/// Recolour the warm, coloured background (paper, ground) to ICON_BG, keeping its texture and
 /// shading; the grey figure and its ink lines (no colour) are left as they are. Returns the picture.
 #[cfg(test)]
 pub fn silver_background(img: &mut image::RgbaImage) -> image::RgbaImage {
-    // darker silver (#909398) at the background's own average brightness
-    let silver = [144.0f32, 147.0, 152.0];
+    let silver = ICON_BG;
     let luma = |p: &image::Rgba<u8>| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
     let sat = |p: &image::Rgba<u8>| {
         let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);

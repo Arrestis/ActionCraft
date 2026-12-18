@@ -483,7 +483,7 @@ pub fn prepare_frame(view: &View, model: &Model, opt: &DrawOptions, fast: bool) 
             Vec::new()
         };
         let base = if Some(pi) == opt.selected {
-            [214, 218, 226] // silver selection highlight
+            [150, 190, 250] // blue selection highlight
         } else if opt.highlight.contains(&pi) {
             [235, 80, 70]
         } else {
