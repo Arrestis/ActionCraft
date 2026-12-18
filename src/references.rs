@@ -26,7 +26,30 @@ pub struct RefViewer {
     pub sel: usize,
     /// 0 = fit to the window, otherwise the zoom factor (1.0 = 100%, one picture pixel per screen pixel).
     pub zoom: f32,
+    /// Draw the standard Z height lines over the picture.
+    pub height_lines: bool,
+    /// Joint landmarks read from the current picture by the local Ollama helper: (x, y) as a
+    /// fraction of the picture (top-left origin) and their name.
+    pub landmarks: Vec<((f32, f32), String)>,
+    /// Set while the helper is reading, and holding its last success or error afterwards.
+    pub reading: bool,
+    pub landmark_rx: Option<std::sync::mpsc::Receiver<Result<Vec<((f32, f32), String)>, String>>>,
+    pub landmark_note: String,
 }
+
+/// Where each standard landmark sits as a fraction of the figure's height above the ground —
+/// the same numbers the offline anatomy scanner reports (ankles 6% … head 100%).
+const HEIGHT_LINES: [(&str, f32); 9] = [
+    ("Head", 1.00),
+    ("Neck", 0.86),
+    ("Shoulders", 0.82),
+    ("Elbows", 0.63),
+    ("Waist", 0.61),
+    ("Hips", 0.51),
+    ("Wrists", 0.48),
+    ("Knees", 0.28),
+    ("Ankles", 0.06),
+];
 
 /// The folder ActionCraft reads reference pictures from.
 pub fn references_dir() -> PathBuf {
@@ -80,6 +103,25 @@ impl App {
         }
         let mut open = true;
         let mut reload = false;
+        // pick up the local Ollama reading when it finishes
+        if let Some(rx) = self.refs.landmark_rx.take() {
+            match rx.try_recv() {
+                Ok(Ok(kp)) => {
+                    self.refs.reading = false;
+                    self.refs.landmark_note = format!("Read {} landmarks locally — they are marked on the picture.", kp.len());
+                    self.refs.landmarks = kp;
+                }
+                Ok(Err(e)) => {
+                    self.refs.reading = false;
+                    self.refs.landmark_note = e;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.refs.landmark_rx = Some(rx),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.refs.reading = false;
+                    self.refs.landmark_note = "The local vision helper stopped before answering.".into();
+                }
+            }
+        }
         egui::Window::new(RichText::new("📚 Joint & Shell Reference Viewer").strong())
             .open(&mut open)
             .default_size([560.0, 620.0])
@@ -116,6 +158,8 @@ impl App {
                         for i in 0..self.refs.images.len() {
                             if ui.selectable_label(self.refs.sel == i, &self.refs.images[i].name).clicked() {
                                 self.refs.sel = i;
+                                self.refs.landmarks.clear();
+                                self.refs.landmark_note.clear();
                             }
                         }
                     });
@@ -132,6 +176,33 @@ impl App {
                     let note = if img.shrunk { " (shrunk to the graphics card's limit)" } else { " (full resolution)" };
                     ui.label(RichText::new(format!("{} × {} px{note}", img.native[0], img.native[1])).size(11.5).color(Color32::from_gray(160)));
                 });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.refs.height_lines, "📐 Height lines").on_hover_text(
+                        "Head 100%, neck 86%, shoulders 82%, elbows 63%, waist 61%, hips 51%, wrists 48%, knees 28%, ankles 6% — measured up from the bottom edge, so the figure should be standing on it.",
+                    );
+                    let txt = if self.refs.reading { "🗣 Reading…" } else { "🗣 Read Joint Landmarks from Reference Photos" };
+                    let cfg_on = self.config.vision.kind == crate::vision::HelperKind::Ollama && crate::vision::is_local(&self.config.vision.ollama_url);
+                    let hint = if cfg_on {
+                        "Asks your own local Ollama (llava-type) model where the joints are in this picture, then marks them. The picture never leaves this computer."
+                    } else {
+                        "Needs the optional local Ollama vision helper from the scanner settings. Everything else in ActionCraft is 100% offline without it."
+                    };
+                    if ui.add_enabled(!self.refs.reading, egui::Button::new(txt)).on_hover_text(hint).clicked() {
+                        let cfg = self.config.vision.clone();
+                        let path = self.refs.images[self.refs.sel].path.clone();
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(crate::vision::landmarks_from_picture(&cfg, &path));
+                        });
+                        self.refs.landmark_rx = Some(rx);
+                        self.refs.reading = true;
+                        self.refs.landmarks.clear();
+                        self.refs.landmark_note.clear();
+                    }
+                });
+                if !self.refs.landmark_note.is_empty() {
+                    ui.label(RichText::new(&self.refs.landmark_note).size(11.5).color(Color32::from_gray(170)));
+                }
                 let tex_size = img.tex.size_vec2();
                 // display size in screen points: 100% = one picture pixel per physical screen pixel
                 let ppp = ui.ctx().pixels_per_point();
@@ -144,12 +215,30 @@ impl App {
                     tex_size * scale_to_native * self.refs.zoom / ppp
                 };
                 egui::ScrollArea::both().id_salt("ref_view").show(ui, |ui| {
-                    ui.add(egui::Image::new((img.tex.id(), size)));
+                    let resp = ui.add(egui::Image::new((img.tex.id(), size)));
+                    let r = resp.rect;
+                    let painter = ui.painter_at(r);
+                    if self.refs.height_lines {
+                        let stroke = egui::Stroke::new(1.0f32, Color32::from_rgba_premultiplied(80, 200, 255, 160));
+                        let ink = Color32::from_rgba_premultiplied(80, 200, 255, 235);
+                        for (name, frac) in HEIGHT_LINES {
+                            let y = r.bottom() - frac * r.height();
+                            painter.line_segment([egui::pos2(r.left(), y), egui::pos2(r.right(), y)], stroke);
+                            painter.text(egui::pos2(r.left() + 6.0, y - 2.0), egui::Align2::LEFT_BOTTOM, format!("{name} {:.0}%", frac * 100.0), egui::FontId::proportional(12.0), ink);
+                        }
+                    }
+                    for (p, name) in &self.refs.landmarks {
+                        let c = egui::pos2(r.left() + p.0 * r.width(), r.top() + p.1 * r.height());
+                        painter.circle_filled(c, 4.0, Color32::from_rgba_premultiplied(255, 120, 90, 220));
+                        painter.text(c + egui::vec2(6.0, -6.0), egui::Align2::LEFT_BOTTOM, name, egui::FontId::proportional(12.0), Color32::from_rgb(255, 170, 130));
+                    }
                 });
                 ui.label(RichText::new(img.path.display().to_string()).size(10.5).color(ACCENT));
             });
         if reload {
             self.refs.loaded = false;
+            self.refs.landmarks.clear();
+            self.refs.landmark_note.clear();
         }
         if !open {
             self.refs.open = false;

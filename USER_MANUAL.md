@@ -184,12 +184,24 @@ Open **Landmarks** to see where each joint landed, compared with the body-propor
 |---|---|
 | Neck pivot | Where the neck meets the top of the chest, about 85–87% of the figure's height. Collars and hoods stay on the torso. |
 | Shoulder | Where the top of the arm meets the chest, about 81–83% of the height. Shoulder armour and lapels aren't cut. |
-| Elbow hinge | The narrowing halfway down the arm, about 52% of the way from shoulder to wrist. |
-| Wrist swivel peg | The narrowing just above the wrist, about 88% of the way from shoulder to wrist. Sleeve cuffs stay on the forearm. |
+| Elbow hinge | Where the upper-arm bone ends: about 56% of the way from this figure's shoulder to its wrist. |
+| Wrist swivel peg | Just above this figure's own wrist joint, on the narrowing over the wrist bones. Sleeve cuffs stay on the forearm. |
 | Waist | The narrowest part of the waist, about 60–62% of the height. |
 | Hip / pelvis | The hip crease, about 50–53% of the height. |
 | Knee hinge | The narrowing at the knee, about 27–29% of the height. |
 | Ankle | The narrowing just above the heel, about 5–7% of the height. Boot tops stay on the lower leg. |
+
+### Joints follow the figure's own bones
+
+Every figure is built differently: long arms, big hands, short cartoon forearms. So ActionCraft doesn't use a fixed percentage for the wrist. It works out each arm's wrist from what's under the flesh, using three clues measured on *that* figure:
+
+1. **Forearm bone ratio:** the forearm bones are about 0.78 times as long as the upper-arm bone, measured from this figure's own shoulder-to-elbow length.
+2. **Hand length:** the hand is about a quarter of the reach from shoulder to fingertip, measured to this figure's own fingertip.
+3. **Shape:** the wrist is the narrow, round spot just before the forearm flattens and widens into the palm.
+
+When the palm shows clearly, the shape clue counts most. A clue that disagrees strongly with the other two is left out. The notes under the preview show what each clue found, for example *Wrist L: found at 74% of the arm from forearm bone ratio 72%, hand length 75%, forearm-to-palm shape 74%*. The elbow then sits where the upper-arm bone ends.
+
+The full bone table (upper arm, forearm, hand, thigh, shin, ankle height and foot length, as shares of the figure's height) is under **Skeleton knowledge** in the auto-splitter.
 
 ### Body & outfit presets
 
@@ -204,6 +216,14 @@ Open **Landmarks** to see where each joint landed, compared with the body-propor
 - **Stylized / Creature Proportions:** cartoon, chibi and creature figures. Normal human proportions matter less here; the narrow spots in the mesh, and the places where limbs branch off the body, decide.
 
 > **Tip:** The info line under the preview tells you roughly how many "heads" tall the figure is. The proportions are tuned for figures 7.5 to 8 heads tall. If yours is much shorter or chunkier and the joints land in odd places, try **Stylized**.
+
+### Arms hanging down by the sides
+
+Many figures are sculpted standing at rest, arms hanging straight down, with sleeves brushing the jacket or hands near the thighs. Leave the pose on **Auto** (or choose **Arms Down by Side**): ActionCraft follows each arm from the hand up to the armpit, even where it touches the body.
+
+- The **shoulder cut** is a straight up-and-down cut along the inside edge of the arm, from the top of the shoulder down to the armpit, the way a store-bought action figure's arm comes off.
+- The shoulder disc sits inside the shoulder. If it needs more room it moves a little inwards and down, but the cut stays on the arm's edge.
+- Arm joints are never pulled into the chest or hips, and the wrist sits just under the cuff, at the arm's own depth.
 
 ### Optional local vision helper
 

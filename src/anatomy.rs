@@ -21,6 +21,9 @@ pub use crate::contain::*;
 // Kneecaps, joint architectures (Classic pinned / Hero Hack modular) and anatomical hard stops.
 pub use crate::articulation::*;
 
+// Skeletal knowledge base: joint positions from the figure's own bones (wrist from three clues).
+pub use crate::skeleton::*;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Region {
     Neck,
@@ -809,7 +812,14 @@ pub struct ScanResult {
 }
 
 /// Built-in geometric scan of all visible parts (rest pose).
+/// Convenience wrapper: the pose is worked out from the mesh (tests and one-shot callers).
+#[allow(dead_code)]
 pub fn scan_geometric(model: &Model) -> Result<ScanResult, String> {
+    scan_geometric_with_pose(model, PoseMode::Auto)
+}
+
+/// Built-in geometric scan with an explicit pose mode (`Auto` works the pose out from the mesh).
+pub fn scan_geometric_with_pose(model: &Model, pose: PoseMode) -> Result<ScanResult, String> {
     let mut pts: Vec<V3> = Vec::new();
     for p in model.parts.iter().filter(|p| p.visible) {
         pts.extend_from_slice(&p.positions);
@@ -875,14 +885,581 @@ pub fn scan_geometric(model: &Model) -> Result<ScanResult, String> {
             out
         })
         .collect();
-    analyze(blobs, lo, hi, &pts)
+    let pose = resolve_pose(&blobs, lo, hi, pose);
+    // the front/back ray pass only exists for the merged silhouette, so only pay for it then
+    let idx = if wants_trace(pose) { Some(SeamIndex::build(model)) } else { None };
+    analyze(blobs, lo, hi, &pts, pose, idx.as_ref(), None)
 }
 
 /// Number of horizontal slices used by both the built-in and the Blender scanner.
 pub const N: usize = 140;
 
+// ---------------------------------------------------------------- pose mode
+
+/// Which pose the figure is standing in when it is scanned. `Auto` (the default) works it out from
+/// the mesh; the other two force a pass when you already know how the picture was taken.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum PoseMode {
+    /// Look at the mesh and decide.
+    #[default]
+    Auto,
+    /// Arms held away from the body (T-pose or A-pose): each arm is its own blob in every slice.
+    ArmsApart,
+    /// Arms hanging straight down by the sides, touching or brushing sleeves, a jacket, a kilt or
+    /// the thighs, so the front view merges into one wide silhouette.
+    ArmsDown,
+}
+
+impl PoseMode {
+    pub const ALL: [PoseMode; 3] = [PoseMode::Auto, PoseMode::ArmsApart, PoseMode::ArmsDown];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PoseMode::Auto => "Auto",
+            PoseMode::ArmsApart => "T-Pose / A-Pose",
+            PoseMode::ArmsDown => "Arms Down by Side",
+        }
+    }
+
+    pub fn blurb(self) -> &'static str {
+        match self {
+            PoseMode::Auto => "Works the pose out from the mesh: it looks for an air gap between each arm and the torso from shoulder height down to mid-thigh.",
+            PoseMode::ArmsApart => "The arms stand clear of the body, so each arm is a separate blob in every horizontal slice.",
+            PoseMode::ArmsDown => "The arms hang against the sides. Uses the crease / depth-dip pass, the front-to-back ray pass and hand seeding instead of an air gap.",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            PoseMode::Auto => "auto",
+            PoseMode::ArmsApart => "tpose",
+            PoseMode::ArmsDown => "arms-down",
+        }
+    }
+
+    /// Read a key from the command line or the saved settings (`--pose arms-down`).
+    pub fn from_key(s: &str) -> PoseMode {
+        match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "tpose" | "t-pose" | "t" | "apose" | "a-pose" | "a" | "apart" | "arms-apart" => PoseMode::ArmsApart,
+            "arms-down" | "armsdown" | "down" | "neutral" | "rest" | "sides" => PoseMode::ArmsDown,
+            _ => PoseMode::Auto,
+        }
+    }
+}
+
+/// How many of the torso-carrying slices from shoulder height (~81–83%) down to mid-thigh
+/// (~45–55%) show something standing clear of the torso. Near 1 means the arms are out (or at
+/// least away from the body); near 0 means the whole silhouette reads as one merged shape.
+fn gap_fraction(blobs: &[Vec<Blob>], lo: V3, hi: V3) -> f32 {
+    let h = hi[1] - lo[1];
+    if h <= 1e-3 || blobs.len() != N {
+        return 0.0;
+    }
+    let cx = (lo[0] + hi[0]) * 0.5;
+    let band = |y: f32| (((y - lo[1]) / (h / N as f32)) as usize).min(N - 1);
+    let (i0, i1) = (band(lo[1] + 0.45 * h), band(lo[1] + 0.83 * h));
+    let (mut slices, mut clear) = (0usize, 0usize);
+    for i in i0..=i1 {
+        if !blobs[i].iter().any(|b| b.x0 <= cx && b.x1 >= cx) {
+            continue; // no torso in this slice (legs apart, or above the head)
+        }
+        slices += 1;
+        if blobs[i].iter().any(|b| !(b.x0 <= cx && b.x1 >= cx)) {
+            clear += 1; // something separate stands outside the torso: an arm with air around it
+        }
+    }
+    if slices == 0 {
+        return 0.0;
+    }
+    clear as f32 / slices as f32
+}
+
+/// Auto pose: an air gap around the arms means they are out; a merged silhouette means they hang
+/// down by the sides and the crease solver has to take over.
+fn resolve_pose(blobs: &[Vec<Blob>], lo: V3, hi: V3, asked: PoseMode) -> PoseMode {
+    if asked != PoseMode::Auto {
+        return asked;
+    }
+    if gap_fraction(blobs, lo, hi) >= 0.25 {
+        // air beside the arms: they may still hang down (an A-pose rest, hands clear of the hips),
+        // so stay on Auto and let the scan try the arm-seam solver before the simple blob pass
+        PoseMode::Auto
+    } else {
+        PoseMode::ArmsDown
+    }
+}
+
+/// The arm's inner edge (distance from the centre line) just below the armpit, from the arm-seam
+/// samples `(band, centre x, half width)`. Walking up from the hand, the inner edge is steady until
+/// the arm meets the torso, then it collapses inwards for several slices in a row; one odd slice on
+/// its own is ignored. Returns the median of the last few steady readings.
+fn armpit_inner_edge(samples: &[(usize, f32, f32)], cx: f32) -> Option<f32> {
+    let mut asc: Vec<(usize, f32)> = samples.iter().map(|(i, x, hw)| (*i, (x - cx).abs() - hw)).collect();
+    asc.sort_by_key(|a| a.0);
+    let med = |v: &[f32]| -> f32 {
+        let mut s = v.to_vec();
+        s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        s[s.len() / 2]
+    };
+    let mut steady: Vec<f32> = Vec::new();
+    for k in 0..asc.len() {
+        let e = asc[k].1;
+        if steady.len() >= 3 {
+            let recent = &steady[steady.len().saturating_sub(4)..];
+            let m = med(recent);
+            let low = |v: f32| v < m - (0.15 * m).max(2.0);
+            if low(e) {
+                // the armpit: this and the next two slices all sit well inside the arm's edge
+                if asc[k + 1..].iter().take(2).filter(|x| low(x.1)).count() >= 2.min(asc.len() - k - 1) && k + 1 < asc.len() {
+                    return Some(m);
+                }
+                continue; // a lone odd slice
+            }
+        }
+        steady.push(e);
+    }
+    (steady.len() >= 3).then(|| med(&steady[steady.len().saturating_sub(4)..]))
+}
+
+/// Whether the arm-seam solver should run (its front/back ray index is needed then).
+fn wants_trace(pose: PoseMode) -> bool {
+    matches!(pose, PoseMode::ArmsDown | PoseMode::Auto)
+}
+
+// ---------------------------------------------------------------- arms-down solver
+
+/// The triangles bucketed over the front view (X × Y), so a front-to-back ray through any (x, y)
+/// only tests the handful of triangles that can be under it. Built only when the arms-down pass runs.
+pub struct SeamIndex {
+    tris: Vec<[V3; 3]>,
+    x0: f32,
+    y0: f32,
+    cw: f32,
+    ch: f32,
+    nx: usize,
+    ny: usize,
+    cells: Vec<Vec<u32>>,
+}
+
+impl SeamIndex {
+    pub fn build(model: &Model) -> SeamIndex {
+        let (lo, hi) = model.bounds();
+        let mut tris: Vec<[V3; 3]> = Vec::new();
+        for p in model.parts.iter().filter(|p| p.visible) {
+            for t in &p.tris {
+                tris.push([p.positions[t[0] as usize], p.positions[t[1] as usize], p.positions[t[2] as usize]]);
+            }
+        }
+        let nx = 96usize;
+        let ny = 96usize;
+        let cw = ((hi[0] - lo[0]).max(1e-3) / nx as f32).max(0.2);
+        let ch = ((hi[1] - lo[1]).max(1e-3) / ny as f32).max(0.2);
+        let mut cells: Vec<Vec<u32>> = vec![Vec::new(); nx * ny];
+        for (ti, v) in tris.iter().enumerate() {
+            let (mut ax, mut bx) = (v[0][0], v[0][0]);
+            let (mut ay, mut by) = (v[0][1], v[0][1]);
+            for k in 1..3 {
+                ax = ax.min(v[k][0]);
+                bx = bx.max(v[k][0]);
+                ay = ay.min(v[k][1]);
+                by = by.max(v[k][1]);
+            }
+            let i0 = (((ax - lo[0]) / cw).floor() as i64).clamp(0, nx as i64 - 1) as usize;
+            let i1 = (((bx - lo[0]) / cw).floor() as i64).clamp(0, nx as i64 - 1) as usize;
+            let j0 = (((ay - lo[1]) / ch).floor() as i64).clamp(0, ny as i64 - 1) as usize;
+            let j1 = (((by - lo[1]) / ch).floor() as i64).clamp(0, ny as i64 - 1) as usize;
+            for j in j0..=j1 {
+                for ci in i0..=i1 {
+                    cells[j * nx + ci].push(ti as u32);
+                }
+            }
+        }
+        SeamIndex { tris, x0: lo[0], y0: lo[1], cw, ch, nx, ny, cells }
+    }
+
+    /// Every surface crossing of a ray cast front-to-back (along Z) through (x, y), sorted. Four or
+    /// more crossings with hollow space between them means two separate shells lie behind each
+    /// other there — an arm against a ribcage that the silhouette alone can never see.
+    pub fn z_hits(&self, x: f32, y: f32, z_lo: f32, z_hi: f32) -> Vec<f32> {
+        let i = ((x - self.x0) / self.cw).floor() as i64;
+        let j = ((y - self.y0) / self.ch).floor() as i64;
+        if i < 0 || j < 0 || i >= self.nx as i64 || j >= self.ny as i64 {
+            return Vec::new();
+        }
+        let mut out: Vec<f32> = Vec::new();
+        for &ti in &self.cells[j as usize * self.nx + i as usize] {
+            let v = &self.tris[ti as usize];
+            let (a, b, c) = (v[0], v[1], v[2]);
+            let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+            if d.abs() < 1e-12 {
+                continue;
+            }
+            let l1 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / d;
+            let l2 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / d;
+            let l3 = 1.0 - l1 - l2;
+            if l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6 {
+                continue;
+            }
+            let z = l1 * a[2] + l2 * b[2] + l3 * c[2];
+            if z >= z_lo && z <= z_hi {
+                out.push(z);
+            }
+        }
+        out.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        out
+    }
+
+    /// Walk out from `x_from` towards `x_to` (either direction: the left side walks outwards too)
+    /// and return the first x where the ray crosses two separate shells.
+    fn shell_seam(&self, x_from: f32, x_to: f32, y: f32, step: f32, z_lo: f32, z_hi: f32) -> Option<f32> {
+        let dir = x_to - x_from;
+        if dir.abs() < 1e-6 {
+            return None;
+        }
+        let n = ((dir.abs() / step).ceil() as usize).clamp(1, 48);
+        if self.z_hits(x_from, y, z_lo, z_hi).len() >= 4 {
+            return None; // already two shells at the start: can't localise a seam from here
+        }
+        for k in 1..=n {
+            let x = x_from + dir * k as f32 / n as f32;
+            if self.z_hits(x, y, z_lo, z_hi).len() >= 4 {
+                return Some(x);
+            }
+        }
+        None
+    }
+}
+
+/// The arm seams Blender measured exactly on its own cross-sections (op "anatomy"), one entry per
+/// horizontal band: `[left, right]`, each `(centre x, half width)` or `None` when the slice had no
+/// believable arm in it. Used as the sample source for the arms-down trace when it is available,
+/// so the solver reads Blender's true bisected geometry instead of re-deriving it from points.
+#[derive(Clone, Default)]
+pub struct SeamHints {
+    rows: Vec<[Option<(f32, f32)>; 2]>,
+}
+
+impl SeamHints {
+    fn from_report(report: &serde_json::Value) -> SeamHints {
+        let Some(slices) = report.get("slices").and_then(|v| v.as_array()) else {
+            return SeamHints::default();
+        };
+        let rows = slices
+            .iter()
+            .map(|s| {
+                let mut row: [Option<(f32, f32)>; 2] = [None, None];
+                if let Some(arr) = s.get("seams").and_then(|v| v.as_array()) {
+                    // seams = [left (-x side), right (+x side)]
+                    for (k, side_i) in [0usize, 1usize].into_iter().enumerate() {
+                        if let Some(p) = arr.get(k).and_then(|v| v.as_array()) {
+                            let g = |i: usize| p.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
+                            if p.len() >= 2 && g(1) > 0.0 {
+                                row[side_i] = Some((g(0), g(1)));
+                            }
+                        }
+                    }
+                }
+                row
+            })
+            .collect();
+        SeamHints { rows }
+    }
+
+    /// `[left, right]` for a band, if Blender read one there.
+    fn at(&self, band: usize) -> Option<[Option<(f32, f32)>; 2]> {
+        self.rows.get(band).copied()
+    }
+
+    /// `side` = +1 (right) or -1 (left): the `(centre x, half width)` Blender measured there.
+    fn seam(&self, band: usize, side: f32) -> Option<(f32, f32)> {
+        self.at(band).and_then(|row| if side > 0.0 { row[1] } else { row[0] })
+    }
+}
+
+/// One X column of a horizontal slice: how far the material reaches front to back, and whether
+/// there is any material there at all.
+#[derive(Clone, Copy)]
+struct Col {
+    x: f32,
+    z0: f32,
+    z1: f32,
+    n: u32,
+}
+
+/// Front-to-back thickness of the material in every X column of one slice, walking out from the
+/// centre line to the silhouette edge on `side`.
+fn depth_columns(pts: &[V3], y0: f32, y1: f32, cx: f32, side: f32, bw: f32, x_edge: f32) -> Vec<Col> {
+    // distance out to the silhouette edge on `side` (always positive, whichever side we're on)
+    let span = ((x_edge - cx) * side).max(bw);
+    let n = ((span / bw).ceil() as usize).clamp(2, 4096);
+    let mut cols: Vec<Col> = (0..n)
+        .map(|i| Col { x: cx + side * ((i as f32 + 0.5) * bw), z0: f32::INFINITY, z1: f32::NEG_INFINITY, n: 0 })
+        .collect();
+    for p in pts {
+        if p[1] < y0 || p[1] > y1 {
+            continue;
+        }
+        let d = (p[0] - cx) * side;
+        if d < 0.0 || d >= span {
+            continue;
+        }
+        let c = &mut cols[(d / bw) as usize];
+        c.n += 1;
+        c.z0 = c.z0.min(p[2]);
+        c.z1 = c.z1.max(p[2]);
+    }
+    cols
+}
+
+/// Where the limb begins inside a merged silhouette: the first column after an air gap if there is
+/// one, otherwise the bottom of the front-to-back thickness dip where the round arm meets the round
+/// ribs or hip. Returns the column index.
+fn seam_column(cols: &[Col], edge_keep: usize) -> Option<usize> {
+    if cols.len() < 6 {
+        return None;
+    }
+    let first = cols.iter().position(|c| c.n > 0)?;
+    // 1) an air gap: material, then nothing, then the limb again
+    let mut i = first;
+    while i < cols.len() && cols[i].n > 0 {
+        i += 1;
+    }
+    if i < cols.len() {
+        let start = i;
+        while i < cols.len() && cols[i].n == 0 {
+            i += 1;
+        }
+        // at least two empty columns (~2 mm) before it counts as real air, not a pinhole
+        if i < cols.len() && i - start >= 2 {
+            return Some(i);
+        }
+    }
+    // 2) no gap: a dip in the front-to-back thickness (the "axillary crease" / vertical valley)
+    let mut sm: Vec<f32> = cols.iter().map(|c| if c.n > 0 { (c.z1 - c.z0).max(0.0) } else { f32::NAN }).collect();
+    let raw = sm.clone();
+    for i in 1..sm.len() - 1 {
+        let (a, b, c) = (raw[i - 1], raw[i], raw[i + 1]);
+        sm[i] = if a.is_nan() || b.is_nan() || c.is_nan() { b } else { (a + b + c) / 3.0 };
+    }
+    // never let the "keep clear of the silhouette edge" window eat the limb itself: on a 140 mm
+    // figure a whole arm can be only 5 mm wide, so cap it at a third of the columns
+    let last = cols.len().saturating_sub(edge_keep).max(2);
+    let mut best: Option<(f32, usize)> = None;
+    for i in (first + 1)..last {
+        if sm[i].is_nan() || cols[i].n == 0 {
+            continue;
+        }
+        if !(sm[i] <= sm[i - 1] && sm[i] <= sm[i + 1]) {
+            continue;
+        }
+        // climb the hills on both sides to find the peaks this dip sits between: the round arm and
+        // the round ribs are both thick, the seam between them is the only thin spot
+        let mut left = i;
+        while left > 0 && !sm[left - 1].is_nan() && sm[left - 1] > sm[left] {
+            left -= 1;
+            if i - left > 8 {
+                break;
+            }
+        }
+        let mut right = i;
+        while right + 1 < sm.len() && !sm[right + 1].is_nan() && sm[right + 1] > sm[right] {
+            right += 1;
+            if right - i > 8 {
+                break;
+            }
+        }
+        let peak = sm[left].max(sm[right]);
+        if !(peak > 1e-4) {
+            continue;
+        }
+        let strength = 1.0 - sm[i] / peak;
+        if strength < 0.15 {
+            continue;
+        }
+        // Smoothing pushes the bottom of a step-like dip out into the thin side, so walk back
+        // (towards the centre line) to the first column that is thick again: that boundary is
+        // where the arm actually begins, not the middle of the dip.
+        let mut k = i;
+        while k > first && !(raw[k].is_nan() || raw[k] >= 0.9 * peak) && i - k <= 8 {
+            k -= 1;
+        }
+        let k = if raw[k].is_nan() || raw[k] < 0.9 * peak { i } else { k };
+        if best.map(|(s, _)| strength > s).unwrap_or(true) {
+            best = Some((strength, k));
+        }
+    }
+    best.map(|(_, k)| k)
+}
+
+/// One arm traced straight down the side of a body that has no air gap around it.
+#[derive(Clone)]
+struct ArmTrace {
+    /// Centre line x = a + b * y (absolute model coordinates).
+    a: f32,
+    b: f32,
+    /// (band, centre x, half width) for every slice where the seam could be read.
+    samples: Vec<(usize, f32, f32)>,
+    /// Median arm half width, mm.
+    half: f32,
+    /// Height of the bottom of the hand / wrist seed.
+    seed_y: f32,
+    /// Outer silhouette x at the seed.
+    seed_x: f32,
+}
+
+impl ArmTrace {
+    fn centre(&self, y: f32) -> f32 {
+        self.a + self.b * y
+    }
+    /// (centre x, half width) at a height, from the nearest slice that could be read.
+    fn at(&self, band: usize) -> (f32, f32) {
+        let Some((_, x, hw)) = self
+            .samples
+            .iter()
+            .min_by_key(|(b, _, _)| b.abs_diff(band))
+            .copied()
+        else {
+            return (self.a, self.half);
+        };
+        (x, hw)
+    }
+    fn half_at(&self, band: usize) -> f32 {
+        self.at(band).1
+    }
+
+    /// The other arm, mirrored across the figure's centre line: one arm holding a prop, or hidden
+    /// behind a cape, never leaves its partner unplaced.
+    fn mirrored(&self, cx: f32) -> ArmTrace {
+        ArmTrace {
+            a: 2.0 * cx - self.a,
+            b: -self.b,
+            samples: self.samples.iter().map(|(i, x, hw)| (*i, 2.0 * cx - *x, *hw)).collect(),
+            half: self.half,
+            seed_y: self.seed_y,
+            seed_x: 2.0 * cx - self.seed_x,
+        }
+    }
+}
+
+/// Multi-pass arms-down / neutral-pose solver for one side.
+///
+/// 1. **Hand / wrist seeding** — the lowest outer lateral protrusion in the hand window (about
+///    43–50% of the height) gives the bottom of the arm to trace upward from.
+/// 2. **Depth dip (axillary crease / vertical valley)** — where the round arm meets the round ribs
+///    or hip the front-to-back thickness drops even when the silhouette never breaks.
+/// 3. **Front/back ray pass-through** — a ray along Z at the expected seam line finds two shells
+///    (four crossings with hollow space between) that a silhouette check can't see at all.
+/// 4. A least-squares centre line through the readable slices, which is then traced up to the
+///    shoulder and down to the wrist.
+fn trace_arm_down(pts: &[V3], idx: Option<&SeamIndex>, hint: Option<&SeamHints>, lo: V3, hi: V3, cx: f32, side: f32) -> Option<ArmTrace> {
+    let h = hi[1] - lo[1];
+    if h <= 1e-3 || pts.is_empty() {
+        return None;
+    }
+    let band_h = h / N as f32;
+    let bw = (h * 0.007).clamp(0.4, 4.0);
+    let y_of = |i: usize| lo[1] + (i as f32 + 0.5) * band_h;
+    let band_of = |y: f32| (((y - lo[1]) / band_h) as usize).min(N - 1);
+
+    // bucket the surface points once so every slice is cheap
+    let mut buckets: Vec<Vec<V3>> = vec![Vec::new(); N];
+    for p in pts {
+        buckets[band_of(p[1])].push(*p);
+    }
+
+    // ---- pass 4 (seed): the lowest outer protrusion of the hand, 43–50% of the height
+    let (seed_lo, seed_hi) = (band_of(lo[1] + 0.38 * h), band_of(lo[1] + 0.56 * h));
+    let mut xmax = f32::NEG_INFINITY;
+    for i in seed_lo..=seed_hi {
+        for p in &buckets[i] {
+            let d = (p[0] - cx) * side;
+            if d > 0.0 {
+                xmax = xmax.max(d);
+            }
+        }
+    }
+    if !xmax.is_finite() || xmax < 0.02 * h {
+        return None;
+    }
+    let mut seed_band = seed_lo;
+    for i in (seed_lo..=seed_hi).rev() {
+        let mut d = 0.0f32;
+        for p in &buckets[i] {
+            d = d.max((p[0] - cx) * side);
+        }
+        if d >= 0.9 * xmax {
+            seed_band = i;
+        }
+    }
+    let seed_y = y_of(seed_band);
+
+    // ---- passes 2 & 3: read the seam on every slice from mid-thigh/hip up to the shoulder
+    let (lo_band, hi_band) = (band_of(lo[1] + 0.55 * h), band_of(lo[1] + 0.80 * h));
+    let mut samples: Vec<(usize, f32, f32)> = Vec::new();
+    let mut halves: Vec<f32> = Vec::new();
+    for i in lo_band..=hi_band.min(N - 1) {
+        if buckets[i].is_empty() {
+            continue;
+        }
+        let mut edge = 0.0f32;
+        for p in &buckets[i] {
+            edge = edge.max((p[0] - cx) * side);
+        }
+        if edge < 0.03 * h {
+            continue;
+        }
+        // Blender's own bisected cross-section wins when it measured a seam on this slice;
+        // otherwise passes 2 (depth valley) and 3 (front/back rays) read it from the local points
+        let seam: Option<(f32, f32)> = hint
+            .and_then(|hm| hm.seam(i, side))
+            .filter(|(_, hw)| *hw >= 0.017 * h && *hw <= 0.095 * h)
+            .map(|(x, hw)| ((x - cx) * side, hw))
+            .or_else(|| {
+                let cols = depth_columns(&buckets[i], y_of(i) - band_h * 0.5, y_of(i) + band_h * 0.5, cx, side, bw, cx + side * edge);
+                let mut sx = idx.and_then(|ix| {
+                    ix.shell_seam(cx + side * 0.05 * h, cx + side * (edge - 0.02 * h), y_of(i), bw, lo[2] - 1.0, hi[2] + 1.0)
+                        .map(|x| (x - cx) * side)
+                });
+                if sx.is_none() {
+                    // keep clear of the silhouette edge, but never more than a third of the columns
+                    let keep = (((0.02 * h) / bw).ceil() as usize).max(1).min((cols.len() / 3).max(1));
+                    sx = seam_column(&cols, keep).map(|k| (cols[k].x - cx) * side);
+                }
+                sx.map(|sx| (sx, ((edge - sx) * 0.5).max(0.0)))
+            });
+        let Some((sx, half)) = seam else { continue };
+        // only believable arms count: 2.4 mm to 13 mm of half width on a 140 mm figure
+        if half < 0.017 * h || half > 0.095 * h {
+            continue;
+        }
+        samples.push((i, cx + side * (sx + half), half));
+        halves.push(half);
+    }
+    if samples.is_empty() {
+        return None;
+    }
+    halves.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let half = halves[halves.len() / 2];
+
+    // least-squares centre line x(y) = a + b*y, with the slope limited to something an arm can do
+    let n = samples.len() as f32;
+    let (mut sy, mut syy, mut sx, mut sxy) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for (i, x, _) in &samples {
+        let y = y_of(*i);
+        sy += y;
+        syy += y * y;
+        sx += x;
+        sxy += x * y;
+    }
+    let det = n * syy - sy * sy;
+    let b = if det.abs() > 1e-6 { ((n * sxy - sy * sx) / det).clamp(-0.25, 0.25) } else { 0.0 };
+    let a = (sx - b * sy) / n;
+
+    Some(ArmTrace { a, b, samples, half, seed_y, seed_x: cx + side * xmax })
+}
+
 /// Turn slice blobs into landmarks (shared by the built-in and the Blender scanner).
-fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3]) -> Result<ScanResult, String> {
+fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3], pose: PoseMode, idx: Option<&SeamIndex>, hints: Option<&SeamHints>) -> Result<ScanResult, String> {
     let h = hi[1] - lo[1];
     let cx = (lo[0] + hi[0]) * 0.5;
     let wide = hi[0] - lo[0];
@@ -990,11 +1567,152 @@ fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3]) -> Result<ScanResu
     push(Region::Neck, 0, [neck_blob.xc, neck_y, neck_blob.zc], [0.0, 1.0, 0.0], neck_blob.width());
     push(Region::Waist, 0, [cx, waist_y, waist.zc], [0.0, -1.0, 0.0], waist.width());
 
+    // ---- the multi-pass arms-down solver. It runs whenever the silhouette gives no air gap to
+    // work with (or the pose was forced), and is kept ready as the fallback for any side where the
+    // simple blob pass finds no separate arm at all.
+    let gap_frac = gap_fraction(&blobs, lo, hi);
+    // Auto uses it too whenever the arms aren't held straight out: with the arms hanging down, even
+    // with small air gaps, the chest slice holds the arms as well, so the plain blob pass would put
+    // the shoulders out in the air beside the body
+    let use_trace = pose == PoseMode::ArmsDown || (pose == PoseMode::Auto && !t_pose);
+    let traces: [Option<ArmTrace>; 2] = if use_trace {
+        let r = trace_arm_down(pts, idx, hints, lo, hi, cx, 1.0);
+        let l = trace_arm_down(pts, idx, hints, lo, hi, cx, -1.0);
+        match (r, l) {
+            (Some(r), Some(l)) => [Some(r), Some(l)],
+            (Some(r), None) => [Some(r.clone()), Some(r.mirrored(cx))],
+            (None, Some(l)) => [Some(l.mirrored(cx)), Some(l)],
+            (None, None) => [None, None],
+        }
+    } else {
+        [None, None]
+    };
+    let traced_any = traces.iter().any(|t| t.is_some());
+    let pose_label = if use_trace && traced_any && gap_frac < 0.25 {
+        "Arms Down (neutral rest pose)"
+    } else if use_trace && traced_any && !t_pose {
+        "Arms Down (slight gaps at the sides)"
+    } else if t_pose {
+        "T-pose (arms out)"
+    } else if gap_frac >= 0.25 {
+        "arms down / A-pose (air gaps)"
+    } else {
+        "Arms Down (neutral rest pose)"
+    };
+
     for side in [1.0f32, -1.0] {
         let s = side as i8;
         // arms
         let shoulder = [cx + side * shoulder_x, shoulder_y, chest.zc];
-        if t_pose {
+        // arm blobs: outside the chest, below the shoulder. Nothing separate anywhere means the
+        // arm has merged into the torso / jacket silhouette and the blob pass can't see it.
+        let arm_blob = |i: usize| -> Option<Blob> {
+            blobs[i].iter().copied().filter(|b| (b.xc - cx) * side > chest_half * 0.85 && !(b.x0 <= cx && b.x1 >= cx)).max_by(|a, b| ((a.xc - cx) * side).partial_cmp(&((b.xc - cx) * side)).unwrap())
+        };
+        let mut bottom = None;
+        for i in band(hip_y - 0.2 * h)..band(shoulder_y) {
+            if arm_blob(i).is_some() {
+                bottom = Some(i);
+                break;
+            }
+        }
+        let traced = if side > 0.0 { traces[0].as_ref() } else { traces[1].as_ref() };
+        if traced.is_some() && (use_trace || bottom.is_none()) {
+            // ---- arms down by the sides: no air gap anywhere, so the seam solver's centre line rules
+            let t = traced.expect("checked");
+            // glenohumeral height for a normally proportioned figure (81-83%), never above the
+            // highest slice whose seam could actually be read, and never more than 6% below it
+            let target = lo[1] + 0.82 * h;
+            let top = t.samples.iter().map(|(i, _, _)| y_of(*i)).fold(0.0f32, f32::max);
+            let sh_y = target.min(top).max(target - 0.06 * h);
+            let sh_half = t.half_at(band(sh_y));
+            // The shoulder cut is a vertical plane down the arm's inner edge, from the top of the
+            // shoulder to the armpit, where an action figure's arm separates from the torso. Walking
+            // up the arm, the inner edge holds steady until the armpit, where the arm joins the
+            // torso and the reading collapses inwards; the cut goes at the steady edge just below.
+            // The disc then sits 0.6 x its size further out, inside the deltoid.
+            let fallback = (t.centre(sh_y) - cx).abs() - sh_half;
+            let inner_x = armpit_inner_edge(&t.samples, cx).unwrap_or(fallback);
+            // never outside the arm's own centre line, never inside the neck
+            let inner_x = inner_x.clamp(0.06 * h, ((t.centre(sh_y) - cx).abs()).max(0.06 * h));
+            let sh_x = cx + side * inner_x;
+            // the wrist sits a hand's length (~8% of the height on a 5.5" figure) above the lowest
+            // fingertip, just under the cuff (~48% of the height); lower it lands in the flat palm,
+            // too thin to hold a joint
+            let wr_y = (t.seed_y + 0.08 * h).min(sh_y - 0.10 * h).max(lo[1] + 0.30 * h);
+            let el_y = sh_y - ELBOW_OF_ARM * (sh_y - wr_y);
+            // bicep swivel: a flat (horizontal) cut just below the deltoid
+            let bi_y = sh_y - 0.18 * (sh_y - wr_y);
+            // front-to-back centre of the arm itself at this height (the hands often hang forward of
+            // the chest, so the chest's depth would put the wrist in the air in front of / behind it)
+            let arm_z = |x: f32, y: f32, half: f32| -> f32 {
+                let r = (0.4 * half).max(0.004 * h);
+                let (mut zlo, mut zhi) = (f32::MAX, f32::MIN);
+                for p in pts.iter().filter(|p| (p[0] - x).abs() < r && (p[1] - y).abs() < 0.012 * h) {
+                    zlo = zlo.min(p[2]);
+                    zhi = zhi.max(p[2]);
+                }
+                if zhi > zlo { (zlo + zhi) * 0.5 } else { chest.zc }
+            };
+            let at = |y: f32| -> (V3, f32) {
+                let (x, half) = (t.centre(y), t.half_at(band(y)));
+                // where the arm stands clear in this slice and agrees with the traced line, its own
+                // cross-section is the exact centre (the traced line is a straight fit)
+                let own = blobs[band(y)]
+                    .iter()
+                    .copied()
+                    .filter(|b| !(b.x0 <= cx && b.x1 >= cx) && (b.xc - cx) * side > 0.0 && (b.xc - x).abs() <= half + 0.01 * h)
+                    .min_by(|a, b| (a.xc - x).abs().partial_cmp(&(b.xc - x).abs()).unwrap_or(std::cmp::Ordering::Equal));
+                if let Some(b) = own {
+                    return ([b.xc, y, b.zc], b.width());
+                }
+                ([x, y, arm_z(x, y, half)], half * 2.0)
+            };
+            let shoulder_p = [sh_x, sh_y, chest.zc];
+            let (mut wrist, mut ww) = at(wr_y);
+            let (mut elbow, mut ew) = at(el_y);
+            let (mut bicep, mut bwid) = at(bi_y);
+            // Auto with air around the forearm: the plain blob pass reads the separate arm slices
+            // directly; take each of its joints that lies on the traced arm (one that doesn't is a
+            // stray blob, e.g. out beside a merged chest slice, and the trace keeps its place)
+            if pose == PoseMode::Auto {
+                if let Some(bi) = bottom {
+                    let blob_at = |y: f32| -> Option<(V3, f32)> {
+                        let i = band(y);
+                        for d in 0..5 {
+                            for j in [i.saturating_sub(d), (i + d).min(N - 1)] {
+                                if let Some(b) = arm_blob(j) {
+                                    return Some(([b.xc, y, b.zc], b.width()));
+                                }
+                            }
+                        }
+                        None
+                    };
+                    let on_trace = |p: V3| (p[0] - t.centre(p[1])).abs() <= t.half_at(band(p[1])) + 0.01 * h;
+                    let b_wrist_y = y_of(bi) + 0.085 * h;
+                    let b_shoulder_y = shoulder_y;
+                    // only when both read the same hand (else the blob pass caught something else)
+                    let same_hand = (b_wrist_y - wr_y).abs() <= 0.03 * h;
+                    if let Some((p, w)) = blob_at(b_wrist_y).filter(|(p, _)| same_hand && on_trace(*p)) {
+                        wrist = p;
+                        ww = w / 0.85;
+                        if let Some((p, w)) = blob_at(b_shoulder_y - 0.45 * (b_shoulder_y - b_wrist_y)).filter(|(p, _)| on_trace(*p)) {
+                            elbow = p;
+                            ew = w / 0.95;
+                        }
+                        if let Some((p, w)) = blob_at(b_shoulder_y - 0.18 * (b_shoulder_y - b_wrist_y)).filter(|(p, _)| on_trace(*p)) {
+                            bicep = p;
+                            bwid = w;
+                        }
+                    }
+                }
+            }
+            let arm_dir = normalize(sub(wrist, shoulder_p));
+            push(Region::Shoulder, s, shoulder_p, [side, 0.0, 0.0], sh_half * 2.2);
+            push(Region::Bicep, s, bicep, [0.0, -1.0, 0.0], bwid);
+            push(Region::Elbow, s, elbow, arm_dir, ew * 0.95);
+            push(Region::Wrist, s, wrist, arm_dir, ww * 0.85);
+        } else if t_pose {
             let tip = pts.iter().filter(|p| (p[0] - cx) * side > 0.0).map(|p| (p[0] - cx).abs()).fold(0.0f32, f32::max);
             let len = (tip - shoulder_x).max(0.05 * h);
             let at = |f: f32| -> V3 {
@@ -1071,7 +1789,7 @@ fn analyze(blobs: Vec<Vec<Blob>>, lo: V3, hi: V3, pts: &[V3]) -> Result<ScanResu
         n.depth = ((skull_base_y - neck_y) + 0.03 * h).clamp(3.0, 0.1 * h);
     }
     out.sort_by_key(|s| (s.region.order(), -s.side));
-    Ok(ScanResult { suggestions: out, pose: if t_pose { "T-pose (arms out)" } else { "arms down / A-pose" }, height: h })
+    Ok(ScanResult { suggestions: out, pose: pose_label, height: h })
 }
 
 /// Move each suggestion to the nearest AI-found joint of the same kind of spot.
@@ -1235,7 +1953,13 @@ mod tests {
 }
 
 /// Scan using the cross-sections Blender measured (op "anatomy"); Blender is Z-up.
+#[allow(dead_code)]
 pub fn scan_from_blender(report: &serde_json::Value, model: &Model) -> Result<ScanResult, String> {
+    scan_from_blender_with_pose(report, model, PoseMode::Auto)
+}
+
+/// Same, with an explicit pose mode so the arms-down passes can be forced on.
+pub fn scan_from_blender_with_pose(report: &serde_json::Value, model: &Model, pose: PoseMode) -> Result<ScanResult, String> {
     let slices = report.get("slices").and_then(|v| v.as_array()).ok_or("Blender sent no slices")?;
     if slices.len() != N {
         return Err(format!("Blender sent {} slices, expected {N}", slices.len()));
@@ -1256,7 +1980,11 @@ pub fn scan_from_blender(report: &serde_json::Value, model: &Model) -> Result<Sc
         })
         .collect();
     let pts: Vec<V3> = model.parts.iter().filter(|p| p.visible).flat_map(|p| p.positions.iter().copied()).collect();
-    let mut r = analyze(blobs, lo, hi, &pts)?;
+    let pose = resolve_pose(&blobs, lo, hi, pose);
+    let idx = if wants_trace(pose) { Some(SeamIndex::build(model)) } else { None };
+    let hints = SeamHints::from_report(report);
+    let hints = if hints.rows.is_empty() { None } else { Some(hints) };
+    let mut r = analyze(blobs, lo, hi, &pts, pose, idx.as_ref(), hints.as_ref())?;
     for s in &mut r.suggestions {
         s.source = "Blender cross-sections";
     }

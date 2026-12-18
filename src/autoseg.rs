@@ -8,7 +8,7 @@
 //!
 //! Re-exported from `anatomy`, so everything here is also `crate::anatomy::…`.
 
-use crate::anatomy::{limb_outline, outline_centre, scan_geometric, snap_to_center, Region, Suggestion};
+use crate::anatomy::{limb_outline, outline_centre, scan_geometric_with_pose, snap_to_center, Region, Suggestion};
 use crate::mesh::*;
 use crate::settings::JointKind;
 use eframe::egui::Color32;
@@ -95,8 +95,8 @@ impl OutfitPreset {
 pub enum Span {
     /// Share of the standing height, from the sole.
     Height,
-    /// Share of the arm from the shoulder joint to the wrist crease (the fingertip less a canonical
-    /// hand length of 10.8% of the standing height).
+    /// Share of the arm from the shoulder joint to this figure's own wrist joint, found from its bones
+    /// (forearm bone ratio, hand length and the forearm-to-palm shape: see skeleton.rs).
     ShoulderToWrist,
 }
 
@@ -131,8 +131,11 @@ pub struct Landmark {
 pub const LANDMARKS: [Landmark; 8] = [
     Landmark { region: Region::Neck, name: "Cervical / Neck Pivot", surface: "C7 / suprasternal notch transition", span: Span::Height, window: (0.85, 0.87), keeps: "collars and hoods stay on the torso shell; the neck socket is recessed", rim: "collar / hood" },
     Landmark { region: Region::Shoulder, name: "Glenohumeral / Shoulder", surface: "acromion / axillary fold (upper torso–arm pinch)", span: Span::Height, window: (0.81, 0.83), keeps: "shoulder armour and lapels are not sliced", rim: "pauldron overhang" },
-    Landmark { region: Region::Elbow, name: "Humeroulnar / Elbow Hinge", surface: "mid-arm crease (cubital fossa / olecranon)", span: Span::ShoulderToWrist, window: (0.50, 0.54), keeps: "the hinge sits in the arm's own narrowing", rim: "elbow plate" },
-    Landmark { region: Region::Wrist, name: "Radiocarpal / Wrist Swivel-Peg", surface: "distal forearm styloid narrowing", span: Span::ShoulderToWrist, window: (0.86, 0.90), keeps: "sleeve cuffs stay on the forearm", rim: "gauntlet / sleeve cuff" },
+    // arm joints are placed along this figure's own shoulder → wrist span (the wrist found from its bones,
+    // see skeleton.rs): the elbow where the humerus ends (humerus / (humerus + forearm) ≈ 0.56), the
+    // wrist swivel-peg just above the radiocarpal joint, on the styloid narrowing
+    Landmark { region: Region::Elbow, name: "Humeroulnar / Elbow Hinge", surface: "end of the humerus: cubital fossa / olecranon", span: Span::ShoulderToWrist, window: (0.54, 0.58), keeps: "the hinge sits in the arm's own narrowing", rim: "elbow plate" },
+    Landmark { region: Region::Wrist, name: "Radiocarpal / Wrist Swivel-Peg", surface: "distal radius / ulna styloid narrowing", span: Span::ShoulderToWrist, window: (0.95, 1.0), keeps: "sleeve cuffs stay on the forearm", rim: "gauntlet / sleeve cuff" },
     Landmark { region: Region::Waist, name: "Thoracolumbar / Waist", surface: "narrowest waist indentation", span: Span::Height, window: (0.60, 0.62), keeps: "front/back clamshell torso", rim: "belt / cuirass rim" },
     Landmark { region: Region::Hip, name: "Acetabular / Hip & Pelvis", surface: "hip / inguinal crease", span: Span::Height, window: (0.50, 0.53), keeps: "front/back clamshell pelvis", rim: "skirt / robe / kilt hem" },
     Landmark { region: Region::Knee, name: "Tibiofemoral / Knee Hinge", surface: "patellar / popliteal pinch", span: Span::Height, window: (0.27, 0.29), keeps: "the hinge sits in the leg's own narrowing", rim: "knee plate" },
@@ -412,7 +415,8 @@ pub fn canonical_layout(model: &Model, sym_x: f32) -> Vec<Suggestion> {
             continue;
         }
         if let Some(ti) = crate::scan_ui::find_target(model, s.point, 0.06 * h) {
-            if let Some((c, _, _)) = snap_to_center(&model.parts[ti], s.point, s.normal, s.diameter) {
+            // arms down / hands on thighs: the merged slice's centre is in the body, so keep the limb
+            if let Some((c, _, _)) = snap_to_center(&model.parts[ti], s.point, s.normal, s.diameter).filter(|(c, _, _)| crate::contain::stays_in_limb(s, *c)) {
                 s.point = c;
             }
         }
@@ -428,6 +432,11 @@ pub fn canonical_layout(model: &Model, sym_x: f32) -> Vec<Suggestion> {
 ///     limb's own centre line and classified (Hinge, Ball-and-Socket, Swivel Peg, Clamshell Cavity),
 ///  4. preview data (rings, cut planes, pivots) so nothing is cut before the user agrees.
 pub fn auto_detect(model: &Model, preset: OutfitPreset) -> Result<AutoSeg, String> {
+    auto_detect_with_pose(model, preset, crate::anatomy::PoseMode::Auto)
+}
+
+/// Same, with an explicit pose mode (`Auto`, `T-Pose / A-Pose`, `Arms Down by Side`).
+pub fn auto_detect_with_pose(model: &Model, preset: OutfitPreset, pose: crate::anatomy::PoseMode) -> Result<AutoSeg, String> {
     let orientation = study_orientation(model);
     if orientation.up_axis != 1 {
         return Err("The figure is lying down. Use 'Stand upright' (or Resize & Orient) first.".into());
@@ -435,7 +444,7 @@ pub fn auto_detect(model: &Model, preset: OutfitPreset) -> Result<AutoSeg, Strin
     let (lo, hi) = model.bounds();
     let h = hi[1] - lo[1];
     let mut notes: Vec<String> = Vec::new();
-    let (mut sugg, pose) = match scan_geometric(model) {
+    let (mut sugg, pose) = match scan_geometric_with_pose(model, pose) {
         Ok(r) => (r.suggestions, r.pose),
         Err(e) if e.contains("legs") || e.contains("neck") || e.contains("chest") => {
             notes.push(format!("{e} Every joint was placed from canonical proportions instead (legs under a robe, or a creature body): check them before cutting."));
@@ -453,8 +462,15 @@ pub fn auto_detect(model: &Model, preset: OutfitPreset) -> Result<AutoSeg, Strin
     let mut tips: [Option<V3>; 2] = [None, None];
     for (k, side) in [(0usize, 1i8), (1, -1i8)] {
         if let (Some(sh), Some(wr)) = (get(&sugg, Region::Shoulder, side), get(&sugg, Region::Wrist, side)) {
+            // along the forearm (elbow to wrist) where there is an elbow: with the arms down the
+            // shoulder-to-wrist line runs close to the hip and thigh, and a wide search there finds
+            // the leg instead of the fingertips
+            let el = get(&sugg, Region::Elbow, side).filter(|e| length(sub(wr, *e)) > 0.05 * h);
+            let (sh, r) = match el {
+                Some(e) => (e, 0.05 * h),
+                None => (sh, 0.08 * h),
+            };
             let axis = normalize(sub(wr, sh));
-            let r = 0.08 * h;
             let tip = pts
                 .iter()
                 .copied()
@@ -472,6 +488,22 @@ pub fn auto_detect(model: &Model, preset: OutfitPreset) -> Result<AutoSeg, Strin
         let foot = pts.iter().copied().filter(|p| (p[0] - orientation.sym_x) * side as f32 > 0.0).min_by(|a, b| a[1].partial_cmp(&b[1]).unwrap());
         if let Some(f) = foot {
             extremities.push((if side > 0 { "Foot L" } else { "Foot R" }, f));
+        }
+    }
+    // ---- the skeleton under the flesh: this figure's own wrist on each arm, from three clues
+    let mut wrists: [Option<crate::skeleton::WristEstimate>; 2] = [None, None];
+    for (k, side) in [(0usize, 1i8), (1, -1i8)] {
+        if let (Some(sh), Some(tip)) = (get(&sugg, Region::Shoulder, side), tips[k]) {
+            if let Some(est) = crate::skeleton::find_wrist(model, sh, get(&sugg, Region::Elbow, side), tip) {
+                let reach = length(sub(tip, sh)).max(1e-3);
+                notes.push(format!(
+                    "Wrist {}: found at {:.0}% of the arm from {}.",
+                    if side > 0 { "L" } else { "R" },
+                    100.0 * est.at / reach,
+                    est.clues.iter().map(|(c, t)| format!("{c} {:.0}%", 100.0 * t / reach)).collect::<Vec<_>>().join(", ")
+                ));
+                wrists[k] = Some(est);
+            }
         }
     }
     // ---- pass 3: landmark + pinch fusion
@@ -492,14 +524,16 @@ pub fn auto_detect(model: &Model, preset: OutfitPreset) -> Result<AutoSeg, Strin
         let tip = tips[if s.side > 0 { 0 } else { 1 }];
         let (origin, axis, len) = match lm.span {
             Span::Height => ([s.point[0], lo[1], s.point[2]], [0.0, 1.0, 0.0], h),
-            Span::ShoulderToWrist => match (get(&sugg, Region::Shoulder, s.side), tip, get(&sugg, Region::Wrist, s.side)) {
-                // the wrist crease: the fingertip less a canonical hand length (kept on the arm)
-                (Some(a), Some(t), _) => {
+            Span::ShoulderToWrist => match (get(&sugg, Region::Shoulder, s.side), &wrists[if s.side > 0 { 0 } else { 1 }], tip, get(&sugg, Region::Wrist, s.side)) {
+                // this figure's own wrist joint, from its bones (shoulder moved by fusion: re-anchor)
+                (Some(a), Some(est), _, _) => (a, est.axis, est.at + dot(sub(est.shoulder, a), est.axis)),
+                // no fingertip found: fall back to a canonical hand length
+                (Some(a), None, Some(t), _) => {
                     let ax = normalize(sub(t, a));
                     let reach = length(sub(t, a));
                     (a, ax, (reach - HAND_FRACTION * h).max(0.6 * reach))
                 }
-                (Some(a), None, Some(b)) => (a, normalize(sub(b, a)), length(sub(b, a))),
+                (Some(a), None, None, Some(b)) => (a, normalize(sub(b, a)), length(sub(b, a))),
                 _ => continue,
             },
         };
@@ -685,8 +719,11 @@ mod tests {
         let w = |r: Region| landmark(r).unwrap().window;
         assert_eq!(w(Region::Neck), (0.85, 0.87));
         assert_eq!(w(Region::Shoulder), (0.81, 0.83));
-        assert!(w(Region::Elbow).0 < 0.52 && w(Region::Elbow).1 > 0.52);
-        assert!(w(Region::Wrist).0 < 0.88 && w(Region::Wrist).1 > 0.88);
+        // arm joints follow the figure's own bones: the elbow where the humerus ends, the wrist peg
+        // just above this figure's own wrist joint
+        let e = crate::skeleton::ELBOW_OF_ARM;
+        assert!(w(Region::Elbow).0 <= e && w(Region::Elbow).1 >= e);
+        assert!(w(Region::Wrist).0 < 1.0 && w(Region::Wrist).1 <= 1.0);
         assert_eq!(w(Region::Waist), (0.60, 0.62));
         assert_eq!(w(Region::Hip), (0.50, 0.53));
         assert_eq!(w(Region::Knee), (0.27, 0.29));
@@ -766,7 +803,7 @@ mod tests {
             robe.append(&make_cylinder([0.0, y0, 0.0], [0.0, y1, 0.0], 17.0 - 5.0 * (y0 - 2.0) / 78.0, 17.0 - 5.0 * (y1 - 2.0) / 78.0, 32));
         }
         let fig = one_piece(Some(robe));
-        if let Ok(r) = scan_geometric(&fig) {
+        if let Ok(r) = scan_geometric_with_pose(&fig, crate::anatomy::PoseMode::Auto) {
             for s in &r.suggestions { println!("{} {:?}", s.name(), s.point); }
             panic!("robe scan should fail: {}", r.pose);
         }

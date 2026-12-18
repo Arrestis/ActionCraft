@@ -376,6 +376,32 @@ fn check_with(patch: &Patch, s: &Suggestion, pts: &[(V3, bool)], swing: bool) ->
     res
 }
 
+/// Whether re-centring a joint to `to` keeps it in its own limb. With arms hanging down (or hands
+/// resting on the thighs, sleeves brushing a jacket or kilt) the slice through the arm merges with the
+/// torso or leg into one outline, and that outline's centre lies in the body: moving there always
+/// "gains wall" but puts the arm joint in the chest. So a side joint may only move a short way (about
+/// its own radius) and must stay on its own side, no closer to the centre line than half its distance.
+pub(crate) fn stays_in_limb(s: &Suggestion, to: V3) -> bool {
+    let shift = length(sub(to, s.point));
+    if shift > (0.6 * s.diameter).max(2.5) {
+        return false;
+    }
+    stays_on_side(s, to)
+}
+
+/// The side half of `stays_in_limb`: a left/right joint may not move into the body's middle (no closer
+/// to the centre line than half its distance, never across it).
+pub(crate) fn stays_on_side(s: &Suggestion, to: V3) -> bool {
+    if s.side != 0 {
+        let x0 = s.point[0] * s.side as f32;
+        let x1 = to[0] * s.side as f32;
+        if x1 < 0.5 * x0 || x1 < 0.0 {
+            return false;
+        }
+    }
+    true
+}
+
 /// Make a joint fit inside the figure: clamp its depth to the solid on each side, centre it in the
 /// limb (shoulders instead search medially — towards the centre line — and inferiorly, down into the
 /// thicker chest / armpit), and clamp its diameter, disc and clevis size until every hardware point
@@ -404,7 +430,7 @@ pub fn contain_joint(model: &Model, s: &mut Suggestion, min_wall: f32, clearance
     }
     if !c.ok(min_wall) && s.region != Region::Shoulder {
         if let Some(ti) = crate::scan_ui::find_target(model, s.point, s.diameter.max(4.0)) {
-            if let Some((cc, _, _)) = snap_to_center(&model.parts[ti], s.point, s.normal, s.diameter) {
+            if let Some((cc, _, _)) = snap_to_center(&model.parts[ti], s.point, s.normal, s.diameter).filter(|(cc, _, _)| stays_in_limb(s, *cc)) {
                 let mut t = s.clone();
                 t.point = cc;
                 let ct = check(&t);
@@ -479,6 +505,11 @@ pub fn contain_joint(model: &Model, s: &mut Suggestion, min_wall: f32, clearance
     while !c.ok(min_wall) && s.effective_depth() > 2.5 {
         s.depth = (s.effective_depth() * 0.85).max(2.5);
         c = check(s);
+    }
+    // the shoulder joint moves inwards / down for room, but the cut stays on the arm's seam (the line
+    // from the top of the shoulder to the armpit): only the disc and peg move
+    if s.region == Region::Shoulder && s.cut_free.is_none() {
+        s.cut_offset += dot(sub(start.0, s.point), n);
     }
     let mut what = Vec::new();
     let shift = length(sub(s.point, start.0));
@@ -570,4 +601,3 @@ mod tests {
         assert!(bad.len() <= 1 && bad.iter().all(|b| b.starts_with("Neck")), "joints still breaking through: {bad:?}");
     }
 }
-

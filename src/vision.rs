@@ -254,6 +254,51 @@ fn run_ollama(cfg: &VisionConfig, png: &Path) -> Result<Keypoints, String> {
     Ok(parse_keypoints(&kp))
 }
 
+const REFERENCE_PROMPT: &str = "This is a reference photo of a standing figure or person, front view, facing the camera. Return ONLY a JSON object giving the position of these body landmarks as fractions of the picture width and height (0 to 1, origin top-left): head, neck, left_shoulder, right_shoulder, left_elbow, right_elbow, left_wrist, right_wrist, waist, left_hip, right_hip, left_knee, right_knee, left_ankle, right_ankle. Format: {\"head\": [x, y], \"neck\": [x, y], ...}";
+
+/// Read the joint landmarks out of one of YOUR reference photos with the local Ollama vision
+/// helper. Optional: the offline scanner never needs it. Nothing is downloaded and the picture
+/// never leaves this machine (Ollama must be a local address).
+pub fn landmarks_from_picture(cfg: &VisionConfig, picture: &Path) -> Result<Vec<((f32, f32), String)>, String> {
+    if cfg.kind != HelperKind::Ollama {
+        return Err("The local vision helper is off. Turn it on in the scanner settings first — everything else works offline without it.".into());
+    }
+    if !is_local(&cfg.ollama_url) {
+        return Err("Ollama must be a local address: reference pictures never leave this computer.".into());
+    }
+    let bytes = std::fs::read(picture).map_err(|e| e.to_string())?;
+    // accept answers in pixels as well as fractions
+    let dims = image::load_from_memory(&bytes).map(|i| (i.width() as f32, i.height() as f32)).unwrap_or((0.0, 0.0));
+    let body = serde_json::json!({
+        "model": cfg.ollama_model, "prompt": REFERENCE_PROMPT, "images": [base64(&bytes)], "stream": false, "format": "json",
+    })
+    .to_string();
+    let text = http_post(&cfg.ollama_url, "/api/generate", &body)?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("Ollama answer wasn't JSON: {e}"))?;
+    let answer = v.get("response").and_then(|r| r.as_str()).ok_or("Ollama gave no response text")?;
+    let (a, b) = (answer.find('{').ok_or("no JSON in the answer")?, answer.rfind('}').ok_or("no JSON in the answer")?);
+    let kp: serde_json::Value = serde_json::from_str(&answer[a..=b]).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    if let Some(obj) = kp.as_object() {
+        for (k, val) in obj {
+            let Some(arr) = val.as_array().filter(|a| a.len() >= 2) else { continue };
+            let (Some(mut x), Some(mut y)) = (arr[0].as_f64(), arr[1].as_f64()) else { continue };
+            if (x > 1.0 || y > 1.0) && dims.0 > 1.0 && dims.1 > 1.0 {
+                x /= dims.0 as f64;
+                y /= dims.1 as f64;
+            }
+            if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
+                out.push(((x as f32, y as f32), k.replace('_', " ")));
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err("Ollama didn't find any landmarks in that picture. Try a clearer front view.".into());
+    }
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

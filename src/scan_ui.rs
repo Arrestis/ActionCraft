@@ -175,7 +175,7 @@ impl App {
         let Some(model) = self.model.clone() else { return };
         let model = &model;
         // the offline Anatomical & Geometric Auto-Segmentation Engine (pinches + surface landmarks)
-        let base = match anatomy::auto_detect(model, self.outfit) {
+        let base = match anatomy::auto_detect_with_pose(model, self.outfit, self.pose_mode) {
             Ok(r) => r,
             Err(e) => {
                 self.scan_status = Some(e.clone());
@@ -211,7 +211,7 @@ impl App {
         let method = self.scan_method;
         if matches!(method, ScanMethod::Blender | ScanMethod::Auto) {
             if self.blender_ready() {
-                self.send_model_job("anatomy", json!({}), "anatomy");
+                self.send_model_job("anatomy", json!({"pose": self.pose_mode.key()}), "anatomy");
                 notes.push("Blender is measuring cross-sections…".into());
             } else if method == ScanMethod::Blender {
                 notes.push("Blender isn't connected, so the built-in result is shown.".into());
@@ -239,7 +239,7 @@ impl App {
         }
         let Some(model) = &self.model else { return };
         if r.tag == "anatomy" {
-            match anatomy::scan_from_blender(&r.report, model) {
+            match anatomy::scan_from_blender_with_pose(&r.report, model, self.pose_mode) {
                 Ok(scan) => {
                     let mut n = 0;
                     for s in self.suggestions.iter_mut().filter(|s| matches!(s.source, "built-in" | "offline anatomy engine" | "canonical") && !s.locked) {
@@ -338,10 +338,23 @@ impl App {
                 ui.selectable_value(&mut self.scan_method, m, m.label());
             }
         });
+        // ---- pose the picture was taken in: Auto, arms out, or arms hanging by the sides
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Pose").size(11.5).color(Color32::from_gray(170)));
+            egui::ComboBox::from_id_salt("pose_mode").width(ui.available_width().max(120.0)).selected_text(self.pose_mode.label()).show_ui(ui, |ui| {
+                for p in anatomy::PoseMode::ALL {
+                    ui.selectable_value(&mut self.pose_mode, p, p.label()).on_hover_text(p.blurb());
+                }
+            });
+        });
+        ui.label(RichText::new(self.pose_mode.blurb()).size(11.0).color(Color32::from_gray(150)));
         ui.label(RichText::new("✔ 100% offline: nothing to download. The optional helper below only uses a model already on this PC.").size(11.5).color(OK));
         self.vision_settings_ui(ui);
         if ui.button("🔍 Find landmarks with this scanner").on_hover_text("Shows the neck, shoulders, elbows, wrists, waist, hips, knees and ankles it finds; Auto-split then cuts there").clicked() {
             self.start_scan();
+        }
+        if ui.button("📚 Reference pictures").on_hover_text("Your own reference photos and assembly sheets at full native resolution, with Z height lines (head 100% … ankles 6%) to compare the scan against").clicked() {
+            self.refs.open = !self.refs.open;
         }
         if let Some(s) = &self.scan_status {
             ui.label(RichText::new(s).size(12.0).color(Color32::from_rgb(150, 200, 255)));
@@ -848,7 +861,14 @@ impl App {
             return;
         };
         let fscale = fig_scale(model);
-        match anatomy::snap_to_center(&model.parts[ti], s.point, s.normal, s.diameter) {
+        let snapped = anatomy::snap_to_center(&model.parts[ti], s.point, s.normal, s.diameter);
+        if let Some((c, _, _)) = snapped {
+            if !crate::contain::stays_on_side(&s, c) {
+                self.warn("This limb touches the body here (arms down, hands on the thighs, or a sleeve against the jacket), so centring would pull the joint into the body. It was left where it is: place it by hand, or split the arm from the body first.");
+                return;
+            }
+        }
+        match snapped {
             Some((c, narrow, wide)) => {
                 let st = self.settings().clone();
                 let moved = length(sub(c, s.point));
@@ -1107,7 +1127,9 @@ pub fn plan_cuts_and_joints(model: &Model, suggestions: &[anatomy::Suggestion], 
             "kind": if anatomy::kneecap_active(s) == anatomy::KneecapStyle::DoubleClevis { JointKind::DoublePin.bridge_name() } else { s.kind.bridge_name() },
             "part_a": model.parts[ti].name.replace(' ', "_"),
             "part_b": model.parts[ci].name.replace(' ', "_"),
-            "point": crate::blender::to_blender(if s.linked { cp } else { s.point }),
+            // (a shoulder's disc sits where the containment check put it, which may be inside the
+            // body from its cut on the arm seam)
+            "point": crate::blender::to_blender(if s.linked && s.region != anatomy::Region::Shoulder { cp } else { s.point }),
             "normal": crate::blender::to_blender(s.normal),
             "hinge_axis": crate::blender::to_blender(s.hinge_axis()),
             "rom": if rom_relief && s.has_rom() { json!(s.rom) } else { json!(null) },

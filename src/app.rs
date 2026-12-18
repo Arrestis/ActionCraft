@@ -178,6 +178,8 @@ pub struct App {
     pub suggestions: Vec<crate::anatomy::Suggestion>,
     pub sugg_sel: Option<usize>,
     pub scan_method: crate::scan_ui::ScanMethod,
+    /// Pose the figure was scanned in: Auto works it out, the other two force the pass.
+    pub pose_mode: crate::anatomy::PoseMode,
     pub scan_status: Option<String>,
     pub fine_rot: [f32; 3],
     pub target_mm: f32,
@@ -317,6 +319,7 @@ impl App {
             suggestions: Vec::new(),
             sugg_sel: None,
             scan_method: crate::scan_ui::ScanMethod::Auto,
+            pose_mode: crate::anatomy::PoseMode::Auto,
             scan_status: None,
             fine_rot: [0.0; 3],
             target_mm: 140.0,

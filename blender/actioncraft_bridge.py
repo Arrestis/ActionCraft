@@ -2442,25 +2442,183 @@ def op_transform(job):
             "message": "Transforms applied in Blender: %.1f x %.1f x %.1f mm (W x D x H), standing on Z = 0" % tuple(st["size_mm"])}
 
 
-def op_anatomy(job):
-    """Pure-Blender cross-section scan: slice the figure with bisect planes and
-    measure the separate loops (torso, arms, legs) in every slice."""
-    reset_scene()
-    import_any(job["input"])
-    objs = mesh_objects()
-    lo, hi = bounds(objs)
-    H = hi.z - lo.z
-    N = 140
-    slices = []
-    for i in range(N):
-        z = lo.z + (i + 0.5) * H / N
+def _arm_seam(pts, cx, side, bw, h):
+    """Where the arm begins along the side of a body with no air gap around it.
+
+    Mirrors the Rust scanner's two passes on one cross-section:
+      1. an air gap: material, then nothing, then the limb again;
+      2. no gap -> the bottom of the front-to-back thickness dip, where the round arm meets
+         the round ribs or hip (the axillary crease / vertical valley).
+    Returns (centre_x, half_width) or None.
+    """
+    dmax = -1.0
+    for (x, _y) in pts:
+        d = (x - cx) * side
+        if d > dmax:
+            dmax = d
+    if dmax < 0.03 * h:
+        return None
+    n = int(max(2, min(2048, math.ceil(dmax / bw))))
+    y0 = [None] * n
+    y1 = [None] * n
+    cnt = [0] * n
+    for (x, y) in pts:
+        d = (x - cx) * side
+        if d < 0.0 or d >= dmax:
+            continue
+        i = min(n - 1, int(d / bw))
+        if cnt[i] == 0:
+            y0[i] = y1[i] = y
+        else:
+            y0[i] = min(y0[i], y)
+            y1[i] = max(y1[i], y)
+        cnt[i] += 1
+    # 1) air gap: a run of empty columns inside the silhouette
+    i = 0
+    while i < n and cnt[i] == 0:
+        i += 1
+    if i >= n:
+        return None
+    while i < n and cnt[i] > 0:
+        i += 1
+    if i < n:
+        start = i
+        while i < n and cnt[i] == 0:
+            i += 1
+        if i < n and i - start >= 2:
+            # at least two empty columns (~2 mm) before it counts as real air, not a pinhole
+            seam = i
+            half = (dmax - seam * bw) * 0.5
+            if half < 0.017 * h or half > 0.095 * h:
+                return None
+            return (cx + side * (seam * bw + half), half)
+    # 2) the depth valley
+    depth = [None if cnt[i] == 0 else max(0.0, y1[i] - y0[i]) for i in range(n)]
+    sm = list(depth)
+    for i in range(1, n - 1):
+        a, b, c = depth[i - 1], depth[i], depth[i + 1]
+        if a is None or b is None or c is None:
+            sm[i] = b
+        else:
+            sm[i] = (a + b + c) / 3.0
+    first = 0
+    while first < n and sm[first] is None:
+        first += 1
+    # (0.02 * h) away from the silhouette edge, but never more than a third of the columns: on a
+    # small figure a whole arm can be only a few columns wide
+    last = n - min(max(1, int(round(0.02 * h / bw))), max(1, n // 3))
+    best = None
+    i = first + 1
+    while i < min(last, n - 1):
+        if sm[i] is None or i == 0 or i + 1 >= n or sm[i - 1] is None or sm[i + 1] is None:
+            i += 1
+            continue
+        if not (sm[i] <= sm[i - 1] and sm[i] <= sm[i + 1]):
+            i += 1
+            continue
+        left = i
+        while left > 0 and sm[left - 1] is not None and sm[left - 1] > sm[left]:
+            left -= 1
+            if i - left > 8:
+                break
+        right = i
+        while right + 1 < n and sm[right + 1] is not None and sm[right + 1] > sm[right]:
+            right += 1
+            if right - i > 8:
+                break
+        lp = sm[left] if left < n and sm[left] is not None else None
+        rp = sm[right] if right < n and sm[right] is not None else None
+        peak = -1.0
+        if lp is not None:
+            peak = max(peak, lp)
+        if rp is not None:
+            peak = max(peak, rp)
+        if peak <= 1e-4:
+            i += 1
+            continue
+        strength = 1.0 - sm[i] / peak
+        if strength >= 0.15 and (best is None or strength > best[0]):
+            best = (strength, i)
+        i += 1
+    if best is None:
+        return None
+    seam = best[1]
+    half = (dmax - seam * bw) * 0.5
+    if half < 0.017 * h or half > 0.095 * h:
+        return None
+    return (cx + side * (seam * bw + half), half)
+
+
+def _sections(objs, zs, step):
+    """Horizontal cross-sections of the meshes at each height in `zs`: per slice a list of (x, y)
+    points along the cut outline, densified so no two neighbours are more than `step` apart.
+    Uses numpy (bundled with Blender); falls back to bmesh bisecting if it isn't there."""
+    try:
+        import numpy as np
+    except ImportError:
+        return _sections_bmesh(objs, zs, step)
+    out = [[] for _ in zs]
+    for ob in objs:
+        me = ob.data
+        me.calc_loop_triangles()
+        nv, nt = len(me.vertices), len(me.loop_triangles)
+        if nv == 0 or nt == 0:
+            continue
+        co = np.empty(nv * 3, dtype=np.float64)
+        me.vertices.foreach_get("co", co)
+        co = co.reshape(-1, 3)
+        tri = np.empty(nt * 3, dtype=np.int64)
+        me.loop_triangles.foreach_get("vertices", tri)
+        tri = tri.reshape(-1, 3)
+        tz = co[tri, 2]
+        zmin, zmax = tz.min(axis=1), tz.max(axis=1)
+        order = np.argsort(zmin, kind="stable")
+        tri, zmin, zmax = tri[order], zmin[order], zmax[order]
+        for i, z in enumerate(zs):
+            upto = int(np.searchsorted(zmin, z, side="right"))
+            if upto == 0:
+                continue
+            sel = np.nonzero(zmax[:upto] > z)[0]
+            if sel.size == 0:
+                continue
+            v = co[tri[sel]]  # (k, 3 corners, xyz)
+            ends = []
+            for a, b in ((0, 1), (1, 2), (2, 0)):
+                za, zb = v[:, a, 2], v[:, b, 2]
+                cross = (za <= z) != (zb <= z)
+                t = np.where(cross, (z - za) / np.where(zb - za == 0, 1.0, zb - za), 0.0)
+                p = v[:, a, :2] + (v[:, b, :2] - v[:, a, :2]) * t[:, None]
+                ends.append((cross, p))
+            # each crossing triangle has exactly two crossing edges: pair them into a segment
+            cnt = sum(c.astype(np.int8) for c, _ in ends)
+            ok = cnt == 2
+            first = np.where(ends[0][0][:, None], ends[0][1], ends[1][1])
+            second = np.where(ends[2][0][:, None], ends[2][1], ends[1][1])
+            p0, p1 = first[ok], second[ok]
+            seg = np.linalg.norm(p1 - p0, axis=1)
+            n = np.maximum(1, (seg / step).astype(np.int64))
+            pts = [p0]
+            long = np.nonzero(n > 1)[0]
+            if long.size:
+                reps = n[long]
+                idx = np.repeat(long, reps - 1)
+                k = np.concatenate([np.arange(1, r) for r in reps])
+                f = (k / np.repeat(reps, reps - 1))[:, None]
+                pts.append(p0[idx] + (p1[idx] - p0[idx]) * f)
+            pts.append(p1)
+            out[i].extend(map(tuple, np.concatenate(pts).tolist()))
+    return out
+
+
+def _sections_bmesh(objs, zs, step):
+    out = []
+    for z in zs:
         pts = []
         for ob in objs:
             bm = bmesh.new()
             bm.from_mesh(ob.data)
             geom = bm.verts[:] + bm.edges[:] + bm.faces[:]
             res = bmesh.ops.bisect_plane(bm, geom=geom, plane_co=(0, 0, z), plane_no=(0, 0, 1))
-            step = max(0.003 * H, 1e-3)
             for e in res["geom_cut"]:
                 if isinstance(e, bmesh.types.BMEdge):
                     a, b = e.verts[0].co, e.verts[1].co
@@ -2471,6 +2629,37 @@ def op_anatomy(job):
                 elif isinstance(e, bmesh.types.BMVert):
                     pts.append((e.co.x, e.co.y))
             bm.free()
+        out.append(pts)
+    return out
+
+
+def op_anatomy(job):
+    """Pure-Blender cross-section scan: slice the figure with bisect planes and
+    measure the separate loops (torso, arms, legs) in every slice.
+
+    For arms hanging straight down by the sides the silhouette never breaks, so every slice in
+    the shoulder-to-mid-thigh band also gets a front-to-back seam per side: an air gap if there
+    is one, otherwise the bottom of the axillary crease / thickness valley. The Rust scanner uses
+    those as exact-geometry samples for the arms-down trace."""
+    reset_scene()
+    import_any(job["input"])
+    objs = mesh_objects()
+    lo, hi = bounds(objs)
+    H = hi.z - lo.z
+    N = 140
+    pose = str(job.get("pose") or (job.get("params") or {}).get("pose") or "auto")
+    n_verts = sum(len(ob.data.vertices) for ob in objs)
+    cx = (lo.x + hi.x) * 0.5
+    bw = max(min(0.007 * H, 4.0), 0.4)
+    slices = []
+    zs = [lo.z + (i + 0.5) * H / N for i in range(N)]
+    step = max(0.003 * H, 1e-3)
+    # every mesh is read once (full resolution, nothing decimated) and sliced with array maths;
+    # rebuilding a bmesh per slice took ~10 minutes on a 5-million-triangle figure
+    sections = _sections(objs, zs, step)
+    for i in range(N):
+        z = zs[i]
+        pts = sections[i]
         pts.sort()
         blobs, start = [], 0
         gap = 0.008 * H
@@ -2480,9 +2669,17 @@ def op_anatomy(job):
                     seg = pts[start:k]
                     blobs.append([seg[0][0], seg[-1][0], sum(q[1] for q in seg) / len(seg)])
                 start = k
-        slices.append({"z": z, "blobs": blobs})
-    return {"ok": True, "message": "Blender scanned %d cross-sections" % N, "height": H,
-            "slices": slices, "bounds": [list(lo), list(hi)]}
+        row = {"z": z, "blobs": blobs}
+        # shoulder (~83%) down to mid-thigh (~40%): the band where an arm hangs by the side
+        if 0.40 * H <= (z - lo.z) <= 0.85 * H:
+            left = _arm_seam(pts, cx, -1.0, bw, H)
+            right = _arm_seam(pts, cx, 1.0, bw, H)
+            if left is not None or right is not None:
+                row["seams"] = [list(left) if left else None, list(right) if right else None]
+        slices.append(row)
+    n_tris = sum(len(ob.data.loop_triangles) for ob in objs)  # filled in by the slicing pass
+    return {"ok": True, "message": "Blender scanned %d cross-sections (%s pose)" % (N, pose), "height": H,
+            "pose": pose, "slices": slices, "bounds": [list(lo), list(hi)], "verts": n_verts, "tris": n_tris}
 
 
 def op_skeleton(job):

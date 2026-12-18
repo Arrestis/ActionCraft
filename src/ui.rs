@@ -523,7 +523,11 @@ impl App {
                 for p in [a.0, b.0] {
                     painter.line_segment([p - egui::vec2(5.0, 0.0), p + egui::vec2(5.0, 0.0)], egui::Stroke::new(1.5_f32, col));
                 }
-                painter.text(b.0 + egui::vec2(-8.0, -6.0), egui::Align2::RIGHT_BOTTOM, format!("{:.0} mm", hi[1] - lo[1]), egui::FontId::proportional(13.0), col);
+                // label at the middle of the height line, kept inside the viewport and clear of the toolbar
+                let mid = egui::pos2((a.0.x + b.0.x) * 0.5, (a.0.y + b.0.y) * 0.5);
+                let min_x = rect.left() + 60.0;
+                let pos = egui::pos2((mid.x - 8.0).max(min_x), mid.y.clamp(rect.top() + 110.0, rect.bottom() - 30.0));
+                painter.text(pos, egui::Align2::RIGHT_CENTER, format!("{:.0} mm", hi[1] - lo[1]), egui::FontId::proportional(13.0), col);
             }
         }
     }

@@ -369,6 +369,18 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         for n in &seg.notes {
             ui.label(RichText::new(format!("• {n}")).size(11.5).color(Color32::from_rgb(150, 200, 255)));
         }
+        egui::CollapsingHeader::new("Skeleton knowledge (bone proportions)").id_salt("bones_table").default_open(false).show(ui, |ui| {
+            ui.label(RichText::new("Joints sit where this figure's own bones meet, so they change from model to model. The wrist is found from three clues on each arm: the forearm bone ratio, the hand length and where the forearm flattens into the palm.").size(11.0).color(Color32::from_gray(165)));
+            egui::Grid::new("bones_grid").striped(true).num_columns(3).show(ui, |ui| {
+                for b in anatomy::BONES.iter() {
+                    ui.label(RichText::new(b.name).size(11.0));
+                    ui.label(RichText::new(format!("{:.1}% of height", b.of_height * 100.0)).size(11.0));
+                    ui.label(RichText::new(b.note).size(10.5).color(Color32::from_gray(160)));
+                    ui.end_row();
+                }
+            });
+            ui.label(RichText::new(format!("Forearm / upper arm {:.2} · elbow at {:.0}% of the shoulder–wrist span", anatomy::BRACHIAL_INDEX, anatomy::ELBOW_OF_ARM * 100.0)).size(11.0));
+        });
     }
 
     /// Start the optional local vision helper on a front picture of the model.

@@ -62,6 +62,7 @@ node_modules/
 /ACTIONCRAFT_SUMMARY.md
 /attachments/
 /capture/
+/references/
 /craft.json
 /feed.json
 /inbox/
@@ -104,3 +105,6 @@ pinned
 
 # Design Learner library (models imported by the user, possibly from copyrighted kits)
 learned_models/
+
+# local developer probes of private test figures
+/tools/

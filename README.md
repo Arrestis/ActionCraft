@@ -15,6 +15,15 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time with **Find Blender…**.
 
+### What's new in 0.10.0
+- **Arms-down anatomy detection:** figures standing with their arms hanging by their sides (touching or nearly touching sleeves, jackets, kilts or thighs) are now read correctly in **Auto** pose mode, not only when *Arms Down by Side* is chosen. The shoulder cut runs straight down the inside edge of the arm, from the top of the shoulder to the armpit, and arm joints are never pulled into the chest or hips.
+- **Interior shoulder containment:** the shoulder disc may move inwards for room while its cut stays on the arm seam; every joint keeps its 1.5 mm (resin) / 2.0 mm (filament) wall through its whole swing.
+- **Wrist and hand placement:** the wrist sits just under the cuff (about 48% of the height) at the arm's own depth, and the hand end points are traced along the forearm.
+- **Faster Blender scan:** Blender's cross-section scan reads the mesh once (about 11 s instead of 10 minutes on a 5-million-triangle figure), with identical results.
+- **`--test-anatomy` check** with an optional headless Blender cross-check (see [Command-line options](#command-line-options)).
+- Builds no longer fail when ActionCraft is left open: the running program file is moved aside first.
+- From 0.9.0: optional kneecaps, the Hero Hack (HoH) joint preset, anatomical movement stops and the 3D model **Design Learner** ([User Manual](USER_MANUAL.md)).
+
 ## The five steps
 
 | Step | What you do |
@@ -268,6 +277,7 @@ To make the installers on your own machine (output goes to `dist/`):
 - `--autosplit-demo [armored|stylized]`: one-piece Test Figure with the offline auto-split preview in Step 3.
 - `--draw-demo [--curved] [--apply]`: draws a cut line across the forearm with the Manual Surface Draw Tool (mirrored), and applies it (curved: through Blender).
 - `--manual [section] [search words]`: open the User Manual on start (e.g. `--manual 4 "drain hole"`).
+- `--test-anatomy <file> [--pose auto|arms-down|tpose] [--check-shoulders]`: no window; scans a figure at full resolution, prints the pose, part sizes at 140 mm, landmarks and Auto-Detect joints, cross-checks the arm seams with headless Blender (if found), and with `--check-shoulders` checks every joint's wall through its swing. Exits with an error if anything breaks through.
 
 ## How it works
 
