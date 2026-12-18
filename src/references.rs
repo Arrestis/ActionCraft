@@ -156,11 +156,31 @@ impl App {
                 egui::ScrollArea::horizontal().id_salt("ref_strip").max_height(34.0).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for i in 0..self.refs.images.len() {
-                            if ui.selectable_label(self.refs.sel == i, &self.refs.images[i].name).clicked() {
+                            let r = ui.selectable_label(self.refs.sel == i, &self.refs.images[i].name).on_hover_text("Click to show · right-click for more");
+                            if r.clicked() {
                                 self.refs.sel = i;
                                 self.refs.landmarks.clear();
                                 self.refs.landmark_note.clear();
+                                self.mouse.focus = crate::mouse_ui::DeleteFocus::Reference(i);
                             }
+                            let (path, name) = (self.refs.images[i].path.clone(), self.refs.images[i].name.clone());
+                            r.context_menu(|ui| {
+                                ui.label(RichText::new(&name).strong());
+                                ui.separator();
+                                if ui.button("Open (show it)").clicked() {
+                                    self.refs.sel = i;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Show in folder").clicked() {
+                                    let _ = open_folder(&references_dir());
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button(RichText::new("🗑 Delete…").color(Color32::from_rgb(255, 120, 110))).clicked() {
+                                    self.mouse.pending = Some(crate::mouse_ui::PendingDelete::Reference(path.clone(), name.clone()));
+                                    ui.close_menu();
+                                }
+                            });
                         }
                     });
                 });
@@ -246,7 +266,7 @@ impl App {
     }
 }
 
-fn open_folder(dir: &Path) -> std::io::Result<()> {
+pub fn open_folder(dir: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     let cmd = "explorer";
     #[cfg(target_os = "macos")]

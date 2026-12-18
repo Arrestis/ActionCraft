@@ -25,8 +25,8 @@ SetCompressor /SOLID lzma
 !endif
 InstallDirRegKey HKLM "Software\ActionCraft" "InstallDir"
 
-!define MUI_ICON "${REPODIR}\packaging\icons\actioncraft.ico"
-!define MUI_UNICON "${REPODIR}\packaging\icons\actioncraft.ico"
+!define MUI_ICON "${REPODIR}\assets\icon.ico"
+!define MUI_UNICON "${REPODIR}\assets\icon.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\ActionCraft.exe"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${REPODIR}\LICENSE"

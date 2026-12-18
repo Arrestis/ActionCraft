@@ -238,6 +238,8 @@ pub struct App {
     pub learn: crate::template_ui::LearnState,
     /// Movement limits, stops and kneecaps of the last joint build, for the assembly sheet.
     pub sheet_ranges: Vec<String>,
+    /// Delete key, right-click menus, mouse toolbar, joint / cut-plane undo.
+    pub mouse: crate::mouse_ui::MouseState,
 }
 
 impl App {
@@ -359,6 +361,7 @@ impl App {
             restraint: Default::default(),
             learn: Default::default(),
             sheet_ranges: Vec::new(),
+            mouse: Default::default(),
         };
         app.outfit = app.config.outfit;
         app.brain_open = std::env::args().any(|a| a == "--ai-brain");
@@ -512,6 +515,9 @@ impl App {
         }
         if args.iter().any(|a| a == "--sculpt-demo") {
             app.sculpt_demo(args.iter().any(|a| a == "--remesh"));
+        }
+        if args.iter().any(|a| a == "--delete-demo") {
+            app.delete_demo();
         }
         if args.iter().any(|a| a == "--section") {
             app.tab = Tab::Joints;
@@ -781,10 +787,15 @@ impl App {
     pub fn push_undo(&mut self) {
         if let Some(m) = &self.model {
             self.history.push(m);
+            self.note_model_undo();
         }
     }
 
     pub fn do_undo(&mut self) {
+        // joint / cut-plane edits (deletes, duplicates, mirrors) share the same Undo, newest first
+        if self.undo_edit_if_newer() {
+            return;
+        }
         let Some(cur) = self.model.take() else { return };
         match self.history.undo(cur.clone()) {
             Some(prev) => {
@@ -798,6 +809,9 @@ impl App {
     }
 
     pub fn do_redo(&mut self) {
+        if self.redo_edit_if_newer() {
+            return;
+        }
         let Some(cur) = self.model.take() else { return };
         match self.history.redo(cur.clone()) {
             Some(next) => {

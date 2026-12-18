@@ -1,79 +1,63 @@
-//! The ActionCraft app icon, drawn in code (no image files needed): an orange articulated
-//! figure joint — a ball-and-socket with a peg — on a dark rounded tile.
-//! Used for the window icon and written out as PNG/ICO for the installers (see packaging/).
+//! The ActionCraft app icon. The master picture is `assets/icon.png` (1024 x 1024); it is built
+//! into the program for the window icon, and every platform's icon file is made from it:
+//!
+//! * `assets/icon.ico`  - Windows (.exe via build.rs, the .msi and the setup .exe): 16-256 px
+//! * `assets/icon.icns` - macOS (`ActionCraft.app/Contents/Resources/icon.icns`): 16-1024 px
+//! * `assets/icons/hicolor/<N>x<N>/apps/actioncraft.png` - Linux (.deb, .rpm, .AppImage, Arch)
+//!
+//! After changing the master picture run `cargo test write_icons -- --ignored` (set
+//! `ICON_SOURCE=<any picture>` to make a new master from it first).
 
-/// RGBA pixels of the icon at `size` x `size`.
-pub fn icon_rgba(size: u32) -> Vec<u8> {
-    let s = size as f32;
-    let mut px = vec![0u8; (size * size * 4) as usize];
-    let orange = [255.0, 152.0, 56.0];
-    let light = [255.0, 214.0, 160.0];
-    for y in 0..size {
-        for x in 0..size {
-            let (fx, fy) = ((x as f32 + 0.5) / s, (y as f32 + 0.5) / s);
-            // rounded tile with a soft vertical gradient
-            let r = 0.18;
-            let dx = (fx - 0.5).abs() - (0.5 - r);
-            let dy = (fy - 0.5).abs() - (0.5 - r);
-            let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() - r;
-            let tile_a = (0.5 - outside * s).clamp(0.0, 1.0);
-            let g = 1.0 - fy * 0.35;
-            let bg = [44.0 * g, 50.0 * g, 64.0 * g];
-            let mut c = bg;
-            // shapes: socket ring, ball, peg shaft, flared peg head
-            let ball = ((fx - 0.5).powi(2) + (fy - 0.40).powi(2)).sqrt();
-            let shape = |d: f32| (0.5 - d * s).clamp(0.0, 1.0);
-            // the cup: a thick ring open at the bottom where the neck comes out
-            let ring = shape((ball - 0.27).abs() - 0.04);
-            let ball_in = shape(ball - 0.18);
-            let shaft = shape(((fx - 0.5).abs() - 0.07).max(fy - 0.80).max(0.40 - fy));
-            // mushroom swivel head at the end of the peg (half-ellipse dome)
-            let dome = (((fx - 0.5) / 0.19).powi(2) + ((fy - 0.80) / 0.09).powi(2)).sqrt() - 1.0;
-            let head = shape((dome * 0.09).max(0.80 - fy));
-            let socket_cut = shape(((fx - 0.5).abs() - 0.20).max(0.52 - fy));
-            for k in 0..3 {
-                c[k] = c[k] * (1.0 - ring) + orange[k] * ring;
-                c[k] = c[k] * (1.0 - socket_cut * ring) + bg[k] * socket_cut * ring;
-                c[k] = c[k] * (1.0 - shaft) + orange[k] * shaft;
-                c[k] = c[k] * (1.0 - head) + orange[k] * head;
-                // ball with a highlight
-                let hl = 1.0 - (((fx - 0.45).powi(2) + (fy - 0.34).powi(2)).sqrt() / 0.17).clamp(0.0, 1.0);
-                let ball_col = orange[k] * (1.0 - hl * 0.6) + light[k] * hl * 0.6;
-                c[k] = c[k] * (1.0 - ball_in) + ball_col * ball_in;
-            }
-            let i = ((y * size + x) * 4) as usize;
-            px[i] = c[0].min(255.0) as u8;
-            px[i + 1] = c[1].min(255.0) as u8;
-            px[i + 2] = c[2].min(255.0) as u8;
-            px[i + 3] = (tile_a * 255.0) as u8;
-        }
-    }
-    px
-}
+/// The window icon: the 256 px picture made from the master, built into the program.
+const WINDOW_PNG: &[u8] = include_bytes!("../assets/icons/hicolor/256x256/apps/actioncraft.png");
 
 pub fn icon_data() -> eframe::egui::IconData {
-    eframe::egui::IconData { rgba: icon_rgba(256), width: 256, height: 256 }
+    match image::load_from_memory_with_format(WINDOW_PNG, image::ImageFormat::Png) {
+        Ok(img) => {
+            let img = img.to_rgba8();
+            let (width, height) = img.dimensions();
+            eframe::egui::IconData { rgba: img.into_raw(), width, height }
+        }
+        // never fails for the built-in file; a plain tile keeps the window opening if it ever did
+        Err(_) => eframe::egui::IconData { rgba: [150u8, 80, 50, 255].repeat(256 * 256), width: 256, height: 256 },
+    }
+}
+
+/// The master picture (1024 px), read from disk when the icon files are made.
+#[cfg(test)]
+fn master() -> image::DynamicImage {
+    image::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("icon.png")).expect("assets/icon.png")
+}
+
+/// RGBA pixels of the icon at `size` x `size` (high-quality downscale of the master picture).
+#[cfg(test)]
+pub fn icon_rgba(size: u32) -> Vec<u8> {
+    master().resize_exact(size, size, image::imageops::FilterType::Lanczos3).to_rgba8().into_raw()
+}
+
+#[cfg(test)]
+fn png_bytes(size: u32) -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::from_raw(size, size, icon_rgba(size))
+        .unwrap()
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    png
 }
 
 /// A Windows .ico holding the icon at every size Windows asks for.
 ///
 /// Sizes up to 128 px are stored as classic 32-bit bitmaps (BGRA + transparency mask) and only the
 /// 256 px picture as PNG. An .ico whose small pictures are PNG shows up blank in Windows 7, in the
-/// NSIS installer, and in parts of the Windows shell (small Explorer icons, taskbar, shortcuts):
-/// the icon "loses its image". This layout is the one every Windows version and tool reads.
+/// NSIS installer, and in parts of the Windows shell (small Explorer icons, taskbar, shortcuts).
 #[cfg(test)]
 pub fn ico_bytes(sizes: &[u32]) -> Vec<u8> {
     let mut images: Vec<(u32, Vec<u8>)> = Vec::new();
     for &size in sizes {
-        let rgba = icon_rgba(size);
         let data = if size >= 256 {
-            let mut png = Vec::new();
-            image::RgbaImage::from_raw(size, size, rgba)
-                .unwrap()
-                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-                .unwrap();
-            png
+            png_bytes(size)
         } else {
+            let rgba = icon_rgba(size);
             let mask_row = (size as usize).div_ceil(32) * 4;
             let mut b = Vec::new();
             // BITMAPINFOHEADER: height is doubled (colour rows + mask rows)
@@ -127,25 +111,76 @@ pub fn ico_bytes(sizes: &[u32]) -> Vec<u8> {
     out
 }
 
+/// A macOS .icns with PNG pictures for every Retina and non-Retina slot (macOS 10.7+ reads PNG in
+/// all of them): 16, 32, 64, 128, 256, 512 and 1024 px.
+#[cfg(test)]
+pub fn icns_bytes() -> Vec<u8> {
+    // (OSType, pixel size): 16@1x, 32@1x / 16@2x, 32@2x, 128@1x, 256@1x / 128@2x, 512@1x / 256@2x, 512@2x
+    let slots: [(&[u8; 4], u32); 11] = [
+        (b"icp4", 16),
+        (b"icp5", 32),
+        (b"icp6", 64),
+        (b"ic07", 128),
+        (b"ic08", 256),
+        (b"ic09", 512),
+        (b"ic10", 1024),
+        (b"ic11", 32),
+        (b"ic12", 64),
+        (b"ic13", 256),
+        (b"ic14", 512),
+    ];
+    let mut body = Vec::new();
+    for (kind, size) in slots {
+        let png = png_bytes(size);
+        body.extend_from_slice(kind);
+        body.extend_from_slice(&((png.len() + 8) as u32).to_be_bytes());
+        body.extend_from_slice(&png);
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"icns");
+    out.extend_from_slice(&((body.len() + 8) as u32).to_be_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+/// Linux hicolor theme sizes written under assets/icons/hicolor.
+#[cfg(test)]
+pub const HICOLOR_SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Writes packaging/icons/*.png and actioncraft.ico (run `cargo test write_icons` after changing the icon).
+    /// Writes assets/icon.ico, assets/icon.icns and assets/icons/hicolor/*/apps/actioncraft.png from
+    /// assets/icon.png. Run by hand: `cargo test write_icons -- --ignored`.
     #[test]
+    #[ignore]
     fn write_icons() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging").join("icons");
-        std::fs::create_dir_all(&dir).unwrap();
-        for size in [16u32, 32, 48, 64, 128, 256, 512, 1024] {
-            let img = image::RgbaImage::from_raw(size, size, icon_rgba(size)).unwrap();
-            img.save(dir.join(format!("actioncraft-{size}.png"))).unwrap();
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        if let Ok(src) = std::env::var("ICON_SOURCE") {
+            // a new master: any picture, centre-cropped square, 1024 px PNG
+            let img = image::open(&src).expect("ICON_SOURCE picture");
+            let side = img.width().min(img.height());
+            let sq = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
+            sq.resize_exact(1024, 1024, image::imageops::FilterType::Lanczos3).to_rgba8().save(assets.join("icon.png")).unwrap();
+            panic!("assets/icon.png was replaced: run the test again (without ICON_SOURCE) so the new picture is built in");
         }
-        std::fs::copy(dir.join("actioncraft-512.png"), dir.join("actioncraft.png")).unwrap();
-        std::fs::write(dir.join("actioncraft.ico"), ico_bytes(&[16, 20, 24, 32, 40, 48, 64, 96, 128, 256])).unwrap();
-        // centre pixel is the orange ball, corners are transparent
-        let px = icon_rgba(64);
-        let c = ((32 * 64 + 32) * 4) as usize;
-        assert!(px[c] > 200 && px[3] == 0);
+        std::fs::write(assets.join("icon.ico"), ico_bytes(&[16, 20, 24, 32, 40, 48, 64, 96, 128, 256])).unwrap();
+        std::fs::write(assets.join("icon.icns"), icns_bytes()).unwrap();
+        for s in HICOLOR_SIZES {
+            let dir = assets.join("icons").join("hicolor").join(format!("{s}x{s}")).join("apps");
+            std::fs::create_dir_all(&dir).unwrap();
+            image::RgbaImage::from_raw(s, s, icon_rgba(s)).unwrap().save(dir.join("actioncraft.png")).unwrap();
+        }
+    }
+
+    /// The master decodes, is big enough for every platform, and the built-in window icon is 256 px.
+    #[test]
+    fn master_icon_is_built_in() {
+        let img = master();
+        assert!(img.width() >= 512 && img.width() == img.height(), "{}x{}", img.width(), img.height());
+        let d = icon_data();
+        assert_eq!((d.width, d.height, d.rgba.len()), (256, 256, 256 * 256 * 4));
     }
 
     /// The .ico must keep small sizes as bitmaps (see `ico_bytes`) and decode back to the icon.
@@ -159,16 +194,28 @@ mod tests {
             let is_png = &ico[off..off + 4] == b"\x89PNG";
             assert_eq!(is_png, e[0] == 0, "only the 256 px picture may be PNG");
         }
-        // the image crate picks the largest picture; it must decode to the drawn icon
         let img = image::load_from_memory_with_format(&ico, image::ImageFormat::Ico).unwrap().to_rgba8();
         assert_eq!(img.dimensions(), (256, 256));
-        assert_eq!(img.into_raw(), icon_rgba(256));
-        // and a small bitmap picture decodes too: write a 32 px-only icon and compare
         let small = image::load_from_memory_with_format(&ico_bytes(&[32]), image::ImageFormat::Ico).unwrap().to_rgba8();
         let want = icon_rgba(32);
-        let got = small.into_raw();
         let c = ((16 * 32 + 16) * 4) as usize;
-        assert_eq!(&got[c..c + 4], &want[c..c + 4]);
-        assert_eq!(got[3], 0, "corners stay transparent");
+        assert_eq!(&small.into_raw()[c..c + 4], &want[c..c + 4]);
+    }
+
+    /// The .icns is well formed: header length matches and every entry is a PNG.
+    #[test]
+    fn icns_is_well_formed() {
+        let b = icns_bytes();
+        assert_eq!(&b[0..4], b"icns");
+        assert_eq!(u32::from_be_bytes([b[4], b[5], b[6], b[7]]) as usize, b.len());
+        let mut at = 8;
+        let mut n = 0;
+        while at < b.len() {
+            let len = u32::from_be_bytes([b[at + 4], b[at + 5], b[at + 6], b[at + 7]]) as usize;
+            assert_eq!(&b[at + 8..at + 12], b"\x89PNG");
+            at += len;
+            n += 1;
+        }
+        assert_eq!((at, n), (b.len(), 11));
     }
 }

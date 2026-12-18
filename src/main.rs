@@ -26,6 +26,7 @@ mod separate_ui;
 mod sheet;
 mod shells_ui;
 mod mesh;
+mod mouse_ui;
 mod precision_ui;
 mod render;
 mod settings;

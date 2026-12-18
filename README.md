@@ -22,6 +22,10 @@ All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft
 - **Faster Blender scan:** Blender's cross-section scan reads the mesh once (about 11 s instead of 10 minutes on a 5-million-triangle figure), with identical results.
 - **`--test-anatomy` check** with an optional headless Blender cross-check (see [Command-line options](#command-line-options)).
 - Builds no longer fail when ActionCraft is left open: the running program file is moved aside first.
+- **Delete key:** Delete (Backspace on macOS) removes the selected part, joint or cut plane at once (Undo brings it back), or a learned-library item, template or reference picture after a short confirmation. It never fires while you're typing in a box.
+- **Everything by mouse:** right-click menus on parts and joints (in the 3D view and the lists), library items, templates and reference pictures (Open, Rename, Duplicate, Reset Transform, Mirror, Hide / Isolate, Delete); right-drag orbits, middle-drag or Shift+right-drag pans, scroll zooms; a **Mouse** toolbar row with Orbit / Pan, Frame Selected, Undo, Redo and Delete.
+- **New app icon** on Windows (.exe, installers), macOS (.app / .dmg, `icon.icns`) and Linux (hicolor icons, `Icon=actioncraft`), from `assets/icon.png`.
+- **Universal macOS build** (Intel + Apple Silicon in one file, checked with `lipo`) and a more reliable release pipeline.
 - From 0.9.0: optional kneecaps, the Hero Hack (HoH) joint preset, anatomical movement stops and the 3D model **Design Learner** ([User Manual](USER_MANUAL.md)).
 
 ## The five steps
@@ -277,6 +281,7 @@ To make the installers on your own machine (output goes to `dist/`):
 - `--autosplit-demo [armored|stylized]`: one-piece Test Figure with the offline auto-split preview in Step 3.
 - `--draw-demo [--curved] [--apply]`: draws a cut line across the forearm with the Manual Surface Draw Tool (mirrored), and applies it (curved: through Blender).
 - `--manual [section] [search words]`: open the User Manual on start (e.g. `--manual 4 "drain hole"`).
+- `--delete-demo`: deletes a part and a joint like the Delete key, undoes and redoes them, and reports the result (with `--screenshot`).
 - `--test-anatomy <file> [--pose auto|arms-down|tpose] [--check-shoulders]`: no window; scans a figure at full resolution, prints the pose, part sizes at 140 mm, landmarks and Auto-Detect joints, cross-checks the arm seams with headless Blender (if found), and with `--check-shoulders` checks every joint's wall through its swing. Exits with an error if anything breaks through.
 
 ## How it works

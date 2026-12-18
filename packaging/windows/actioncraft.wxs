@@ -17,7 +17,7 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of ActionCraft is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Icon Id="ActionCraftIcon" SourceFile="$(var.RepoDir)\packaging\icons\actioncraft.ico" />
+    <Icon Id="ActionCraftIcon" SourceFile="$(var.RepoDir)\assets\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="ActionCraftIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/Arrestis/ActionCraft" />
 

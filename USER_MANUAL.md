@@ -217,6 +217,16 @@ The full bone table (upper arm, forearm, hand, thigh, shin, ankle height and foo
 
 > **Tip:** The info line under the preview tells you roughly how many "heads" tall the figure is. The proportions are tuned for figures 7.5 to 8 heads tall. If yours is much shorter or chunkier and the joints land in odd places, try **Stylized**.
 
+### Mouse controls and the Delete key
+
+Everything can be done with the mouse alone:
+
+- **3D view:** right-drag turns the view, middle-drag (or Shift + right-drag) slides it, and the scroll wheel zooms. A left-drag on empty space turns or slides the view; choose which with **Orbit** / **Pan** in the **Mouse** row of the toolbar. Left-click a part or a joint to select it and drag its handles to move it.
+- **Right-click** a part or a joint (in the 3D view, the Parts list or the joint list) for **Select, Frame, Rename, Duplicate, Mirror, Reset Transform, Hide, Isolate** and **Delete** (joints: Snap to Part Center, Mirror Left ↔ Right, Reset cut plane, Duplicate, Turn on/off, Delete). Right-click a learned-library item, a template or a reference picture for **Open**, **Rename** and **Delete**.
+- The **Mouse** toolbar row also has **Frame Selected**, **Undo**, **Redo** and **Delete**.
+
+Press **Delete** (or **Backspace** on a Mac) to remove what you selected last. Parts, joints and cut planes go straight away, and **Undo** brings them back. Learned-library items, templates and reference pictures are files on your computer, so ActionCraft asks first. The key does nothing while you're typing in a box (a name, a search or a number).
+
 ### Arms hanging down by the sides
 
 Many figures are sculpted standing at rest, arms hanging straight down, with sleeves brushing the jacket or hands near the thighs. Leave the pose on **Auto** (or choose **Arms Down by Side**): ActionCraft follows each arm from the hand up to the armpit, even where it touches the body.

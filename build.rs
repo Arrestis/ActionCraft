@@ -1,6 +1,6 @@
 // Embeds the app icon and version info into the Windows .exe. Does nothing on other platforms.
 fn main() {
-    println!("cargo:rerun-if-changed=packaging/icons/actioncraft.ico");
+    println!("cargo:rerun-if-changed=assets/icon.ico");
     // rerun whenever the code changes (that's when the .exe gets rebuilt), so a locked one is freed
     println!("cargo:rerun-if-changed=src");
     #[cfg(windows)]
@@ -8,7 +8,7 @@ fn main() {
     #[cfg(windows)]
     {
         let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-        let icon = std::path::Path::new("packaging/icons/actioncraft.ico");
+        let icon = std::path::Path::new("assets/icon.ico");
         if target_os == "windows" && icon.exists() {
             let mut res = winresource::WindowsResource::new();
             res.set_icon(icon.to_str().unwrap())

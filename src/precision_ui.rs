@@ -255,7 +255,7 @@ impl App {
     }
 
     /// What's under the pointer: joint markers first, then cut planes (front-most), else nothing.
-    fn pick(&self, view: &View, p: Pos2) -> Option<SelItem> {
+    pub(crate) fn pick(&self, view: &View, p: Pos2) -> Option<SelItem> {
         let mut best: Option<(SelItem, f32)> = None;
         for (i, s) in self.suggestions.iter().enumerate() {
             if let Some((q, _)) = view.project(s.point) {

@@ -76,6 +76,7 @@ impl eframe::App for App {
         if !self.draw.active {
             self.xform_keys(ctx);
         }
+        self.delete_keys(ctx);
         let (undo, redo, frame_key) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             (
@@ -124,6 +125,7 @@ impl eframe::App for App {
         self.reference_window(ctx);
         self.template_window(ctx);
         self.learn_window(ctx);
+        self.mouse_windows(ctx);
         self.handle_screenshot(ctx);
     }
 }
@@ -339,6 +341,8 @@ impl App {
         let Some(model) = &mut self.model else { return };
         ui.label(RichText::new(format!("Parts ({})", model.parts.len())).strong());
         let list_h = (ui.available_height() - 110.0).max(80.0);
+        let mut menu_action: Option<(usize, crate::mouse_ui::PartAction)> = None;
+        let mut clicked_list = false;
         egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
             for (i, p) in model.parts.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
@@ -349,12 +353,27 @@ impl App {
                     if collisions.contains(&i) {
                         label = label.color(BAD);
                     }
-                    if ui.selectable_label(self.selected == Some(i), label).clicked() {
+                    let r = ui.selectable_label(self.selected == Some(i), label).on_hover_text("Click to select · right-click for more (rename, duplicate, mirror, delete…)");
+                    if r.clicked() {
                         self.selected = if self.selected == Some(i) { None } else { Some(i) };
+                        self.sel_item = None;
+                        clicked_list = true;
                     }
+                    let name = p.name.clone();
+                    r.context_menu(|ui| {
+                        if let Some(a) = crate::mouse_ui::part_menu(ui, &name) {
+                            menu_action = Some((i, a));
+                        }
+                    });
                 });
             }
         });
+        if clicked_list {
+            self.mouse.focus = crate::mouse_ui::DeleteFocus::Scene;
+        }
+        if let Some((i, a)) = menu_action {
+            self.part_action(i, a);
+        }
         ui.separator();
         section(ui, "View");
         ui.horizontal(|ui| {
@@ -374,15 +393,50 @@ impl App {
         // the draw tool owns the primary drag while it is on (pen / touch / mouse); Alt+drag still orbits
         let drawing = self.draw_cut_viewport(ui, &resp, rect) || (self.draw.active && !alt);
         let ghost_clicked = if drawing { false } else { self.xform_viewport(ui, &resp, rect, sculpting) };
-        if resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && self.xdrag.is_none() && !drawing {
+        // mouse navigation: right-drag orbits, middle-drag or Shift+right-drag pans, and a left-drag
+        // on empty space does what the toolbar's Orbit / Pan toggle says (Alt+left-drag always orbits)
+        let shift = ui.input(|i| i.modifiers.shift);
+        let left_nav = resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && self.xdrag.is_none() && !drawing;
+        let orbit = (left_nav && (self.mouse.nav == crate::mouse_ui::NavMode::Orbit || alt)) || (resp.dragged_by(egui::PointerButton::Secondary) && !shift);
+        let pan = (left_nav && self.mouse.nav == crate::mouse_ui::NavMode::Pan && !alt)
+            || resp.dragged_by(egui::PointerButton::Middle)
+            || (resp.dragged_by(egui::PointerButton::Secondary) && shift);
+        if orbit {
             let d = resp.drag_delta();
             self.cam.yaw -= d.x * 0.4;
             self.cam.pitch = (self.cam.pitch + d.y * 0.4).clamp(-89.0, 89.0);
-        }
-        if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
+        } else if pan {
             let d = resp.drag_delta();
             self.cam.pan(d.x, d.y, rect);
         }
+        if resp.clicked() {
+            self.mouse.focus = crate::mouse_ui::DeleteFocus::Scene;
+        }
+        // right-click (not drag): a menu for whatever is under the pointer
+        if resp.secondary_clicked() {
+            let view = self.cam.view(rect);
+            self.mouse.ctx_target = Some(match resp.interact_pointer_pos().and_then(|p| self.pick(&view, p)) {
+                Some(item) => {
+                    self.sel_item = Some(item);
+                    crate::mouse_ui::CtxTarget::Item(item)
+                }
+                None => match (resp.interact_pointer_pos(), &self.model) {
+                    (Some(p), Some(model)) => {
+                        let (o, d) = view.ray(p);
+                        match mesh::raycast(model, o, d) {
+                            Some((pi, _)) => {
+                                self.selected = Some(pi);
+                                crate::mouse_ui::CtxTarget::Part(pi)
+                            }
+                            None => crate::mouse_ui::CtxTarget::Empty,
+                        }
+                    }
+                    _ => crate::mouse_ui::CtxTarget::Empty,
+                },
+            });
+            self.mouse.focus = crate::mouse_ui::DeleteFocus::Scene;
+        }
+        resp.context_menu(|ui| self.viewport_menu(ui));
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
@@ -502,17 +556,26 @@ impl App {
                 self.tab = Tab::Cut;
             }
         }
+        // third row: mouse navigation and editing (Orbit / Pan, Frame Selected, Undo, Redo, Delete)
+        let bar3 = egui::Rect::from_min_size(rect.left_top() + egui::vec2(10.0, 70.0), egui::vec2(rect.width() - 20.0, 26.0));
+        let mut row3 = ui.new_child(egui::UiBuilder::new().max_rect(bar3).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        row3.label(RichText::new("Mouse").color(Color32::from_gray(150)));
+        self.mouse_toolbar(&mut row3);
         child.separator();
         child.label("Explode");
         child.add(egui::Slider::new(&mut self.explode, 0.0..=1.0).show_value(false));
 
         let hint = if self.draw.active {
             "Draw on the model (mouse, pen or touch) · drag a node to refine · Enter apply · Esc clear · Alt+drag orbit"
-        } else if sculpting { "Drag on the model to sculpt · Alt+drag orbit · right-drag pan · scroll zoom" } else { "Drag: orbit · right-drag: pan · scroll: zoom · click a part to select · F: frame" };
+        } else if sculpting {
+            "Drag on the model to sculpt · right-drag orbit · middle / Shift+right-drag pan · scroll zoom"
+        } else {
+            "Left-drag: orbit (or pan) · right-drag: orbit · middle / Shift+right-drag: pan · scroll: zoom · right-click: menu"
+        };
         painter.text(rect.right_bottom() + egui::vec2(-12.0, -10.0), egui::Align2::RIGHT_BOTTOM, hint, egui::FontId::proportional(12.0), Color32::from_gray(150));
-        painter.text(rect.left_top() + egui::vec2(14.0, 74.0), egui::Align2::LEFT_TOP, format!("{:?} view · {} triangles", self.shading, drawn), egui::FontId::proportional(12.0), Color32::from_gray(140));
+        painter.text(rect.left_top() + egui::vec2(14.0, 102.0), egui::Align2::LEFT_TOP, format!("{:?} view · {} triangles", self.shading, drawn), egui::FontId::proportional(12.0), Color32::from_gray(140));
         if let Some(sel) = self.selected.and_then(|s| self.model.as_ref().and_then(|m| m.parts.get(s))) {
-            painter.text(rect.left_top() + egui::vec2(14.0, 92.0), egui::Align2::LEFT_TOP, format!("Selected: {}", sel.name), egui::FontId::proportional(13.0), ACCENT);
+            painter.text(rect.left_top() + egui::vec2(14.0, 120.0), egui::Align2::LEFT_TOP, format!("Selected: {}", sel.name), egui::FontId::proportional(13.0), ACCENT);
         }
         if let Some(m) = &self.model {
             let (lo, hi) = m.bounds();

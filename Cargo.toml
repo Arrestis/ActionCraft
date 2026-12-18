@@ -63,8 +63,14 @@ recommends = "blender, xdg-desktop-portal"
 assets = [
     ["target/release/actioncraft", "usr/bin/", "755"],
     ["packaging/linux/actioncraft.desktop", "usr/share/applications/", "644"],
-    ["packaging/icons/actioncraft-256.png", "usr/share/icons/hicolor/256x256/apps/actioncraft.png", "644"],
-    ["packaging/icons/actioncraft-512.png", "usr/share/icons/hicolor/512x512/apps/actioncraft.png", "644"],
+    ["assets/icons/hicolor/16x16/apps/actioncraft.png", "usr/share/icons/hicolor/16x16/apps/actioncraft.png", "644"],
+    ["assets/icons/hicolor/24x24/apps/actioncraft.png", "usr/share/icons/hicolor/24x24/apps/actioncraft.png", "644"],
+    ["assets/icons/hicolor/32x32/apps/actioncraft.png", "usr/share/icons/hicolor/32x32/apps/actioncraft.png", "644"],
+    ["assets/icons/hicolor/48x48/apps/actioncraft.png", "usr/share/icons/hicolor/48x48/apps/actioncraft.png", "644"],
+    ["assets/icons/hicolor/64x64/apps/actioncraft.png", "usr/share/icons/hicolor/64x64/apps/actioncraft.png", "644"],
+    ["assets/icons/hicolor/128x128/apps/actioncraft.png", "usr/share/icons/hicolor/128x128/apps/actioncraft.png", "644"],
+    ["assets/icons/hicolor/256x256/apps/actioncraft.png", "usr/share/icons/hicolor/256x256/apps/actioncraft.png", "644"],
+    ["assets/icons/hicolor/512x512/apps/actioncraft.png", "usr/share/icons/hicolor/512x512/apps/actioncraft.png", "644"],
     ["README.md", "usr/share/doc/actioncraft/README.md", "644"],
     ["USER_MANUAL.md", "usr/share/doc/actioncraft/USER_MANUAL.md", "644"],
 ]
@@ -76,8 +82,13 @@ summary = "Articulated 5.5-inch action figure maker for 3D printing"
 assets = [
     { source = "target/release/actioncraft", dest = "/usr/bin/actioncraft", mode = "755" },
     { source = "packaging/linux/actioncraft.desktop", dest = "/usr/share/applications/actioncraft.desktop", mode = "644" },
-    { source = "packaging/icons/actioncraft-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/actioncraft.png", mode = "644" },
-    { source = "packaging/icons/actioncraft-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/actioncraft.png", mode = "644" },
+    { source = "assets/icons/hicolor/16x16/apps/actioncraft.png", dest = "/usr/share/icons/hicolor/16x16/apps/actioncraft.png", mode = "644" },
+    { source = "assets/icons/hicolor/32x32/apps/actioncraft.png", dest = "/usr/share/icons/hicolor/32x32/apps/actioncraft.png", mode = "644" },
+    { source = "assets/icons/hicolor/48x48/apps/actioncraft.png", dest = "/usr/share/icons/hicolor/48x48/apps/actioncraft.png", mode = "644" },
+    { source = "assets/icons/hicolor/64x64/apps/actioncraft.png", dest = "/usr/share/icons/hicolor/64x64/apps/actioncraft.png", mode = "644" },
+    { source = "assets/icons/hicolor/128x128/apps/actioncraft.png", dest = "/usr/share/icons/hicolor/128x128/apps/actioncraft.png", mode = "644" },
+    { source = "assets/icons/hicolor/256x256/apps/actioncraft.png", dest = "/usr/share/icons/hicolor/256x256/apps/actioncraft.png", mode = "644" },
+    { source = "assets/icons/hicolor/512x512/apps/actioncraft.png", dest = "/usr/share/icons/hicolor/512x512/apps/actioncraft.png", mode = "644" },
     { source = "README.md", dest = "/usr/share/doc/actioncraft/README.md", mode = "644", doc = true },
     { source = "USER_MANUAL.md", dest = "/usr/share/doc/actioncraft/USER_MANUAL.md", mode = "644", doc = true },
 ]

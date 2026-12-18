@@ -6,12 +6,13 @@
   <key>CFBundleDisplayName</key><string>ActionCraft</string>
   <key>CFBundleIdentifier</key><string>io.github.arrestis.actioncraft</string>
   <key>CFBundleExecutable</key><string>actioncraft</string>
-  <key>CFBundleIconFile</key><string>ActionCraft</string>
+  <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>@VERSION@</string>
   <key>CFBundleVersion</key><string>@VERSION@</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
-  <key>NSHighResolutionCapable</key><true/>
+  <!-- one bundle for both kinds of Mac: run natively on Apple Silicon, then Intel -->
+  <key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array>  <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
   <key>NSHumanReadableCopyright</key><string>GPL-3.0-or-later, ActionCraft contributors</string>
 </dict>

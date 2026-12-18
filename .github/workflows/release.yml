@@ -1,31 +1,30 @@
 name: Release
 
 # Push a version tag (git tag v1.2.3 && git push origin v1.2.3) and this workflow does the whole
-# release by itself, no manual script:
+# release by itself:
 #
-#   1. prepare    checks the tag matches Cargo.toml's version; creates the GitHub release (as a draft)
-#                 if it doesn't exist yet
-#   2. build jobs compile every target, package it, write a .sha256 for every file and FORCE-UPLOAD
-#                 everything to the release straight away (gh release upload --clobber): re-running a
-#                 job, re-running the workflow or re-pushing the tag replaces files with the same name
-#                 instead of failing. After each upload the job reads the release back and checks every
-#                 file is there with the new size.
-#   3. publish    rebuilds SHA256SUMS.txt from all .sha256 files and publishes the release
+#   1. prepare    checks the tag matches Cargo.toml's version, refuses to touch a release that is
+#                 already published and immutable, and clears an unpublished draft left by an earlier
+#                 attempt at the same tag (so the release is rebuilt cleanly, never duplicated)
+#   2. build jobs compile every target and package it; each job keeps its files as a workflow
+#                 artifact (release-* = required, extras-* = best effort)
+#   3. publish    (tags only) downloads every artifact into one staging folder, dist/, checks every
+#                 required file is there, writes a .sha256 per file and SHA256SUMS.txt, and publishes
+#                 the release with softprops/action-gh-release@v3 (fail_on_unmatched_files: true)
 #
-#   Windows 10/11  x86_64-pc-windows-msvc  i686-pc-windows-msvc  aarch64-pc-windows-msvc  -> .zip
-#   macOS          x86_64-apple-darwin     aarch64-apple-darwin                           -> .tar.gz
-#   macOS universal (lipo -create merges the two above)                                -> .tar.gz
-#   Linux (glibc)  x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu  -> .tar.gz + .deb + .rpm + .AppImage
-# Extras (best effort, never block the release): Windows .msi / -setup.exe / -portable.zip and macOS
-# .dmg (incl. universal) with Blender bundled, and an Arch PKGBUILD.
+#   Windows 10/11  x86_64 / i686 / aarch64-pc-windows-msvc                  -> .zip (+ .msi, setup .exe)
+#   macOS          x86_64 + aarch64-apple-darwin, both built on ONE macOS runner, merged with
+#                  lipo -create into a universal binary                     -> .tar.gz (+ .dmg, .app.zip)
+#   Linux (glibc)  x86_64 / aarch64-unknown-linux-gnu  -> .tar.gz + .deb + .rpm + .AppImage (+ PKGBUILD)
 #
-# Run it by hand (Actions -> Release -> Run workflow) to test everything without publishing:
-# the files are kept as workflow artifacts for 7 days instead.
+# Run it by hand (Actions -> Release -> Run workflow) to build and test everything without
+# publishing: the files stay as workflow artifacts for 7 days.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
+# publishing releases and uploading assets needs write access to the repository contents
 permissions:
   contents: write
 
@@ -36,71 +35,24 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Checksum + force-upload, shared by every job: `bash -c "$PUBLISH_ASSETS" publish <folder>`.
-  # Needs RELEASE_TAG (empty = test run: checksums only), GH_TOKEN and GH_REPO in the step's env.
-  PUBLISH_ASSETS: |
-    set -euo pipefail
-    shopt -s nullglob
-    cd "$1"
-    files=()
-    for f in *; do [[ -f "$f" && "$f" != *.sha256 ]] && files+=("$f"); done
-    (( ${#files[@]} )) || { echo "::error::nothing to publish in $1"; exit 1; }
-    for f in "${files[@]}"; do
-      # "<hash>  <file>", the format `sha256sum -c` reads (written by hand: no "*" from Git Bash)
-      if command -v sha256sum >/dev/null; then h="$(sha256sum "$f" | cut -d' ' -f1)"; else h="$(shasum -a 256 "$f" | cut -d' ' -f1)"; fi
-      printf '%s  %s\n' "$h" "$f" > "$f.sha256"
-      cat "$f.sha256"
-    done
-    if [[ -z "${RELEASE_TAG:-}" ]]; then echo "Test run: checksums written, nothing published."; exit 0; fi
-
-    # The prepare job made the release. A lookup can fail for a moment, so try again, and never create
-    # one here: that is how v0.7.3 got a second, empty draft (files could even be split across the two).
-    for attempt in 1 2 3 4 5 6; do
-      if gh release view "$RELEASE_TAG" >/dev/null; then break; fi
-      if [[ $attempt == 6 ]]; then echo "::error::release $RELEASE_TAG can't be found; re-run all jobs"; exit 1; fi
-      echo "release lookup failed (attempt $attempt), retrying in 10 s"; sleep 10
-    done
-
-    # force-upload: --clobber deletes an existing asset with the same name first, then uploads
-    all=()
-    for f in *; do [[ -f "$f" ]] && all+=("$f"); done
-    for attempt in 1 2 3; do
-      if gh release upload "$RELEASE_TAG" "${all[@]}" --clobber; then break; fi
-      if [[ $attempt == 3 ]]; then echo "::error::upload failed 3 times"; exit 1; fi
-      echo "upload failed (attempt $attempt), retrying in 20 s"; sleep 20
-    done
-
-    # read the release back: every file must be there, fully uploaded, with this run's size
-    listing="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[] | "\(.name)\t\(.size)\t\(.state)"')"
-    bad=0
-    for f in "${all[@]}"; do
-      size="$(wc -c < "$f" | tr -d ' ')"
-      line="$(awk -F'\t' -v n="$f" '$1 == n' <<<"$listing")"
-      if [[ "$line" == "$f"$'\t'"$size"$'\t'"uploaded" ]]; then
-        echo "ok  $f ($size bytes)"
-      else
-        echo "::error::$f was not replaced cleanly (release has '${line:-nothing}', this run made $size bytes)"
-        bad=1
-      fi
-    done
-    exit $bad
 
 jobs:
   prepare:
     name: Prepare release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
       prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Version from the tag and Cargo.toml
         id: v
         run: |
           set -euo pipefail
           cargo_version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == v* ]]; then
             tag="$GITHUB_REF_NAME"
             version="${tag#v}"
             if [[ "$version" != "$cargo_version" ]]; then
@@ -113,44 +65,37 @@ jobs:
           fi
           prerelease=false
           [[ "$version" == *-* ]] && prerelease=true   # e.g. 1.0.0-beta.1
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
           echo "Version $version, tag '${tag:-none (test run)}', prerelease $prerelease"
-      - name: Create the release if it doesn't exist
+      - name: Check the release can be (re)published
         if: steps.v.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.v.outputs.tag }}
-          VERSION: ${{ steps.v.outputs.version }}
         run: |
           set -euo pipefail
-          sed -e "s|{{VERSION}}|$VERSION|g" -e "s|{{TAG}}|$TAG|g" -e "s|{{REPO}}|$GITHUB_REPOSITORY|g" \
-            .github/release-notes.md > notes.md
-          # With "immutable releases" on (repository settings), a PUBLISHED release's tag and files are
-          # locked by GitHub and can't be overwritten: stop now with a clear message instead of failing
-          # later. Drafts (re-running jobs before publishing) can always be overwritten.
           state="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '"\(.draft) \(.immutable // false)"' 2>/dev/null || true)"
           if [[ "$state" == "false true" ]]; then
-            echo "::error::Release $TAG is published and immutable (Settings -> General -> Releases -> immutable releases), so GitHub won't let its files be replaced. Release a new version (bump Cargo.toml and push a new tag) instead."
+            echo "::error::Release $TAG is already published and immutable, so its files can't be replaced. Release a new version (bump Cargo.toml and push a new tag) instead."
             exit 1
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            # re-run or re-pushed tag: keep the release, refresh its text; the jobs overwrite its files
-            echo "Release $TAG exists: its files will be overwritten."
-            gh release edit "$TAG" --title "ActionCraft $TAG" --notes-file notes.md
-            exit 0
-          fi
-          pre=()
-          [[ "${{ steps.v.outputs.prerelease }}" == "true" ]] && pre=(--prerelease)
-          gh release create "$TAG" --draft --verify-tag --title "ActionCraft $TAG" \
-            --notes-file notes.md --generate-notes "${pre[@]}"
+          # an unpublished draft from an earlier, failed attempt at this tag: remove it (the tag stays)
+          # so the publish step makes one clean release instead of a second draft next to it
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id"); do
+            echo "Removing the unpublished draft release $id for $TAG (it is rebuilt by this run)"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+          done
 
   # ------------------------------------------------------------------------------------------ Windows
   windows:
     name: Windows ${{ matrix.arch }} (${{ matrix.target }})
     needs: prepare
     runs-on: windows-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -161,18 +106,16 @@ jobs:
           - { target: aarch64-pc-windows-msvc, arch: arm64 }
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      # the MSVC C runtime is linked statically (.cargo/config.toml): no Visual C++ redistributable needed
+      # the MSVC C runtime is linked statically (.cargo/config.toml): no Visual C++ redistributable
+      # needed; build.rs embeds assets/icon.ico into the .exe
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package the .zip
@@ -187,18 +130,14 @@ jobs:
           Copy-Item README.md, USER_MANUAL.md $stage
           Compress-Archive -Path $stage -DestinationPath "out/$name.zip" -CompressionLevel Optimal
           Get-ChildItem out
-      - name: Checksums and force-upload
-        shell: bash
-        run: bash -c "$PUBLISH_ASSETS" publish out
-      - name: Keep as a workflow artifact (test run)
-        if: env.RELEASE_TAG == ''
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
-          name: windows-${{ matrix.arch }}
-          path: out
+          name: release-windows-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
           retention-days: 7
 
-      # ---- extras: installers with Blender bundled (best effort)
+      # ---- extras: installers with Blender bundled (best effort, never block the release)
       - name: "Extras: install WiX (msi) and NSIS (exe installer)"
         continue-on-error: true
         shell: pwsh
@@ -206,7 +145,7 @@ jobs:
           dotnet tool install --global wix --version 5.0.2
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
       - name: "Extras: cache the Blender download"
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: dist/cache
           key: blender-4.5-windows-${{ matrix.arch }}
@@ -219,143 +158,111 @@ jobs:
           New-Item -ItemType Directory -Force extras | Out-Null
           Move-Item dist/*-portable.zip, dist/*.msi, dist/*-setup.exe extras -ErrorAction SilentlyContinue
           if (-not (Get-ChildItem extras)) { throw "no installers were made" }
-      - name: "Extras: checksums and force-upload"
+      - uses: actions/upload-artifact@v6
         if: steps.extras.outcome == 'success'
         continue-on-error: true
-        shell: bash
-        run: bash -c "$PUBLISH_ASSETS" publish extras
-
-  # -------------------------------------------------------------------------------------------- macOS
-  macos:
-    name: macOS ${{ matrix.arch }} (${{ matrix.target }})
-    needs: prepare
-    runs-on: macos-latest    # Apple Silicon runner; the Intel build is cross-compiled
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: aarch64-apple-darwin, arch: arm64, core: true }
-          - { target: x86_64-apple-darwin, arch: x64, core: true }
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-      - name: Build
-        if: matrix.core
-        run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package the .tar.gz
-        if: matrix.core
-        run: |
-          set -euo pipefail
-          name="ActionCraft-v$VERSION-macos-${{ matrix.arch }}"
-          mkdir -p "pkg/$name" out
-          cp "target/${{ matrix.target }}/release/actioncraft" "pkg/$name/actioncraft"
-          # ad-hoc signature: Apple Silicon refuses to run unsigned code (not notarised)
-          codesign --force --sign - "pkg/$name/actioncraft"
-          cp LICENSE README.md USER_MANUAL.md "pkg/$name/"
-          tar -C pkg -czf "out/$name.tar.gz" "$name"
-          lipo -info "pkg/$name/actioncraft"
-          ls -l out
-      - name: Checksums and force-upload
-        if: matrix.core
-        run: bash -c "$PUBLISH_ASSETS" publish out
-      - name: Keep as a workflow artifact (test run)
-        if: matrix.core && env.RELEASE_TAG == ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-${{ matrix.arch }}
-          path: out
+          name: extras-windows-${{ matrix.arch }}
+          path: extras/*
           retention-days: 7
 
-      # ---- extras: .dmg / -app.zip with Blender bundled (best effort)
-      - name: "Extras: cache the Blender download"
-        uses: actions/cache@v4
-        with:
-          path: dist/cache
-          key: blender-4.5-macos-${{ matrix.arch }}
-      - name: "Extras: build the .dmg"
-        id: extras
-        continue-on-error: true
-        env:
-          BUNDLE_BLENDER: "1"
-        run: |
-          set -euo pipefail
-          bash scripts/build.sh ${{ matrix.target }}
-          mkdir -p extras
-          mv dist/*.dmg dist/*-app.zip extras/
-      - name: "Extras: checksums and force-upload"
-        if: steps.extras.outcome == 'success'
-        continue-on-error: true
-        run: bash -c "$PUBLISH_ASSETS" publish extras
-
-  # -------------------------------------------------------------------------------------------- macOS universal
-  macos-universal:
-    name: macOS universal (lipo)
+  # -------------------------------------------------------------------------------------------- macOS
+  # One Apple Silicon runner builds both CPUs (the Intel slice is cross-compiled), merges them into a
+  # universal binary and packages all three: one macOS runner instead of three, so a release no
+  # longer stalls waiting for scarce macOS capacity.
+  macos:
+    name: macOS (x86_64 + aarch64 + universal)
     needs: prepare
     runs-on: macos-latest
+    timeout-minutes: 90
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+      # optional Developer ID signing; without these secrets every binary is ad-hoc signed
+      MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-apple-darwin, aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          key: universal
-      - name: Build the Intel and Apple Silicon slices
+          key: macos-both
+      - name: Build both architectures
         run: |
           set -euo pipefail
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
           cargo build --release --locked --target aarch64-apple-darwin
-      - name: Merge with lipo -create and verify with lipo -info
+      - name: Merge into a universal binary and verify both slices
         run: |
           set -euo pipefail
-          mkdir -p pkg out
-          cp "target/x86_64-apple-darwin/release/actioncraft" "$RUNNER_TEMP/intel-actioncraft"
-          cp "target/aarch64-apple-darwin/release/actioncraft" "$RUNNER_TEMP/arm64-actioncraft"
-          lipo -create -output "$RUNNER_TEMP/ActionCraft-universal" "$RUNNER_TEMP/intel-actioncraft" "$RUNNER_TEMP/arm64-actioncraft"
-          lipo -info "$RUNNER_TEMP/ActionCraft-universal"
-          codesign --force --sign - "$RUNNER_TEMP/ActionCraft-universal"
-          name="ActionCraft-v$VERSION-macos-universal"
-          mkdir -p "pkg/$name"
-          cp "$RUNNER_TEMP/ActionCraft-universal" "pkg/$name/actioncraft"
-          # check the signed file that ships, not just the merge: both CPUs inside, signature valid
-          lipo -info "pkg/$name/actioncraft"
-          lipo "pkg/$name/actioncraft" -verify_arch x86_64 arm64
-          codesign --verify --strict "pkg/$name/actioncraft"
-          cp LICENSE README.md USER_MANUAL.md "pkg/$name/"
-          tar -C pkg -czf "out/$name.tar.gz" "$name"
+          mkdir -p target/universal/release
+          lipo -create -output target/universal/release/actioncraft \
+            target/x86_64-apple-darwin/release/actioncraft target/aarch64-apple-darwin/release/actioncraft
+          lipo -info target/universal/release/actioncraft
+          file target/universal/release/actioncraft
+          lipo target/universal/release/actioncraft -verify_arch x86_64 arm64
+          file target/universal/release/actioncraft | grep -q x86_64
+          file target/universal/release/actioncraft | grep -q arm64
+      - name: Signing identity (Developer ID if configured, otherwise ad-hoc)
+        run: |
+          set -euo pipefail
+          if [[ -n "$MACOS_SIGN_IDENTITY" && -n "$MACOS_CERT_P12" ]]; then
+            kc="$RUNNER_TEMP/sign.keychain-db"
+            security create-keychain -p ci "$kc"
+            security set-keychain-settings "$kc"
+            security unlock-keychain -p ci "$kc"
+            echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k ci "$kc"
+            security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+            echo "SIGN_ID=$MACOS_SIGN_IDENTITY" >> "$GITHUB_ENV"
+            echo "Signing with the Developer ID identity"
+          else
+            # Apple Silicon refuses to run unsigned code; an ad-hoc signature is enough (not notarised)
+            echo "SIGN_ID=-" >> "$GITHUB_ENV"
+            echo "No signing secrets: ad-hoc signing"
+          fi
+      - name: Package the .tar.gz files (x64, arm64, universal)
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for pair in "x64:target/x86_64-apple-darwin/release/actioncraft" \
+                      "arm64:target/aarch64-apple-darwin/release/actioncraft" \
+                      "universal:target/universal/release/actioncraft"; do
+            label="${pair%%:*}"; bin="${pair#*:}"
+            name="ActionCraft-v$VERSION-macos-$label"
+            mkdir -p "pkg/$name"
+            cp "$bin" "pkg/$name/actioncraft"
+            if [[ "$SIGN_ID" == "-" ]]; then
+              codesign --force --sign - "pkg/$name/actioncraft"
+            else
+              codesign --force --options runtime --timestamp --sign "$SIGN_ID" "pkg/$name/actioncraft"
+            fi
+            codesign --verify --strict "pkg/$name/actioncraft"
+            lipo -info "pkg/$name/actioncraft"
+            cp LICENSE README.md USER_MANUAL.md "pkg/$name/"
+            tar -C pkg -czf "out/$name.tar.gz" "$name"
+          done
+          # the shipped universal file still holds both CPUs after signing
+          lipo "pkg/ActionCraft-v$VERSION-macos-universal/actioncraft" -verify_arch x86_64 arm64
           ls -l out
-      - name: Checksums and force-upload
-        run: bash -c "$PUBLISH_ASSETS" publish out
-      - name: Keep as a workflow artifact (test run)
-        if: env.RELEASE_TAG == ''
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
-          name: macos-universal
-          path: out
+          name: release-macos
+          path: out/*
+          if-no-files-found: error
           retention-days: 7
 
-      # ---- extras: one .app holding both CPU builds (and both Blenders), best effort
+      # ---- extras: .dmg / -app.zip with Blender bundled and assets/icon.icns (best effort)
       - name: "Extras: cache the Blender downloads"
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: dist/cache
-          key: blender-4.5-macos-universal
-      - name: "Extras: build the universal .dmg"
+          key: blender-4.5-macos-both
+      - name: "Extras: build the .dmg files (universal, Apple Silicon, Intel)"
         id: extras
         continue-on-error: true
         env:
@@ -363,22 +270,28 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build.sh universal-apple-darwin
+          bash scripts/build.sh aarch64-apple-darwin
+          bash scripts/build.sh x86_64-apple-darwin
           mkdir -p extras
           mv dist/*.dmg dist/*-app.zip extras/
-      - name: "Extras: checksums and force-upload"
+          ls -l extras
+      - uses: actions/upload-artifact@v6
         if: steps.extras.outcome == 'success'
         continue-on-error: true
-        run: bash -c "$PUBLISH_ASSETS" publish extras
+        with:
+          name: extras-macos
+          path: extras/*
+          retention-days: 7
 
   # -------------------------------------------------------------------------------------------- Linux
   # Dynamically linked glibc builds, made on Ubuntu 22.04 (glibc 2.35) so they run on that and every
-  # newer distribution: Ubuntu 22.04+, Debian 12+, Fedora 36+, Mint 21+, openSUSE Leap 15.5+/Tumbleweed,
-  # Arch. The window's OpenGL/EGL, Wayland and X11 libraries come from the user's system at run time
-  # (that is what makes the graphics drivers work), so the .deb/.rpm list them as dependencies.
+  # newer distribution. The window's OpenGL/EGL, Wayland and X11 libraries come from the user's system
+  # at run time (that is what makes the graphics drivers work), so the .deb/.rpm list them.
   linux:
     name: Linux ${{ matrix.arch }} (${{ matrix.target }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -387,13 +300,10 @@ jobs:
           - { target: aarch64-unknown-linux-gnu, arch: arm64, runner: ubuntu-22.04-arm, appimage_arch: aarch64 }
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
       TARGET: ${{ matrix.target }}
       NAME: ActionCraft-v${{ needs.prepare.outputs.version }}-linux-${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: System libraries (build + packaging + test launch)
         run: |
           sudo apt-get update
@@ -421,12 +331,14 @@ jobs:
           file target/release/actioncraft
           echo "glibc symbols needed:"; objdump -T target/release/actioncraft | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -3
 
-      - name: Portable .tar.gz (program, licence, docs, desktop entry, icon)
+      - name: Portable .tar.gz (program, licence, docs, desktop entry, icons)
         run: |
           set -euo pipefail
           mkdir -p "pkg/$NAME" out
           install -m755 target/release/actioncraft "pkg/$NAME/actioncraft"
-          cp LICENSE README.md USER_MANUAL.md packaging/linux/actioncraft.desktop packaging/icons/actioncraft.png "pkg/$NAME/"
+          cp LICENSE README.md USER_MANUAL.md packaging/linux/actioncraft.desktop "pkg/$NAME/"
+          cp assets/icons/hicolor/256x256/apps/actioncraft.png "pkg/$NAME/actioncraft.png"
+          cp -r assets/icons "pkg/$NAME/icons"
           tar -C pkg --owner=0 --group=0 -czf "out/$NAME.tar.gz" "$NAME"
 
       - name: Blender 4.5 LTS for the installers (x64 only; Blender makes no Linux ARM64 build)
@@ -479,9 +391,10 @@ jobs:
           rm -rf "$app"
           install -Dm755 target/release/actioncraft "$app/usr/bin/actioncraft"
           install -Dm644 packaging/linux/actioncraft.desktop "$app/usr/share/applications/actioncraft.desktop"
-          install -Dm644 packaging/icons/actioncraft-256.png "$app/usr/share/icons/hicolor/256x256/apps/actioncraft.png"
+          mkdir -p "$app/usr/share/icons"
+          cp -r assets/icons/hicolor "$app/usr/share/icons/"
           cp packaging/linux/actioncraft.desktop "$app/actioncraft.desktop"
-          cp packaging/icons/actioncraft-256.png "$app/actioncraft.png"
+          cp assets/icons/hicolor/256x256/apps/actioncraft.png "$app/actioncraft.png"
           ln -sf usr/bin/actioncraft "$app/AppRun"
           if [ -n "$BLENDER_DIR" ]; then mkdir -p "$app/usr/lib/actioncraft"; cp -a "$BLENDER_DIR" "$app/usr/lib/actioncraft/blender"; fi
           desktop-file-validate "$app/actioncraft.desktop" || echo "::warning::desktop-file-validate reported problems"
@@ -506,66 +419,87 @@ jobs:
           test -s launch-test.png && echo "window opened and drew a picture"
       - name: Keep the test-launch picture
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: linux-${{ matrix.arch }}-launch-test
           path: launch-test.png
           if-no-files-found: ignore
           retention-days: 7
-
-      - name: Checksums and force-upload
-        run: bash -c "$PUBLISH_ASSETS" publish out
-      - name: Keep as a workflow artifact (test run)
-        if: env.RELEASE_TAG == ''
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
-          name: linux-${{ matrix.arch }}
-          path: out
+          name: release-linux-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
           retention-days: 7
 
   # ------------------------------------------------------------------------------------------ Publish
   publish:
     name: Publish release
-    needs: [prepare, windows, macos, macos-universal, linux]
+    needs: [prepare, windows, macos, linux]
+    # tags only, and only when every required build succeeded
     if: >-
-      ${{ !cancelled() && needs.prepare.outputs.tag != '' &&
+      ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.prepare.outputs.tag != '' &&
           needs.windows.result == 'success' && needs.macos.result == 'success' &&
-          needs.macos-universal.result == 'success' &&
           needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - name: Check every required file was uploaded
+      - uses: actions/checkout@v6
+      - name: Collect the required files into dist/
+        uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Collect the extras (installers, .dmg) into dist/
+        uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: extras-*
+          path: dist
+          merge-multiple: true
+      - name: Check every required file is staged
         run: |
           set -euo pipefail
-          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
-          echo "$assets"
+          ls -l dist
           missing=0
-          for f in windows-x64.zip windows-x86.zip windows-arm64.zip macos-x64.tar.gz macos-arm64.tar.gz \
-                   macos-universal.tar.gz \
+          for f in windows-x64.zip windows-x86.zip windows-arm64.zip \
+                   macos-x64.tar.gz macos-arm64.tar.gz macos-universal.tar.gz \
                    linux-x64.tar.gz linux-x64.deb linux-x64.rpm linux-x64.AppImage \
                    linux-arm64.tar.gz linux-arm64.deb linux-arm64.rpm linux-arm64.AppImage; do
-            name="ActionCraft-v$VERSION-$f"
-            grep -qxF "$name" <<<"$assets" || { echo "::error::missing $name"; missing=1; }
-            grep -qxF "$name.sha256" <<<"$assets" || { echo "::error::missing $name.sha256"; missing=1; }
+            [ -s "dist/ActionCraft-v$VERSION-$f" ] || { echo "::error::missing ActionCraft-v$VERSION-$f"; missing=1; }
           done
+          [ -s dist/PKGBUILD ] || { echo "::error::missing PKGBUILD"; missing=1; }
           exit $missing
-      - name: SHA256SUMS.txt for every file in the release (overwritten on every run)
+      - name: Checksums (.sha256 per file and SHA256SUMS.txt)
         run: |
           set -euo pipefail
-          gh release download "$TAG" --pattern '*.sha256' --dir sums --clobber
-          cat sums/*.sha256 | sort -k2 > SHA256SUMS.txt
+          cd dist
+          rm -f ./*.sha256 SHA256SUMS.txt
+          for f in *; do
+            [ -f "$f" ] || continue
+            sha256sum "$f" | sed 's/ \*/  /' > "$f.sha256"
+          done
+          cat ./*.sha256 | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release upload "$TAG" SHA256SUMS.txt --clobber
-      - name: Publish
+      - name: Release notes
         run: |
-          if [ "${{ needs.prepare.outputs.prerelease }}" = "true" ]; then
-            gh release edit "$TAG" --draft=false --prerelease
-          else
-            gh release edit "$TAG" --draft=false --latest
-          fi
-          echo "Published: https://github.com/$GH_REPO/releases/tag/$TAG"
+          sed -e "s|{{VERSION}}|$VERSION|g" -e "s|{{TAG}}|$TAG|g" -e "s|{{REPO}}|$GITHUB_REPOSITORY|g" \
+            .github/release-notes.md > "$RUNNER_TEMP/notes.md"
+      - name: Publish the release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: ActionCraft ${{ needs.prepare.outputs.tag }}
+          body_path: ${{ runner.temp }}/notes.md
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.prepare.outputs.prerelease == 'true' && 'false' || 'true' }}
+          files: |
+            dist/*
+          fail_on_unmatched_files: true
+          overwrite_files: true

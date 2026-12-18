@@ -261,7 +261,7 @@ impl App {
         for m in &list {
             let tex = self.thumb(ui.ctx(), m);
             let chosen = self.joint_template.as_deref() == Some(m.id.as_str());
-            ui.horizontal(|ui| {
+            let row = ui.horizontal(|ui| {
                 match tex {
                     Some(t) => {
                         ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(40.0, 40.0)));
@@ -278,11 +278,35 @@ impl App {
                     ui.label(RichText::new(format!("{} · {} · {:.1} mm wide · {}", m.motion, if m.mode == "single" { "auto cutter" } else { "own cutter" }, m.width_mm, if m.has_insert { "with insert" } else { "no insert" })).size(11.0).color(Color32::from_gray(150)));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("🗑").on_hover_text("Delete this template").clicked() {
-                        delete = Some(m.clone());
+                    if ui.small_button("🗑").on_hover_text("Delete this template (asks first)").clicked() {
+                        self.mouse.pending = Some(crate::mouse_ui::PendingDelete::Template(m.clone()));
                     }
                 });
             });
+            // click to select (the Delete key then acts on it), right-click for the menu
+            let r = row.response.interact(egui::Sense::click());
+            if r.clicked() {
+                self.mouse.focus = crate::mouse_ui::DeleteFocus::Template(m.id.clone());
+            }
+            r.context_menu(|ui| {
+                ui.label(RichText::new(&m.name).strong());
+                ui.separator();
+                if ui.button(if chosen { "Stop using this template" } else { "Use for new joints" }).clicked() {
+                    self.joint_template = if chosen { None } else { Some(m.id.clone()) };
+                    self.joint_template_exact = m.size_mode == "exact";
+                    ui.close_menu();
+                }
+                if ui.button("Open its folder").clicked() {
+                    let _ = crate::references::open_folder(&m.dir());
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button(RichText::new("🗑 Delete…").color(Color32::from_rgb(255, 120, 110))).clicked() {
+                    self.mouse.pending = Some(crate::mouse_ui::PendingDelete::Template(m.clone()));
+                    ui.close_menu();
+                }
+            });
+            let _ = &mut delete;
         }
         if self.joint_template.is_some() {
             ui.horizontal(|ui| {
@@ -833,7 +857,7 @@ impl App {
         }
         let mut open = true;
         let mut apply: Option<LearnedItem> = None;
-        let mut remove: Option<LearnedItem> = None;
+        let remove: Option<LearnedItem> = None; // deletions go through the confirmation box (mouse_ui)
         let mut view: Option<LearnedItem> = None;
         let mut pick = false;
         egui::Window::new("Import & Learn from 3D Model").open(&mut open).default_width(460.0).default_height(560.0).show(ctx, |ui| {
@@ -868,7 +892,9 @@ impl App {
             let items = self.learn.items.clone();
             egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
                 for item in &items {
-                    ui.group(|ui| {
+                    let focused = self.mouse.focus == crate::mouse_ui::DeleteFocus::Learned(item.id.clone());
+                    let frame = egui::Frame::group(ui.style()).stroke(if focused { egui::Stroke::new(1.5_f32, ACCENT) } else { ui.style().visuals.widgets.noninteractive.bg_stroke });
+                    let g = frame.show(ui, |ui| {
                         ui.horizontal(|ui| {
                             if let Some(t) = self.learned_thumb(ctx, item) {
                                 ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(64.0, 64.0)));
@@ -912,11 +938,37 @@ impl App {
                                         self.learn.rename = Some((item.id.clone(), item.name.clone()));
                                     }
                                     if ui.small_button("Delete").clicked() {
-                                        remove = Some(item.clone());
+                                        self.mouse.pending = Some(crate::mouse_ui::PendingDelete::Learned(item.clone()));
                                     }
                                 });
                             });
                         });
+                    });
+                    // click to select (the Delete key then acts on it), right-click for the menu
+                    let r = g.response.interact(egui::Sense::click());
+                    if r.clicked() {
+                        self.mouse.focus = crate::mouse_ui::DeleteFocus::Learned(item.id.clone());
+                    }
+                    r.context_menu(|ui| {
+                        ui.label(RichText::new(&item.name).strong());
+                        ui.separator();
+                        if ui.button("Open (view in 3D)").clicked() {
+                            view = Some(item.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("Apply Learned Style to Current Figure").clicked() {
+                            apply = Some(item.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("Rename…").clicked() {
+                            self.learn.rename = Some((item.id.clone(), item.name.clone()));
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button(RichText::new("🗑 Delete…").color(Color32::from_rgb(255, 120, 110))).clicked() {
+                            self.mouse.pending = Some(crate::mouse_ui::PendingDelete::Learned(item.clone()));
+                            ui.close_menu();
+                        }
                     });
                 }
             });

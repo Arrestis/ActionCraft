@@ -377,26 +377,39 @@ impl App {
             if ui.small_button("All off").clicked() {
                 self.suggestions.iter_mut().for_each(|s| s.enabled = false);
             }
-            if ui.small_button("Clear").clicked() {
+            if ui.small_button("Clear").on_hover_text("Remove every joint (Undo brings them back)").clicked() {
+                self.snapshot_edit();
                 self.suggestions.clear();
                 self.sugg_sel = None;
             }
             let on = self.suggestions.iter().filter(|s| s.enabled).count();
             ui.label(RichText::new(format!("{on} of {} on", self.suggestions.len())).color(Color32::from_gray(150)));
         });
+        let mut menu_action: Option<(usize, crate::mouse_ui::JointAction)> = None;
         egui::ScrollArea::vertical().id_salt("sugg").max_height(230.0).show(ui, |ui| {
             for i in 0..self.suggestions.len() {
                 let s = &mut self.suggestions[i];
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut s.enabled, "");
                     crate::icons::joint_icon(ui, s.kind, 22.0, anatomy::joint_color(s.kind));
-                    if ui.selectable_label(self.sugg_sel == Some(i), s.name()).clicked() {
+                    let r = ui.selectable_label(self.sugg_sel == Some(i), s.name()).on_hover_text("Click to edit · right-click for more (snap, mirror, duplicate, delete…)");
+                    if r.clicked() {
                         self.sugg_sel = if self.sugg_sel == Some(i) { None } else { Some(i) };
+                        self.mouse.focus = crate::mouse_ui::DeleteFocus::Scene;
                     }
+                    let (name, en) = (s.name(), s.enabled);
+                    r.context_menu(|ui| {
+                        if let Some(a) = crate::mouse_ui::joint_menu(ui, &name, en) {
+                            menu_action = Some((i, a));
+                        }
+                    });
                     ui.label(RichText::new(s.kind.label()).size(11.0).color(Color32::from_gray(160)));
                 });
             }
         });
+        if let Some((i, a)) = menu_action {
+            self.joint_action(i, a);
+        }
         if let Some(i) = self.sugg_sel.filter(|&i| i < self.suggestions.len()) {
             self.joint_editor(ui, i);
         }

@@ -79,15 +79,9 @@ build_target() {
 }
 
 make_icns() {
-  local out="$1" set
-  set="$(mktemp -d)/ActionCraft.iconset"
-  mkdir -p "$set"
-  for s in 16 32 128 256 512; do
-    cp "packaging/icons/actioncraft-$s.png" "$set/icon_${s}x${s}.png"
-    d=$((s * 2))
-    cp "packaging/icons/actioncraft-$d.png" "$set/icon_${s}x${s}@2x.png" 2>/dev/null || cp "packaging/icons/actioncraft-1024.png" "$set/icon_${s}x${s}@2x.png"
-  done
-  iconutil -c icns "$set" -o "$out"
+  # assets/icon.icns (16-1024 px, Retina and non-Retina) is made from assets/icon.png by
+  # `cargo test write_icons -- --ignored`; Info.plist names it (CFBundleIconFile = icon)
+  cp assets/icon.icns "$1"
 }
 
 mac_package() {
@@ -97,7 +91,7 @@ mac_package() {
   rm -rf "$stage" && mkdir -p "$stage/ActionCraft.app/Contents/MacOS" "$stage/ActionCraft.app/Contents/Resources"
   cp "$bin" "$stage/ActionCraft.app/Contents/MacOS/actioncraft"
   sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$stage/ActionCraft.app/Contents/Info.plist"
-  make_icns "$stage/ActionCraft.app/Contents/Resources/ActionCraft.icns"
+  make_icns "$stage/ActionCraft.app/Contents/Resources/icon.icns"
   if [ "${BUNDLE_BLENDER:-0}" = "1" ] || [ -n "${BLENDER_APP:-}" ]; then
     local res="$stage/ActionCraft.app/Contents/Resources/blender"
     case "$label" in
@@ -134,7 +128,8 @@ linux_package() {
   # portable .tar.gz (Blender in ./blender next to the program)
   local stage="$DIST/$name"
   rm -rf "$stage" && mkdir -p "$stage"
-  cp "$bin" packaging/linux/actioncraft.desktop packaging/icons/actioncraft.png LICENSE README.md USER_MANUAL.md "$stage/"
+  cp "$bin" packaging/linux/actioncraft.desktop LICENSE README.md USER_MANUAL.md "$stage/"
+  cp assets/icons/hicolor/256x256/apps/actioncraft.png "$stage/actioncraft.png"
   if [ -n "$bdir" ]; then cp -a "$bdir" "$stage/blender"; blender_notice "$stage/blender"; fi
   # "-portable" keeps it apart from the release's program-only ...-linux-<arch>-musl.tar.gz archives
   tar -C "$DIST" -czf "$DIST/$name-portable.tar.gz" "$name"
@@ -170,8 +165,8 @@ linux_package() {
   fi
   cp packaging/linux/actioncraft.desktop "$appdir/actioncraft.desktop"
   cp packaging/linux/actioncraft.desktop "$appdir/usr/share/applications/"
-  cp packaging/icons/actioncraft-256.png "$appdir/actioncraft.png"
-  cp packaging/icons/actioncraft-256.png "$appdir/usr/share/icons/hicolor/256x256/apps/actioncraft.png"
+  cp assets/icons/hicolor/256x256/apps/actioncraft.png "$appdir/actioncraft.png"
+  cp -r assets/icons/hicolor "$appdir/usr/share/icons/"
   ln -sf usr/bin/actioncraft "$appdir/AppRun"
   local tool="$DIST/appimagetool-$arch.AppImage"
   if [ ! -x "$tool" ]; then
@@ -191,10 +186,11 @@ case "$TARGET" in
   universal-apple-darwin)
     build_target aarch64-apple-darwin
     build_target x86_64-apple-darwin
-    mkdir -p target/universal-apple-darwin/release
-    lipo -create -output target/universal-apple-darwin/release/actioncraft \
-      target/aarch64-apple-darwin/release/actioncraft target/x86_64-apple-darwin/release/actioncraft
-    mac_package target/universal-apple-darwin/release/actioncraft universal
+    mkdir -p target/universal/release
+    lipo -create -output target/universal/release/actioncraft \
+      target/x86_64-apple-darwin/release/actioncraft target/aarch64-apple-darwin/release/actioncraft
+    lipo target/universal/release/actioncraft -verify_arch x86_64 arm64
+    mac_package target/universal/release/actioncraft universal
     ;;
   aarch64-apple-darwin)
     build_target "$TARGET"; mac_package "target/$TARGET/release/actioncraft" apple-silicon ;;
