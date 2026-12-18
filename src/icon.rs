@@ -147,6 +147,39 @@ pub fn icns_bytes() -> Vec<u8> {
 #[cfg(test)]
 pub const HICOLOR_SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
 
+/// Recolour the warm, coloured background (paper, ground) to silver grey, keeping its texture and
+/// shading; the grey figure and its ink lines (no colour) are left as they are. Returns the picture.
+#[cfg(test)]
+pub fn silver_background(img: &mut image::RgbaImage) -> image::RgbaImage {
+    // darker silver (#909398) at the background's own average brightness
+    let silver = [144.0f32, 147.0, 152.0];
+    let luma = |p: &image::Rgba<u8>| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
+    let sat = |p: &image::Rgba<u8>| {
+        let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
+        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+        if mx < 1.0 { 0.0 } else { (mx - mn) / mx }
+    };
+    // the background's typical brightness: the median over clearly coloured pixels
+    let mut bg: Vec<f32> = img.pixels().filter(|p| sat(p) > 0.35).map(luma).collect();
+    bg.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let bg_luma = bg.get(bg.len() / 2).copied().unwrap_or(100.0);
+    for p in img.pixels_mut() {
+        // how much of this pixel is coloured background: none below 12% saturation, all above 30%
+        let w = ((sat(p) - 0.12) / 0.18).clamp(0.0, 1.0);
+        if w <= 0.0 {
+            continue;
+        }
+        let l = luma(p);
+        // keep the paper grain: brightness differences from the typical background, a little stronger
+        let shade = (l - bg_luma) * 1.15;
+        for k in 0..3 {
+            let grey = (silver[k] + shade).clamp(0.0, 255.0);
+            p[k] = (p[k] as f32 * (1.0 - w) + grey * w).round() as u8;
+        }
+    }
+    img.clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +190,10 @@ mod tests {
     #[ignore]
     fn write_icons() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        if std::env::var("ICON_SILVER").is_ok() {
+            silver_background(&mut image::open(assets.join("icon.png")).unwrap().to_rgba8()).save(assets.join("icon.png")).unwrap();
+            panic!("assets/icon.png now has a silver-grey background: run the test again (without ICON_SILVER)");
+        }
         if let Ok(src) = std::env::var("ICON_SOURCE") {
             // a new master: any picture, centre-cropped square, 1024 px PNG
             let img = image::open(&src).expect("ICON_SOURCE picture");

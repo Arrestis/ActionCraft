@@ -15,7 +15,7 @@ pub fn setup_style(ctx: &egui::Context) {
     ctx.style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(10.0, 5.0);
-        s.visuals.selection.bg_fill = Color32::from_rgb(200, 110, 30);
+        s.visuals.selection.bg_fill = Color32::from_rgb(132, 138, 150);
         s.visuals.selection.stroke.color = Color32::WHITE;
         s.visuals.widgets.hovered.bg_stroke.color = ACCENT;
         s.visuals.panel_fill = Color32::from_rgb(30, 32, 38);
@@ -581,7 +581,7 @@ impl App {
             let (lo, hi) = m.bounds();
             let x = lo[0] - 12.0;
             if let (Some(a), Some(b)) = (view.project([x, lo[1], 0.0]), view.project([x, hi[1], 0.0])) {
-                let col = Color32::from_rgb(255, 200, 120);
+                let col = Color32::from_rgb(205, 209, 216);
                 painter.line_segment([a.0, b.0], egui::Stroke::new(1.5_f32, col));
                 for p in [a.0, b.0] {
                     painter.line_segment([p - egui::vec2(5.0, 0.0), p + egui::vec2(5.0, 0.0)], egui::Stroke::new(1.5_f32, col));

@@ -1,8 +1,8 @@
-# Maintainer: ActionCraft contributors
+﻿# Maintainer: ActionCraft contributors
 # Arch Linux PKGBUILD template (builds from the tagged source on GitHub).
 # The release workflow fills in pkgver; to build locally:  makepkg -si
 pkgname=actioncraft
-pkgver=0.10.0
+pkgver=0.10.1
 pkgrel=1
 pkgdesc="Turn reference pictures into articulated, print-ready 5.5-inch (140 mm) action figures"
 arch=('x86_64' 'aarch64')

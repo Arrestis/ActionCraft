@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-pub const ACCENT: Color32 = Color32::from_rgb(255, 152, 56);
+/// Silver highlight: headings, the active step, selected tools and buttons.
+pub const ACCENT: Color32 = Color32::from_rgb(200, 204, 212);
 pub const OK: Color32 = Color32::from_rgb(110, 210, 120);
 pub const WARN: Color32 = Color32::from_rgb(240, 190, 80);
 pub const BAD: Color32 = Color32::from_rgb(235, 90, 80);

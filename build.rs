@@ -32,21 +32,25 @@ fn free_locked_exe() {
     let Ok(out) = std::env::var("OUT_DIR") else { return };
     // OUT_DIR = <target>/<profile>/build/<pkg>-<hash>/out
     let Some(dir) = std::path::Path::new(&out).ancestors().nth(3) else { return };
-    let exe = dir.join("actioncraft.exe");
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with("actioncraft.old-") && name.ends_with(".exe") {
-                let _ = std::fs::remove_file(e.path()); // fails quietly while it's still running
+    // the linker writes deps/actioncraft.exe and cargo hard-links it to <profile>/actioncraft.exe:
+    // a running copy locks both names, so both are checked
+    for d in [dir.to_path_buf(), dir.join("deps")] {
+        let exe = d.join("actioncraft.exe");
+        if let Ok(entries) = std::fs::read_dir(&d) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with("actioncraft.old-") && name.ends_with(".exe") {
+                    let _ = std::fs::remove_file(e.path()); // fails quietly while it's still running
+                }
             }
         }
-    }
-    if exe.exists() && std::fs::OpenOptions::new().write(true).open(&exe).is_err() {
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let aside = dir.join(format!("actioncraft.old-{stamp}.exe"));
-        match std::fs::rename(&exe, &aside) {
-            Ok(()) => println!("cargo:warning=ActionCraft was still open, so its old program file was moved aside to {}", aside.display()),
-            Err(e) => println!("cargo:warning=ActionCraft is still open and its program file couldn't be moved aside ({e}); close it and build again"),
+        if exe.exists() && std::fs::OpenOptions::new().write(true).open(&exe).is_err() {
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_nanos()).unwrap_or(0);
+            let aside = d.join(format!("actioncraft.old-{stamp}.exe"));
+            match std::fs::rename(&exe, &aside) {
+                Ok(()) => println!("cargo:warning=ActionCraft was still open, so its old program file was moved aside to {}", aside.display()),
+                Err(e) => println!("cargo:warning=ActionCraft is still open and its program file couldn't be moved aside ({e}); close it and build again"),
+            }
         }
     }
 }

@@ -15,6 +15,11 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time with **Find Blender…**.
 
+### What's new in 0.10.1
+- **Silver highlights:** the active step, selected buttons and tools, headings and the selected part are silver instead of orange (the window stays dark).
+- **Darker silver icon background** behind the figure, on every platform.
+- Builds also work while ActionCraft is left open from the same build folder.
+
 ### What's new in 0.10.0
 - **Arms-down anatomy detection:** figures standing with their arms hanging by their sides (touching or nearly touching sleeves, jackets, kilts or thighs) are now read correctly in **Auto** pose mode, not only when *Arms Down by Side* is chosen. The shoulder cut runs straight down the inside edge of the arm, from the top of the shoulder to the armpit, and arm joints are never pulled into the chest or hips.
 - **Interior shoulder containment:** the shoulder disc may move inwards for room while its cut stays on the arm seam; every joint keeps its 1.5 mm (resin) / 2.0 mm (filament) wall through its whole swing.
