@@ -1,3 +1,10 @@
+## What's new in v{{VERSION}}
+
+- **da Vinci Engine & Anatomy Info System (offline):** Vitruvian Man / 8-head canon and Gray's Anatomy landmarks, with Classical Adult, Heroic Action Figure and Stylized / Bulky presets.
+- **Live da Vinci Anatomy Guide in the Cut and Add Joints tabs:** target % height, actual % height, delta in mm and placement note for the selected cut or joint; **Snap to da Vinci Ratio** per cut / joint; **Apply da Vinci Guide to All**; synchronised 2D overlay lines in the 3D viewport and over full-resolution reference photos.
+- **Torso waist and across-the-shoulder mis-cuts fixed:** flat horizontal cuts in the deltoid / acromion band (78–85%) are blocked; shoulder cuts are vertical / angled axillary-to-acromion arm-socket planes; the torso clamshell stays continuous unless you explicitly enable the Diaphragm / Ab Crunch split (63–65%) or the Pelvic / Beltline split (58–60%). **Lock Torso / Fix Waist & Shoulder Cuts** repairs invalid flat cuts in one click.
+- **Blender bridge:** auto-split and the new `davinci` operation enforce the same torso and shoulder rules.
+
 ## Downloads — pick the file for your computer
 
 | Computer | File |

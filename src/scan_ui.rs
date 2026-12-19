@@ -185,6 +185,22 @@ impl App {
         };
         // locked (hand-placed) joints survive a re-scan; the scan only fills in the others
         let (mut fresh, n_locked) = merge_rescan(&self.suggestions, base.suggestions);
+        // blend with the classical anatomy canon (da Vinci / Gray's Anatomy): joints that landed outside
+        // their anatomical band are pulled towards it
+        let canon_notes = if self.steps.canon_blend {
+            let (lo, hi) = model.bounds();
+            crate::canon::blend(&mut fresh, lo, hi, self.steps.canon)
+        } else {
+            Vec::new()
+        };
+        // da Vinci Engine: torso policy (locked by default) and shoulder arm-socket planes
+        let (blo, bhi) = model.bounds();
+        let torso_notes = crate::canon::sync_torso_suggestions(&mut fresh, blo, bhi, self.steps.canon, self.steps.torso_split);
+        let guard_notes = crate::canon::guard_suggestions(&mut fresh, blo, bhi, self.steps.canon, self.steps.torso_split);
+        // remember where the scan put each joint, for "Reset to auto-detect"
+        for s in fresh.iter_mut().filter(|s| !s.locked) {
+            s.auto = Some((s.point, s.normal, s.kind));
+        }
         // size every new joint from the limb's own local width at that spot (across the limb axis)
         let (min_wall, clearance, fig_scale) = (self.settings().min_wall, self.settings().swivel, fig_scale(model));
         let mut thin = Vec::new();
@@ -204,6 +220,12 @@ impl App {
         }
         if n_locked > 0 {
             notes.push(format!("{n_locked} locked joint(s) kept where you put them."));
+        }
+        if !canon_notes.is_empty() {
+            notes.push(format!("{} joint(s) pulled towards the {} canon ({}).", canon_notes.len(), self.steps.canon.label(), canon_notes.join("; ")));
+        }
+        if !torso_notes.is_empty() || !guard_notes.is_empty() {
+            notes.push(format!("da Vinci guard: {}", torso_notes.iter().chain(guard_notes.iter()).cloned().collect::<Vec<_>>().join("; ")));
         }
         if !contained.is_empty() {
             notes.push(format!("{} joint(s) moved or shrunk to stay inside the figure.", contained.len()));
@@ -226,7 +248,7 @@ impl App {
         let msg = notes.join(" ");
         self.scan_status = Some(msg.clone());
         self.good(msg);
-        if self.tab != Tab::Cut && self.tab != Tab::Joints {
+        if matches!(self.tab, Tab::Pics | Tab::Sculpt) {
             self.tab = Tab::Cut;
         }
     }
@@ -297,6 +319,12 @@ impl App {
             })
             .collect();
         let Some(model) = &self.model else { return };
+        // da Vinci guard always runs before anything is cut / jointed
+        let (glo, ghi) = model.bounds();
+        let gcx = (glo[0] + ghi[0]) * 0.5;
+        let (gpreset, gmode) = (self.steps.canon, self.steps.torso_split);
+        let mut guard_notes = crate::canon::guard_suggestions(&mut self.suggestions, glo, ghi, gpreset, gmode);
+        guard_notes.extend(crate::canon::guard_manual_cuts(&mut self.manual_cuts, glo, ghi, gpreset, gmode, gcx));
         let plan = plan_cuts_and_joints(model, &self.suggestions, self.settings(), self.rom_relief, &self.templates, &self.manual_cuts);
         if plan.built.is_empty() {
             self.warn("None of the suggested cuts passed through the model. Scan again or move the markers.");
@@ -312,6 +340,9 @@ impl App {
         let mut msg = format!("Made {} cuts", plan.built.len());
         if !plan.skipped.is_empty() {
             msg += &format!(" ({} skipped: {})", plan.skipped.len(), plan.skipped.join(", "));
+        }
+        if !guard_notes.is_empty() {
+            msg += &format!(" · da Vinci guard: {}", guard_notes.join("; "));
         }
         if joints {
             if self.blender_ready() {
@@ -386,6 +417,8 @@ impl App {
             ui.label(RichText::new(format!("{on} of {} on", self.suggestions.len())).color(Color32::from_gray(150)));
         });
         let mut menu_action: Option<(usize, crate::mouse_ui::JointAction)> = None;
+        let mut snap_request: Option<usize> = None;
+        let guide_bounds = self.model.as_ref().map(|m| m.bounds());
         egui::ScrollArea::vertical().id_salt("sugg").max_height(230.0).show(ui, |ui| {
             for i in 0..self.suggestions.len() {
                 let s = &mut self.suggestions[i];
@@ -403,10 +436,28 @@ impl App {
                             menu_action = Some((i, a));
                         }
                     });
+                    let guide_lm = crate::canon::DaVinciLandmark::of_region(s.region);
+                    let can_snap = guide_lm.is_some() && guide_bounds.is_some();
+                    let tip = match guide_lm {
+                        Some(lm) => format!("Snap {} to the da Vinci {} ratio", s.name(), lm.short()),
+                        None => format!("{} sits between table lines (no direct da Vinci landmark)", s.name()),
+                    };
+                    if ui.add_enabled(can_snap, egui::Button::new("📐").small()).on_hover_text(tip).clicked() {
+                        snap_request = Some(i);
+                    }
                     ui.label(RichText::new(s.kind.label()).size(11.0).color(Color32::from_gray(160)));
                 });
             }
         });
+        if let Some(i) = snap_request {
+            match self.davinci_snap_item(crate::xform::SelItem::Cut(i)) {
+                Some(note) => {
+                    self.after_joint_edit(i);
+                    self.good(note);
+                }
+                None => self.warn("This joint has no direct da Vinci landmark to snap to."),
+            }
+        }
         if let Some((i, a)) = menu_action {
             self.joint_action(i, a);
         }
@@ -935,7 +986,7 @@ impl App {
 
     /// Gizmo handles on the selected joint, and the swing-arc ghost (range of motion) for joints that bend.
     pub fn draw_joint_overlays(&self, p: &egui::Painter, view: &crate::render::View) {
-        if !matches!(self.tab, Tab::Cut | Tab::Joints) {
+        if !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) {
             return;
         }
         for (i, s) in self.suggestions.iter().enumerate() {
@@ -962,7 +1013,7 @@ impl App {
         s.locked = true;
         self.suggestions.push(s);
         self.sugg_sel = Some(self.suggestions.len() - 1);
-        if self.tab != Tab::Cut && self.tab != Tab::Joints {
+        if matches!(self.tab, Tab::Pics | Tab::Sculpt) {
             self.tab = Tab::Joints;
         }
         self.info("Added a hand-placed joint: drag its handles in the view, then 'Snap to limb centre'.");
@@ -1053,7 +1104,7 @@ impl App {
     /// X-ray / cutaway section controls for checking peg-to-socket gaps, walls and pin lines.
     pub fn section_ui(&mut self, ui: &mut egui::Ui) {
         section(ui, "🔎 Fit check: X-ray & cutaway");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.section_on, "Cutaway section view");
             if ui.selectable_label(self.shading == crate::render::Shading::XRay, "X-Ray").clicked() {
                 self.shading = if self.shading == crate::render::Shading::XRay { crate::render::Shading::Solid } else { crate::render::Shading::XRay };
@@ -1103,6 +1154,11 @@ pub fn plan_cuts_and_joints(model: &Model, suggestions: &[anatomy::Suggestion], 
     let fscale = ((hi[1] - lo[1]) / FIGURE_HEIGHT_MM).clamp(0.3, 3.0);
     let mut plan = Plan { model: Model::default(), built: Vec::new(), skipped: Vec::new(), kinds: Vec::new(), joints: Vec::new() };
     for s in order {
+        // its cut line was deleted (joint kept unlinked): it can only join parts that are already separate
+        if s.cut_removed && s.parts.is_none() {
+            plan.skipped.push(format!("{} (its cut line was removed)", s.name()));
+            continue;
+        }
         // the cut is worked out from the joint itself: its pivot point and direction (plus any manual offset)
         let (cp, cn) = s.cut_plane();
         let (ti, ci) = if let Some((pa, pc)) = &s.parts {
@@ -1131,13 +1187,19 @@ pub fn plan_cuts_and_joints(model: &Model, suggestions: &[anatomy::Suggestion], 
         // tolerance offset for the sockets: the profile's hinge or swivel gap, held inside the material's
         // range (Resin 0.15-0.30 mm, Filament 0.25-0.45 mm)
         let (c_lo, c_hi) = (st.clearance_min.min(st.clearance_max), st.clearance_max.max(st.clearance_min));
-        let clearance = (if s.kind.is_hinge() || s.kind == JointKind::TBar { st.hinge } else { st.swivel }).clamp(c_lo, c_hi);
+        // ball sockets: the middle of the material's range (resin ~0.23 mm, filament 0.35 mm), never under 0.20
+        let clearance = if s.kind == JointKind::Ball {
+            ((c_lo + c_hi) * 0.5).max(0.20).min(c_hi)
+        } else {
+            (if s.kind.is_hinge() || s.kind == JointKind::TBar { st.hinge } else { st.swivel }).clamp(c_lo, c_hi)
+        };
+        let barbell = s.kind == JointKind::Ball && s.source.contains("barbell");
         plan.kinds.push((model.parts[ci].name.clone(), s.kind));
         plan.built.push(s.name());
         plan.joints.push(json!({
             "label": s.name(),
             // a double-jointed clevis kneecap is a double-pin knee round an armoured patella block
-            "kind": if anatomy::kneecap_active(s) == anatomy::KneecapStyle::DoubleClevis { JointKind::DoublePin.bridge_name() } else { s.kind.bridge_name() },
+            "kind": if barbell { "barbell" } else if anatomy::kneecap_active(s) == anatomy::KneecapStyle::DoubleClevis { JointKind::DoublePin.bridge_name() } else { s.kind.bridge_name() },
             "part_a": model.parts[ti].name.replace(' ', "_"),
             "part_b": model.parts[ci].name.replace(' ', "_"),
             // (a shoulder's disc sits where the containment check put it, which may be inside the
@@ -1268,7 +1330,7 @@ mod tests {
             // elbows bend only; biceps twist; shoulders bend and twist; the neck bends and swings sideways
             assert!(j("Elbow L")["rom"].is_array() && j("Elbow L")["rom2"].is_null());
             assert!(j("Bicep L")["rom"].is_null() && j("Bicep L")["rom2"].is_null());
-            assert!(j("Waist / Torso")["rom"].is_null() && j("Waist / Torso")["rom2"][1].as_f64().unwrap() >= 30.0);
+            assert!(j("Waist / Pelvis")["rom"].is_null() && j("Waist / Pelvis")["rom2"][1].as_f64().unwrap() >= 30.0);
             assert!(j("Shoulder L")["rom"].is_array() && j("Shoulder L")["rom2"].is_array());
             assert!(j("Neck / Head")["rom"].is_array() && j("Neck / Head")["rom2"].is_array());
             assert!(j("Hip / Pelvis L")["rom2"].is_array());

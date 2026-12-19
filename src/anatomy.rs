@@ -24,6 +24,10 @@ pub use crate::articulation::*;
 // Skeletal knowledge base: joint positions from the figure's own bones (wrist from three clues).
 pub use crate::skeleton::*;
 
+// da Vinci Engine & Anatomy Info System (offline proportion table, torso / shoulder guard).
+#[allow(unused_imports)]
+pub use crate::canon::*;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Region {
     Neck,
@@ -33,6 +37,8 @@ pub enum Region {
     Bicep,
     Elbow,
     Wrist,
+    /// Explicit lower-ribcage / diaphragm ab-crunch split (da Vinci 63–65%).
+    Diaphragm,
     Waist,
     Hip,
     Thigh,
@@ -43,13 +49,14 @@ pub enum Region {
 
 impl Region {
     /// Cut order: from the body outwards, so each cut lands on the right piece.
-    pub const ORDER: [Region; 12] = [
+    pub const ORDER: [Region; 13] = [
         Region::NeckBase,
         Region::Neck,
         Region::Shoulder,
         Region::Bicep,
         Region::Elbow,
         Region::Wrist,
+        Region::Diaphragm,
         Region::Waist,
         Region::Hip,
         Region::Thigh,
@@ -65,7 +72,8 @@ impl Region {
             Region::Bicep => "Bicep",
             Region::Elbow => "Elbow",
             Region::Wrist => "Wrist",
-            Region::Waist => "Waist / Torso",
+            Region::Diaphragm => "Diaphragm / Ab Crunch",
+            Region::Waist => "Waist / Pelvis",
             Region::Hip => "Hip / Pelvis",
             Region::Thigh => "Upper Thigh",
             Region::Knee => "Knee",
@@ -76,7 +84,7 @@ impl Region {
     /// Character Options–style joint for each spot.
     pub fn joint(self) -> JointKind {
         match self {
-            Region::Bicep | Region::Boot | Region::Waist | Region::Thigh | Region::NeckBase => JointKind::Peg,
+            Region::Bicep | Region::Boot | Region::Diaphragm | Region::Waist | Region::Thigh | Region::NeckBase => JointKind::Peg,
             Region::Neck => JointKind::Ball,
             Region::Elbow | Region::Knee => JointKind::DoublePin,
             Region::Ankle => JointKind::Hinge,
@@ -92,7 +100,7 @@ impl Region {
             Region::Elbow | Region::Knee => (4.5, 6.5),
             Region::Bicep | Region::Thigh | Region::Boot => (4.0, 6.0),
             Region::Shoulder | Region::Neck | Region::NeckBase => (5.5, 8.0),
-            Region::Waist => (5.5, 8.0),
+            Region::Diaphragm | Region::Waist => (5.5, 8.0),
             Region::Hip => (6.5, 9.0),
         }
     }
@@ -183,6 +191,10 @@ pub struct Suggestion {
     pub rom3: [f32; 2],
     /// Pop-in (Hero Hack) socket: chamfered entry lip, no glue.
     pub snap_fit: bool,
+    /// Where the scanner first put it (point, direction, kind), for "Reset to auto-detect".
+    pub auto: Option<(V3, V3, JointKind)>,
+    /// Its cut line was deleted but the joint kept (unlinked): no new cut is made for it.
+    pub cut_removed: bool,
 }
 
 impl Suggestion {
@@ -224,6 +236,8 @@ impl Suggestion {
             hard_stop: true,
             rom3: [0.0, 0.0],
             snap_fit: false,
+            auto: None,
+            cut_removed: false,
         };
         s.rom = s.default_rom();
         s.rom2 = s.default_rom2();
@@ -241,7 +255,7 @@ impl Suggestion {
             // round flat-plane swivels (biceps, thighs, boots) turn freely by shape, so their twist is only
             // checked when asked for; the waist twist is checked (chest armour, belts and coats catch there)
             JointKind::Peg => match self.region {
-                Region::Waist => [-45.0, 45.0],
+                Region::Diaphragm | Region::Waist => [-45.0, 45.0],
                 _ => [0.0, 0.0],
             },
             JointKind::TBar => [-10.0, 60.0],
@@ -631,6 +645,8 @@ pub fn seam_region(child_name: &str) -> Option<(Region, JointKind)> {
         (Region::Knee, Region::Knee.joint())
     } else if has("foot") || has("ankle") || has("boot") {
         (Region::Ankle, Region::Ankle.joint())
+    } else if has("diaphragm") || has("abdomen") || has("ab crunch") || has("ab_crunch") {
+        (Region::Diaphragm, Region::Diaphragm.joint())
     } else if has("torso") || has("pelvis") || has("waist") || has("chest") {
         (Region::Waist, Region::Waist.joint())
     } else {

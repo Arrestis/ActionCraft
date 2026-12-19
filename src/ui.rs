@@ -1,5 +1,5 @@
 //! Window layout: top bar with the Resin/Filament toggle and Blender status,
-//! the five workflow step buttons, the scene panel, the 3D viewport and the
+//! the five guided workflow step buttons, the scene panel, the 3D viewport and the
 //! `--screenshot` capture.
 
 use crate::app::*;
@@ -108,13 +108,31 @@ impl eframe::App for App {
         }
         self.top_bar(ctx);
         self.status_bar(ctx);
-        egui::SidePanel::left("tools").resizable(true).default_width(340.0).min_width(290.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
-                Tab::Pics => self.tab_pics(ui),
-                Tab::Sculpt => self.tab_sculpt(ui),
-                Tab::Cut => self.tab_separate(ui),
-                Tab::Joints => self.tab_place_joints(ui),
-                Tab::Test => self.tab_test(ui),
+        egui::SidePanel::left("tools").resizable(true).default_width(340.0).min_width(290.0).max_width(370.0).show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                self.subpage_bar(ui);
+                match self.tab {
+                    Tab::Pics => {
+                        self.step1_presets(ui);
+                        self.tab_pics(ui)
+                    }
+                    Tab::Sculpt => self.tab_sculpt(ui),
+                    Tab::Cut => {
+                        self.davinci_guide_ui(ui);
+                        ui.separator();
+                        self.cut_lines_panel(ui);
+                        self.ai_panel(ui);
+                        ui.separator();
+                        self.tab_separate(ui)
+                    }
+                    Tab::Joints => {
+                        self.davinci_guide_ui(ui);
+                        ui.separator();
+                        self.tab_place_joints(ui)
+                    }
+                    Tab::Check => self.tab_check(ui),
+                    Tab::Test => self.tab_test(ui),
+                }
             });
         });
         egui::SidePanel::right("scene").resizable(true).default_width(260.0).min_width(230.0).show(ctx, |ui| self.scene_panel(ui));
@@ -126,6 +144,7 @@ impl eframe::App for App {
         self.template_window(ctx);
         self.learn_window(ctx);
         self.mouse_windows(ctx);
+        self.steps_windows(ctx);
         self.handle_screenshot(ctx);
     }
 }
@@ -140,8 +159,10 @@ impl App {
                 ui.separator();
                 ui.label(RichText::new("Print with:").strong());
                 let before = self.material;
-                ui.selectable_value(&mut self.material, Material::Resin, RichText::new("💧 Resin").size(15.0));
-                ui.selectable_value(&mut self.material, Material::Filament, RichText::new("🔥 Filament").size(15.0));
+                ui.selectable_value(&mut self.material, Material::Resin, RichText::new("💧 Resin").size(15.0))
+                    .on_hover_text("Resin profile: gap 0.15–0.30 mm · swivel 0.20 mm · hinge 0.25 mm · 1.5 mm pin holes · walls ≥ 1.5 mm");
+                ui.selectable_value(&mut self.material, Material::Filament, RichText::new("🔥 Filament").size(15.0))
+                    .on_hover_text("Filament profile: gap 0.25–0.45 mm · swivel 0.30 mm · hinge 0.35 mm · minimum walls 1.6–2.0 mm");
                 if before != self.material {
                     let s = self.settings().clone();
                     self.info(format!("{:?} profile: gaps {:.2}–{:.2} mm, swivel {:.2} mm, hinge {:.2} mm", self.material, s.clearance_min, s.clearance_max, s.swivel, s.hinge));
@@ -184,7 +205,7 @@ impl App {
                     let (text, col) = match &self.blender_state {
                         BlenderState::NotFound => ("Blender not found".to_string(), BAD),
                         BlenderState::Starting => ("Connecting to Blender…".to_string(), WARN),
-                        BlenderState::Connected(v) => (format!("Blender {v} connected"), OK),
+                        BlenderState::Connected(v) => (format!("Blender Ready ({v})"), OK),
                         BlenderState::Failed(_) => ("Blender failed to start".to_string(), BAD),
                     };
                     let tip = match (&self.blender_state, &self.blender_path) {
@@ -202,21 +223,8 @@ impl App {
             });
         });
         egui::TopBottomPanel::top("steps").exact_height(50.0).show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                let w = ((ui.available_width() - 4.0 * 30.0) / 5.0).clamp(120.0, 230.0);
-                for (i, (tab, icon, name)) in TABS.iter().enumerate() {
-                    if i > 0 {
-                        ui.label(RichText::new("›").size(18.0).color(Color32::from_gray(110)));
-                    }
-                    let active = self.tab == *tab;
-                    let text = RichText::new(format!("{icon}  {name}")).size(15.0).strong().color(if active { Color32::BLACK } else { Color32::from_gray(225) });
-                    let btn = egui::Button::new(text).fill(if active { ACCENT } else { Color32::from_rgb(46, 50, 60) }).corner_radius(8.0);
-                    if ui.add_sized([w, 34.0], btn).clicked() {
-                        self.tab = *tab;
-                        self.brush_on = false;
-                    }
-                }
-            });
+            // the five guided steps (step 5 holds Test & Export and Check Clearances, switched in the left panel)
+            ui.horizontal_centered(|ui| self.steps_bar(ui));
         });
     }
 
@@ -238,7 +246,12 @@ impl App {
                     (0, None) => what.clone(),
                     _ => format!("{what} (waiting)"),
                 };
-                work.push((label, t.elapsed().as_secs_f32(), None));
+                // "Building joint 3 of 15 …" → a real progress bar
+                let frac = if i == 0 { step.as_deref().and_then(crate::steps_ui::step_fraction) } else { None };
+                work.push((label, t.elapsed().as_secs_f32(), frac));
+            }
+            if let Some(t) = &self.steps.ai_task {
+                work.push(("AI vision: finding the joints".into(), t.started.elapsed().as_secs_f32(), None));
             }
         }
         if let Some((name, t, _, _)) = &self.loading {
@@ -270,6 +283,16 @@ impl App {
                         None => egui::ProgressBar::new(((secs * 0.35).sin() * 0.5 + 0.5).clamp(0.05, 0.95)).animate(true),
                     };
                     ui.add_sized([150.0, 14.0], bar);
+                    let blender_busy = self.bridge.as_ref().map(|b| b.busy > 0).unwrap_or(false);
+                    if (blender_busy || self.steps.ai_task.is_some()) && ui.small_button("✖ Cancel").on_hover_text("Stop what's running now (the figure is left as it was)").clicked() {
+                        if let Some(b) = &self.bridge {
+                            b.cancel_current();
+                        }
+                        if let Some(t) = self.steps.ai_task.take() {
+                            t.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                            self.steps.ai_note = "AI request cancelled; the offline result is kept.".into();
+                        }
+                    }
                     ui.separator();
                 }
                 if let Some((c, msg)) = self.log.last() {
@@ -446,8 +469,15 @@ impl App {
         let view = self.cam.view(rect);
         self.brush_hover = None;
         let hover = resp.hover_pos().or(resp.interact_pointer_pos());
+        // Place Ball Joint tool: the click places a ball joint instead of selecting
+        let ball_click = self.steps.place_ball && resp.clicked() && !drawing;
+        if ball_click {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                self.place_ball_at(&view, pos);
+            }
+        }
         if let (Some(pos), Some(model)) = (hover, &self.model) {
-            if !drawing && (sculpting || (resp.clicked() && !ghost_clicked)) {
+            if !drawing && !ball_click && (sculpting || (resp.clicked() && !ghost_clicked)) {
                 let xfs = render::part_transforms(model, self.explode);
                 let (o, d) = view.ray(pos);
                 // rest pose: ray-cast the model directly (no copy) so brushes stay responsive on big meshes
@@ -507,8 +537,21 @@ impl App {
         let painter = ui.painter_at(rect);
         let cut_plane = (self.tab == Tab::Cut && self.oneoff_open).then_some((self.cut_point, self.cut_normal));
         let joint_marker = if self.tab == Tab::Joints { self.selected.and_then(|s| self.joint_list().into_iter().find(|j| j.1 == s)).map(|j| j.2) } else { None };
-        let opts = DrawOptions { shading: self.shading, explode: self.explode, selected: self.selected, highlight: self.collisions.clone(), cut_plane, joint_marker, brush: self.brush_hover, ghosts: vec![], section: self.section_plane(), smooth: self.smooth_shading, sheet: false };
-        let drawn = render::draw_scene(&painter, &self.cam, rect, self.model.as_ref(), &opts);
+        let ghost = if matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) { self.steps.ghost } else { 0.0 };
+        let opts = DrawOptions { shading: self.shading, explode: self.explode, selected: self.selected, highlight: self.collisions.clone(), cut_plane, joint_marker, brush: self.brush_hover, ghosts: vec![], section: self.section_plane(), smooth: self.smooth_shading, sheet: false, ghost };
+        let drawn = if self.steps.backdrop {
+            // backdrop + grid first, then the reference photo, then the model on top of it
+            let bg = DrawOptions { ghosts: vec![], highlight: vec![], ..opts.clone() };
+            render::draw_scene(&painter, &self.cam, rect, None, &bg);
+            let ctx = ui.ctx().clone();
+            self.draw_guides(&painter, &view, rect, &ctx);
+            render::draw_scene(&painter, &self.cam, rect, self.model.as_ref(), &DrawOptions { sheet: true, ..opts })
+        } else {
+            let n = render::draw_scene(&painter, &self.cam, rect, self.model.as_ref(), &opts);
+            let ctx = ui.ctx().clone();
+            self.draw_guides(&painter, &view, rect, &ctx);
+            n
+        };
         self.draw_joint_overlays(&painter, &view);
         if !self.draw.active {
             self.draw_xform_overlays(&painter, &view);
@@ -537,7 +580,7 @@ impl App {
         // second row: transform gizmos and the Draw Cut Line / Lasso tool
         let bar2 = egui::Rect::from_min_size(rect.left_top() + egui::vec2(10.0, 40.0), egui::vec2(rect.width() - 20.0, 28.0));
         let mut row = ui.new_child(egui::UiBuilder::new().max_rect(bar2).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        row.label(RichText::new("Tools").color(Color32::from_gray(150)));
+        // (no caption: the row is full of tools)
         for (m, label, tip) in [
             (crate::xform::Mode::Move, "Move", "Move gizmo (W)"),
             (crate::xform::Mode::Rotate, "⟲ Rotate", "Rotate gizmo (E)"),
@@ -556,6 +599,7 @@ impl App {
                 self.tab = Tab::Cut;
             }
         }
+        self.edit_toolbar(&mut row);
         // third row: mouse navigation and editing (Orbit / Pan, Frame Selected, Undo, Redo, Delete)
         let bar3 = egui::Rect::from_min_size(rect.left_top() + egui::vec2(10.0, 70.0), egui::vec2(rect.width() - 20.0, 26.0));
         let mut row3 = ui.new_child(egui::UiBuilder::new().max_rect(bar3).layout(egui::Layout::left_to_right(egui::Align::Center)));

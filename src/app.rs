@@ -37,22 +37,18 @@ pub struct ProjectFile {
     pub joint_template: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Pics,
     Sculpt,
     Cut,
     Joints,
+    /// Step 5, second page: Check Clearances
+    Check,
+    /// Step 5: Test & Export
     Test,
 }
-
-pub const TABS: [(Tab, &str, &str); 5] = [
-    (Tab::Pics, "📷", "1. Pics to 3D"),
-    (Tab::Sculpt, "✏", "2. Sculpt & Fix"),
-    (Tab::Cut, "✂", "3. Cut"),
-    (Tab::Joints, "🔩", "4. Add Joints"),
-    (Tab::Test, "✔", "5. Test & Export"),
-];
+// The five guided steps and their pages are in steps_ui::STEPS.
 
 #[derive(Clone, PartialEq)]
 pub enum BlenderState {
@@ -75,18 +71,22 @@ pub struct CutPreset {
     pub paired: bool,
 }
 
-/// Anatomical cut planes for a 140 mm figure (scaled to the model's height).
-pub const CUT_PRESETS: [CutPreset; 11] = [
-    CutPreset { name: "Neck", y: 111.0, x: 0.0, normal: [0.0, 1.0, 0.0], paired: false },
-    CutPreset { name: "Shoulders", y: 104.0, x: 17.0, normal: [1.0, 0.0, 0.0], paired: true },
+/// Anatomical cut planes for a 140 mm figure, following the da Vinci Engine heights (scaled to the
+/// model's height). The legacy "Waist / Torso" flat cut is gone: torso splits are explicit
+/// Diaphragm / Ab Crunch (64%) or Pelvic / Beltline (59%) choices in the da Vinci Anatomy Guide, and
+/// the shoulder preset is a vertical / angled axillary-to-acromion arm-socket plane.
+pub const CUT_PRESETS: [CutPreset; 12] = [
+    CutPreset { name: "Neck", y: 121.5, x: 0.0, normal: [0.0, 1.0, 0.0], paired: false },
+    CutPreset { name: "Shoulders (arm socket)", y: 114.8, x: 17.0, normal: [0.985, -0.18, 0.0], paired: true },
     CutPreset { name: "Biceps", y: 96.0, x: 21.0, normal: [0.0, -1.0, 0.0], paired: true },
-    CutPreset { name: "Elbows", y: 84.0, x: 22.0, normal: [0.0, -1.0, 0.0], paired: true },
-    CutPreset { name: "Wrists", y: 63.0, x: 23.0, normal: [0.0, -1.0, 0.0], paired: true },
-    CutPreset { name: "Waist / Torso", y: 80.0, x: 0.0, normal: [0.0, -1.0, 0.0], paired: false },
-    CutPreset { name: "Pelvis / Hips", y: 70.0, x: 6.5, normal: [0.0, -1.0, 0.0], paired: true },
+    CutPreset { name: "Diaphragm / Ab Crunch", y: 89.6, x: 0.0, normal: [0.0, -1.0, 0.0], paired: false },
+    CutPreset { name: "Elbows", y: 88.2, x: 22.0, normal: [0.0, -1.0, 0.0], paired: true },
+    CutPreset { name: "Wrists", y: 67.2, x: 23.0, normal: [0.0, -1.0, 0.0], paired: true },
+    CutPreset { name: "Pelvis / Beltline", y: 82.6, x: 0.0, normal: [0.0, -1.0, 0.0], paired: false },
+    CutPreset { name: "Hip balls", y: 71.4, x: 6.5, normal: [0.0, -1.0, 0.0], paired: true },
     CutPreset { name: "Upper Thighs", y: 58.0, x: 6.3, normal: [0.0, -1.0, 0.0], paired: true },
-    CutPreset { name: "Knees", y: 38.0, x: 6.0, normal: [0.0, -1.0, 0.0], paired: true },
-    CutPreset { name: "Ankles / Boots", y: 8.0, x: 6.0, normal: [0.0, -1.0, 0.0], paired: true },
+    CutPreset { name: "Knees", y: 39.2, x: 6.0, normal: [0.0, -1.0, 0.0], paired: true },
+    CutPreset { name: "Ankles / Rockers", y: 8.05, x: 6.0, normal: [0.0, -1.0, 0.0], paired: true },
     CutPreset { name: "Custom", y: 70.0, x: 0.0, normal: [0.0, 1.0, 0.0], paired: false },
 ];
 
@@ -242,6 +242,8 @@ pub struct App {
     pub sheet_ranges: Vec<String>,
     /// Delete key, right-click menus, mouse toolbar, joint / cut-plane undo.
     pub mouse: crate::mouse_ui::MouseState,
+    /// The five-step workflow: presets, canon, cut-line plan, clearances, AI assistant, export checks.
+    pub steps: crate::steps_ui::StepsState,
 }
 
 impl App {
@@ -364,6 +366,7 @@ impl App {
             learn: Default::default(),
             sheet_ranges: Vec::new(),
             mouse: Default::default(),
+            steps: Default::default(),
         };
         app.outfit = app.config.outfit;
         app.brain_open = std::env::args().any(|a| a == "--ai-brain");
@@ -390,9 +393,17 @@ impl App {
         {
             let args: Vec<String> = std::env::args().collect();
             if let Some(n) = args.iter().position(|a| a == "--tab").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<usize>().ok()) {
-                if let Some((t, _, _)) = TABS.get(n.saturating_sub(1)) {
-                    app.tab = *t;
+                // --tab 1-5: the five guided steps
+                if let Some((_, _, pages)) = crate::steps_ui::STEPS.get(n.saturating_sub(1)) {
+                    app.tab = pages[0].0;
                 }
+            }
+            if let Some(m) = args.iter().position(|a| a == "--torso-split").and_then(|i| args.get(i + 1)) {
+                app.steps.torso_split = match m.to_ascii_lowercase().as_str() {
+                    "diaphragm" | "ab-crunch" | "abcrunch" => crate::canon::TorsoSplit::Diaphragm,
+                    "beltline" | "pelvis" | "pelvic" => crate::canon::TorsoSplit::Beltline,
+                    _ => crate::canon::TorsoSplit::Locked,
+                };
             }
             if args.iter().any(|a| a == "--auto-split") {
                 let mut fig = mesh::test_figure();
@@ -920,13 +931,41 @@ impl App {
     }
 
     pub fn do_cut(&mut self) {
-        let Some(model) = &self.model else { return };
+        let Some(mut model) = self.model.clone() else { return };
         let custom = self.cut_preset == CUT_PRESETS.len() - 1;
+        let preset_name = CUT_PRESETS[self.cut_preset].name;
         let mut planes = vec![(self.cut_point, self.cut_normal)];
         if CUT_PRESETS[self.cut_preset].paired && !custom {
             planes.push(([-self.cut_point[0], self.cut_point[1], self.cut_point[2]], [-self.cut_normal[0], self.cut_normal[1], self.cut_normal[2]]));
         }
-        let mut model = model.clone();
+        // da Vinci guard: block flat across-the-shoulder / improper waist cuts before they happen
+        let (lo, hi) = model.bounds();
+        let cx = (lo[0] + hi[0]) * 0.5;
+        let (canon_preset, torso_mode) = (self.steps.canon, self.steps.torso_split);
+        let mut guard_notes = Vec::new();
+        for (pt, n) in planes.iter_mut() {
+            let mut c = crate::xform::CutPlane {
+                name: preset_name.to_string(),
+                point: *pt,
+                normal: normalize(*n),
+                hinge_deg: 0.0,
+                reach: self.cut_reach,
+                enabled: true,
+                auto: false,
+                role: crate::xform::CutRole::General,
+            };
+            let notes = crate::canon::guard_manual_cuts(std::slice::from_mut(&mut c), lo, hi, canon_preset, torso_mode, cx);
+            if !c.enabled {
+                self.warn(format!(
+                    "da Vinci guard blocked this cut: {}. Enable the Diaphragm / Ab Crunch or Pelvic / Beltline split in the da Vinci Anatomy Guide first, or keep the torso locked.",
+                    notes.join("; ")
+                ));
+                return;
+            }
+            *pt = c.point;
+            *n = c.normal;
+            guard_notes.extend(notes);
+        }
         let mut made = 0;
         for (pt, n) in planes {
             let targets: Vec<usize> = match self.selected {
@@ -962,7 +1001,11 @@ impl App {
         self.manifold = Some(model.manifold_report());
         self.model = Some(model);
         self.selected = None;
-        self.good(format!("Cut made: {made} new part(s); cut faces are capped so every part stays closed"));
+        let mut msg = format!("Cut made: {made} new part(s); cut faces are capped so every part stays closed");
+        if !guard_notes.is_empty() {
+            msg += &format!(" · da Vinci guard: {}", guard_notes.join("; "));
+        }
+        self.good(msg);
     }
 
     pub fn build_joint(&mut self, joint: (usize, usize, V3, V3)) {
@@ -1123,8 +1166,17 @@ impl App {
         if per_part {
             let Some(dir) = rfd::FileDialog::new().set_title("Choose a folder for the part STLs").pick_folder() else { return };
             let (mut n, mut tin, mut tout) = (0, 0, 0);
-            for p in model.parts.iter().filter(|p| p.visible) {
-                let file = dir.join(format!("{base}_{}_{tag}.stl", p.name.replace(' ', "_").replace(['(', ')', '/'], "")));
+            // numbered in anatomical order (01_Head.stl, 02_Torso_Front.stl, 03_Upper_Arm_L.stl …)
+            let shown: Vec<&Part> = model.parts.iter().filter(|p| p.visible).collect();
+            let names: Vec<String> = shown.iter().map(|p| p.name.clone()).collect();
+            let numbered = crate::steps_ui::numbered_names(&names);
+            for (k, p) in shown.iter().enumerate() {
+                let p = *p;
+                let file = if self.steps.numbered {
+                    dir.join(numbered.iter().find(|x| x.0 == k).map(|x| x.1.clone()).unwrap_or_else(|| format!("{k:02}_part.stl")))
+                } else {
+                    dir.join(format!("{base}_{}_{tag}.stl", p.name.replace(' ', "_").replace(['(', ')', '/'], "")))
+                };
                 if mesh::save_stl(&[p], &file).is_ok() {
                     n += 1;
                     if let Ok((_, a, b)) = crate::formats::verify_written(&[p], &file) {

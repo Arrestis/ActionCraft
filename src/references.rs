@@ -4,7 +4,7 @@
 //! Pictures live in the user's own folder (ActionCraft/references next to the settings file); none
 //! are shipped with the app.
 
-use crate::app::{App, ACCENT};
+use crate::app::{App, ACCENT, OK};
 use eframe::egui::{self, Color32, RichText};
 use std::path::{Path, PathBuf};
 
@@ -36,20 +36,6 @@ pub struct RefViewer {
     pub landmark_rx: Option<std::sync::mpsc::Receiver<Result<Vec<((f32, f32), String)>, String>>>,
     pub landmark_note: String,
 }
-
-/// Where each standard landmark sits as a fraction of the figure's height above the ground —
-/// the same numbers the offline anatomy scanner reports (ankles 6% … head 100%).
-const HEIGHT_LINES: [(&str, f32); 9] = [
-    ("Head", 1.00),
-    ("Neck", 0.86),
-    ("Shoulders", 0.82),
-    ("Elbows", 0.63),
-    ("Waist", 0.61),
-    ("Hips", 0.51),
-    ("Wrists", 0.48),
-    ("Knees", 0.28),
-    ("Ankles", 0.06),
-];
 
 /// The folder ActionCraft reads reference pictures from.
 pub fn references_dir() -> PathBuf {
@@ -103,6 +89,15 @@ impl App {
         }
         let mut open = true;
         let mut reload = false;
+        // da Vinci Engine lines and the live reading of the selected cut / joint (synchronised with
+        // the Cut and Joint tabs), drawn at full resolution over the reference picture.
+        let guide_lines = crate::canon::table(self.steps.canon);
+        let guide_preset = self.steps.canon;
+        let guide_overlay = self.steps.davinci_overlay;
+        let selected_reading = self.selected_davinci_target().and_then(|(lm, y, _)| {
+            let (lo, hi) = self.model.as_ref()?.bounds();
+            crate::canon::evaluate(guide_preset, lo, hi, y, lm)
+        });
         // pick up the local Ollama reading when it finishes
         if let Some(rx) = self.refs.landmark_rx.take() {
             match rx.try_recv() {
@@ -197,9 +192,10 @@ impl App {
                     ui.label(RichText::new(format!("{} × {} px{note}", img.native[0], img.native[1])).size(11.5).color(Color32::from_gray(160)));
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut self.refs.height_lines, "📐 Height lines").on_hover_text(
-                        "Head 100%, neck 86%, shoulders 82%, elbows 63%, waist 61%, hips 51%, wrists 48%, knees 28%, ankles 6% — measured up from the bottom edge, so the figure should be standing on it.",
+                    ui.checkbox(&mut self.refs.height_lines, "📐 da Vinci guide lines").on_hover_text(
+                        "The built-in Vitruvian Man / 8-head canon and Gray's Anatomy lines: head top 100%, chin / neck 86–87.5%, shoulders 81–83%, diaphragm 63–65%, elbows 62–64%, pelvic / beltline 58–60%, hips 50–52%, wrists 47–49%, knees 27–29%, ankles 5–6.5%. Measured up from the bottom edge, so the figure should be standing on it.",
                     );
+                    ui.label(RichText::new(if guide_overlay { "overlay synced with Cut & Joint" } else { "overlay lines are off in the da Vinci Anatomy Guide" }).size(10.5).color(if guide_overlay { OK } else { Color32::from_gray(150) }));
                     let txt = if self.refs.reading { "🗣 Reading…" } else { "🗣 Read Joint Landmarks from Reference Photos" };
                     let cfg_on = self.config.vision.kind == crate::vision::HelperKind::Ollama && crate::vision::is_local(&self.config.vision.ollama_url);
                     let hint = if cfg_on {
@@ -238,13 +234,36 @@ impl App {
                     let resp = ui.add(egui::Image::new((img.tex.id(), size)));
                     let r = resp.rect;
                     let painter = ui.painter_at(r);
-                    if self.refs.height_lines {
+                    if self.refs.height_lines && guide_overlay {
                         let stroke = egui::Stroke::new(1.0f32, Color32::from_rgba_premultiplied(80, 200, 255, 160));
                         let ink = Color32::from_rgba_premultiplied(80, 200, 255, 235);
-                        for (name, frac) in HEIGHT_LINES {
-                            let y = r.bottom() - frac * r.height();
+                        // target band and actual height of the selected cut / joint (synchronised)
+                        if let Some(rd) = &selected_reading {
+                            let y_hi = r.bottom() - rd.target_hi * r.height();
+                            let y_lo = r.bottom() - rd.target_lo * r.height();
+                            let band = egui::Rect::from_min_max(egui::pos2(r.left(), y_hi.min(y_lo)), egui::pos2(r.right(), y_hi.max(y_lo)));
+                            painter.rect_filled(band, 0.0, Color32::from_rgba_unmultiplied(90, 220, 140, 38));
+                        }
+                        for l in &guide_lines {
+                            let y = r.bottom() - l.mid() * r.height();
+                            let is_sel = selected_reading.as_ref().map(|rd| rd.landmark == l.landmark.unwrap_or(crate::canon::DaVinciLandmark::HeadTop)).unwrap_or(false);
+                            let st = if is_sel { egui::Stroke::new(2.0f32, Color32::from_rgb(255, 215, 90)) } else { stroke };
+                            let c = if is_sel { Color32::from_rgb(255, 225, 120) } else { ink };
+                            painter.line_segment([egui::pos2(r.left(), y), egui::pos2(r.right(), y)], st);
+                            painter.text(egui::pos2(r.left() + 6.0, y - 2.0), egui::Align2::LEFT_BOTTOM, format!("{} {}", l.name, l.range_label()), egui::FontId::proportional(12.0), c);
+                        }
+                        if let Some(rd) = &selected_reading {
+                            let y = r.bottom() - rd.actual_pct * r.height();
+                            let c = if rd.in_range { Color32::from_rgb(110, 235, 140) } else { Color32::from_rgb(255, 195, 90) };
+                            painter.line_segment([egui::pos2(r.left(), y), egui::pos2(r.right(), y)], egui::Stroke::new(2.4f32, c));
+                            painter.text(egui::pos2(r.right() - 6.0, y - 3.0), egui::Align2::RIGHT_BOTTOM, format!("Actual {:.1}% · {} · {}", rd.actual_pct * 100.0, rd.delta_label(), rd.landmark.short()), egui::FontId::proportional(12.5), c);
+                        }
+                    } else if self.refs.height_lines {
+                        // lines switched off in the guide: still show the table so the reference is useful
+                        let stroke = egui::Stroke::new(1.0f32, Color32::from_rgba_premultiplied(150, 150, 150, 130));
+                        for l in &guide_lines {
+                            let y = r.bottom() - l.mid() * r.height();
                             painter.line_segment([egui::pos2(r.left(), y), egui::pos2(r.right(), y)], stroke);
-                            painter.text(egui::pos2(r.left() + 6.0, y - 2.0), egui::Align2::LEFT_BOTTOM, format!("{name} {:.0}%", frac * 100.0), egui::FontId::proportional(12.0), ink);
                         }
                     }
                     for (p, name) in &self.refs.landmarks {

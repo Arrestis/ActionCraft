@@ -136,7 +136,7 @@ pub const LANDMARKS: [Landmark; 8] = [
     // wrist swivel-peg just above the radiocarpal joint, on the styloid narrowing
     Landmark { region: Region::Elbow, name: "Humeroulnar / Elbow Hinge", surface: "end of the humerus: cubital fossa / olecranon", span: Span::ShoulderToWrist, window: (0.54, 0.58), keeps: "the hinge sits in the arm's own narrowing", rim: "elbow plate" },
     Landmark { region: Region::Wrist, name: "Radiocarpal / Wrist Swivel-Peg", surface: "distal radius / ulna styloid narrowing", span: Span::ShoulderToWrist, window: (0.95, 1.0), keeps: "sleeve cuffs stay on the forearm", rim: "gauntlet / sleeve cuff" },
-    Landmark { region: Region::Waist, name: "Thoracolumbar / Waist", surface: "narrowest waist indentation", span: Span::Height, window: (0.60, 0.62), keeps: "front/back clamshell torso", rim: "belt / cuirass rim" },
+    Landmark { region: Region::Waist, name: "Iliac Crest / Beltline", surface: "iliac crest / beltline", span: Span::Height, window: (0.58, 0.60), keeps: "front/back clamshell torso (split only when the user enables the Beltline split)", rim: "belt / cuirass rim" },
     Landmark { region: Region::Hip, name: "Acetabular / Hip & Pelvis", surface: "hip / inguinal crease", span: Span::Height, window: (0.50, 0.53), keeps: "front/back clamshell pelvis", rim: "skirt / robe / kilt hem" },
     Landmark { region: Region::Knee, name: "Tibiofemoral / Knee Hinge", surface: "patellar / popliteal pinch", span: Span::Height, window: (0.27, 0.29), keeps: "the hinge sits in the leg's own narrowing", rim: "knee plate" },
     Landmark { region: Region::Ankle, name: "Talocrural / Ankle", surface: "malleolar narrowing above the heel", span: Span::Height, window: (0.05, 0.07), keeps: "boot tops stay whole on the lower leg", rim: "boot top / greave" },
@@ -724,7 +724,7 @@ mod tests {
         let e = crate::skeleton::ELBOW_OF_ARM;
         assert!(w(Region::Elbow).0 <= e && w(Region::Elbow).1 >= e);
         assert!(w(Region::Wrist).0 < 1.0 && w(Region::Wrist).1 <= 1.0);
-        assert_eq!(w(Region::Waist), (0.60, 0.62));
+        assert_eq!(w(Region::Waist), (0.58, 0.60));
         assert_eq!(w(Region::Hip), (0.50, 0.53));
         assert_eq!(w(Region::Knee), (0.27, 0.29));
         assert_eq!(w(Region::Ankle), (0.05, 0.07));

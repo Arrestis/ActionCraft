@@ -19,6 +19,85 @@ from mathutils import Euler, Matrix, Vector
 
 FIGURE_MM = 140.0
 
+# ---------------------------------------------------------------- da Vinci Engine & Anatomy Info
+# Built-in, offline proportion table shared with the Rust GUI (src/canon.rs). Percentages are shares
+# of standing height measured from the floor (0%) to the head top (100%).
+DAVINCI_LANDMARKS = {
+    "HeadTop": {"label": "Head Top", "lo": 1.0, "hi": 1.0, "region": None},
+    "ChinNeck": {"label": "Chin / Neck Pivot (Atlanto-occipital)", "lo": 0.86, "hi": 0.875, "region": "Neck"},
+    "ShoulderPivot": {"label": "Shoulder Pivot (Glenohumeral)", "lo": 0.81, "hi": 0.83, "region": "Shoulder"},
+    "DiaphragmCut": {"label": "Lower Ribcage / Diaphragm Cut", "lo": 0.63, "hi": 0.65, "region": "Diaphragm"},
+    "ElbowHinge": {"label": "Elbow Hinge Axis", "lo": 0.62, "hi": 0.64, "region": "Elbow"},
+    "PelvicBeltline": {"label": "Pelvic / Waist Split (Iliac Crest / Beltline)", "lo": 0.58, "hi": 0.60, "region": "Waist"},
+    "HipBall": {"label": "Hip Ball Center (Acetabular / Greater Trochanter)", "lo": 0.50, "hi": 0.52, "region": "Hip"},
+    "WristJoint": {"label": "Wrist Joint Axis", "lo": 0.47, "hi": 0.49, "region": "Wrist"},
+    "KneeHinge": {"label": "Knee Hinge Axis (Tibiofemoral)", "lo": 0.27, "hi": 0.29, "region": "Knee"},
+    "AnkleRocker": {"label": "Ankle Rocker Axis (Talocrural)", "lo": 0.05, "hi": 0.065, "region": "Ankle"},
+}
+DAVINCI_PRESETS = {
+    "classical": {"label": "Classical Adult (7.5-8 Heads)", "widen": 0.0, "shoulder_width": 1.0},
+    "heroic": {"label": "Heroic Action Figure (~7.5-8 Heads, broader shoulders)", "widen": 0.0, "shoulder_width": 1.12},
+    "stylized": {"label": "Stylized / Bulky Outfit", "widen": 0.02, "shoulder_width": 1.08},
+}
+# A flat horizontal torso cut must never slice the deltoid / acromion in this band (78-85% of height).
+SHOULDER_ZONE = (0.78, 0.85)
+TORSO_SPLIT_LANDMARK = {"diaphragm": "DiaphragmCut", "beltline": "PelvicBeltline"}
+
+
+def davinci_window(region, preset="classical"):
+    """The (lo, hi) height window for a region / landmark under a da Vinci preset."""
+    spec = DAVINCI_PRESETS.get(preset, DAVINCI_PRESETS["classical"])
+    for key, lm in DAVINCI_LANDMARKS.items():
+        if lm["region"] == region or key == region:
+            widen = spec["widen"] if lm["region"] is not None else 0.0
+            return max(0.0, lm["lo"] - widen), min(1.0, lm["hi"] + widen)
+    return None
+
+
+def davinci_shoulder_socket(side):
+    """Vertical / angled axillary-to-acromion arm-socket plane normal in Blender axes (Z up)."""
+    s = -1.0 if side < 0 else 1.0
+    n = Vector((s * 0.985, 0.0, -0.18))
+    return n.normalized()
+
+
+def davinci_guard_joints(joints, lo_z, height, torso_split="locked", preset="classical"):
+    """Apply the da Vinci torso policy and shoulder-socket rule to Blender's auto-split joints.
+    Returns (kept_joints, notes). Mutates joints in place: Waist is emitted only for the Beltline
+    split, Diaphragm only for the Ab Crunch split; a locked torso emits neither. Every shoulder
+    pivot is kept inside 81-83% of the height and tagged with a vertical / angled arm-socket axis."""
+    notes = []
+    out = []
+    for j in joints:
+        region = j.get("region")
+        if region in ("Waist", "Diaphragm"):
+            wanted = "beltline" if region == "Waist" else "diaphragm"
+            if torso_split != wanted:
+                continue
+            key = TORSO_SPLIT_LANDMARK[wanted]
+            w_lo, w_hi = DAVINCI_LANDMARKS[key]["lo"], DAVINCI_LANDMARKS[key]["hi"]
+            target = lo_z + (w_lo + w_hi) * 0.5 * height
+            j["point"][2] = target
+            j["fraction"] = round((w_lo + w_hi) * 0.5, 4)
+            j["da_vinci_landmark"] = key
+            notes.append("%s snapped to the da Vinci %.0f-%.0f%% boundary" % (region, w_lo * 100, w_hi * 100))
+        if region == "Shoulder":
+            w_lo, w_hi = davinci_window("Shoulder", preset)
+            f = (j["point"][2] - lo_z) / max(height, 1e-6)
+            if f < w_lo or f > w_hi:
+                j["point"][2] = lo_z + (w_lo + w_hi) * 0.5 * height
+                j["fraction"] = round((w_lo + w_hi) * 0.5, 4)
+                notes.append("Shoulder pivot snapped into the glenohumeral band 81-83%")
+            side = j.get("side", 1)
+            # vertical / angled axillary-to-acromion arm-socket plane, never a flat across-shoulder cut
+            j["axis"] = [float(v) for v in davinci_shoulder_socket(side)]
+            j["plane"] = "arm-socket (vertical/angled axillary-to-acromion)"
+            j["da_vinci_landmark"] = "ShoulderPivot"
+        out.append(j)
+    if torso_split == "locked":
+        notes.append("Torso locked: the clamshell stays continuous (no Waist / Diaphragm cut)")
+    return out, notes
+
 # High-poly standard for every round joint part and cutter: >= 64 segments around,
 # >= 32 rings on spheres, ball cups and mushroom heads, so prints come out round, not faceted.
 RADIAL = 64
@@ -1420,6 +1499,34 @@ def build_joint(p, by_name):
                  for i in range(n_slots // 2)]
         cut_with(b, slots, "ac_slots")
         rep["slots"] = n_slots
+    elif kind == "barbell":
+        # 2b. Barbell / double ball: a separate printed bar with a ball at each end and a slotted
+        # flex cup (material gap + chamfered entry) carved into BOTH parts, so each side swings
+        L0 = float(p.get("length_mm", 6))
+        wAd = deep_width(a, -max(1.0, 0.7 * L0), wA)
+        wBd = deep_width(b, max(1.0, 0.7 * L0), wB)
+        r = size_round(c + 1.0, min(wAd, wBd), min(wA, wB), 0.55)
+        rs = 0.55 * r
+        L = insertion(1.6 * r + 0.5, 2 * r + 1.0)
+        zc = L - r
+        flip = frame @ Matrix.Rotation(math.pi, 4, 'X')
+        cup, r2 = ball_cup(r, rs, zc, c)
+        cut_with(b, lambda bm: lathe(bm, frame, cup), "ac_cup")
+        cut_with(a, lambda bm: lathe(bm, flip, cup), "ac_cup")
+        upper = arc(r, zc, rs)
+        lower = [(rr, -z) for (rr, z) in reversed(upper)]
+        bar_profile = lower + upper
+        bar = new_part(b.name + " Barbell", lambda bm: lathe(bm, frame, bar_profile))
+        extras.append(bar)
+        n_slots = 6 if r > 2.5 else 4
+        slot_w = 0.5 if c < 0.25 else 0.6
+        reach = r2 + 0.8
+        for target, fr in ((b, frame), (a, flip)):
+            slots = [lambda bm, i=i, fr=fr: add_box(bm, fr @ Matrix.Rotation(math.pi * i / (n_slots // 2), 4, 'Z'), 2 * reach, slot_w, -0.5, zc + 0.3 * r2)
+                     for i in range(n_slots // 2)]
+            cut_with(target, slots, "ac_slots")
+        rep["slots"] = n_slots * 2
+        rep["barbell"] = True
     elif kind in ("hinge", "doublepin"):
         # 4. single-pin clevis-and-disc / 5. double-pin centre knuckle
         t, R, side = clevis_dims(wA if kind == "hinge" else min(wA, wB))
@@ -2914,7 +3021,8 @@ AUTOSPLIT_WINDOWS = {
     "Shoulder": ("hand", "height", 0.81, 0.83),
     "Elbow": ("hand", "s2w", 0.50, 0.54),
     "Wrist": ("hand", "s2w", 0.86, 0.90),
-    "Waist": ("head", "height", 0.60, 0.62),
+    "Diaphragm": ("head", "height", 0.63, 0.65),
+    "Waist": ("head", "height", 0.58, 0.60),
     "Hip": ("foot", "height", 0.50, 0.53),
     "Knee": ("foot", "height", 0.27, 0.29),
     "Ankle": ("foot", "height", 0.05, 0.07),
@@ -2922,7 +3030,7 @@ AUTOSPLIT_WINDOWS = {
 # landmark weight, centre bias, search reach (share of height), window slack
 AUTOSPLIT_PRESETS = {"standard": (0.5, 0.0, 0.035, 0.0), "armored": (0.8, 0.6, 0.06, 0.01), "stylized": (0.15, 0.0, 0.03, 0.06)}
 JOINT_CLASS = {"Neck": "Ball-and-Socket", "Shoulder": "Ball-and-Socket", "Elbow": "Hinge", "Wrist": "Swivel Peg",
-               "Waist": "Swivel Peg", "Hip": "Ball-and-Socket", "Knee": "Hinge", "Ankle": "Hinge"}
+               "Diaphragm": "Swivel Peg", "Waist": "Swivel Peg", "Hip": "Ball-and-Socket", "Knee": "Hinge", "Ankle": "Hinge"}
 
 
 def _joined_bmesh(objs, max_verts=150000):
@@ -3041,6 +3149,8 @@ def op_autosplit(job):
     apply_transforms(objs)
     p = job.get("params") or {}
     preset = p.get("preset", "standard")
+    torso_split = str(p.get("torso_split", "locked")).lower()
+    canon_preset = str(p.get("canon", "classical")).lower()
     w, cb, search, slack = AUTOSPLIT_PRESETS.get(preset, AUTOSPLIT_PRESETS["standard"])
     bm = _joined_bmesh(objs)
     V = np.array([v.co[:] for v in bm.verts])
@@ -3110,7 +3220,7 @@ def op_autosplit(job):
     # ---- pass 3: landmark + pinch fusion
     joints = []
     for region, (limb, span, w_lo, w_hi) in AUTOSPLIT_WINDOWS.items():
-        for side in ((0,) if region in ("Neck", "Waist") else (1, -1)):
+        for side in ((0,) if region in ("Neck", "Diaphragm", "Waist") else (1, -1)):
             prof = paths.get((limb, side if limb != "head" else 0))
             if not prof:
                 continue
@@ -3147,11 +3257,19 @@ def op_autosplit(job):
                            "class": "Clamshell Cavity" if preset == "armored" and region in ("Waist", "Hip") else JOINT_CLASS[region]})
         # shoulders are measured before elbows and wrists: AUTOSPLIT_WINDOWS keeps that order
     bm.free()
+    # da Vinci Engine: torso locked unless an explicit split was enabled; shoulder pivots stay on
+    # the glenohumeral line and carry a vertical / angled axillary-to-acromion arm-socket plane.
+    joints, davinci_notes = davinci_guard_joints(joints, float(lo[2]), H, torso_split, canon_preset)
     msg = "Blender auto-splitter (%s): %d joints from %d traced limbs, symmetry plane X = %.2f mm%s" % (
         preset, len(joints), len(paths), sym_x, "" if upright else " (figure not upright)")
     return {"ok": True, "message": msg, "joints": joints, "extremities": extremities, "notes": notes,
             "orientation": {"up_axis": up_axis, "upright": upright, "faces_back": faces_back, "sym_x": sym_x},
-            "height": H, "preset": preset}
+            "height": H, "preset": preset, "davinci": {
+                "engine": "Vitruvian Man / 8-head canon + Gray's Anatomy",
+                "canon": canon_preset, "torso_split": torso_split, "shoulder_zone": list(SHOULDER_ZONE),
+                "landmarks": DAVINCI_LANDMARKS, "notes": davinci_notes,
+                "torso_guard": "locked (continuous clamshell)" if torso_split == "locked" else torso_split + " split",
+            }}
 
 
 # ---------------------------------------------------------------- manual surface draw cuts
@@ -3229,10 +3347,82 @@ def op_draw_cut(job):
     return {"ok": True, "output": job["output"], "message": msg, "manifold": report}
 
 
+def davinci_guard_planes(planes, lo_z, height, cx, torso_split="locked", preset="classical"):
+    """da Vinci cut-plane guard in Blender axes (Z up): block flat horizontal cuts across the
+    deltoid / acromion (78-85%), anchor shoulder cuts as vertical/angled arm-socket planes, and keep
+    the torso continuous unless the Diaphragm (64%) or Beltline (59%) split is explicitly enabled."""
+    h = max(float(height), 1e-6)
+    lo_z, cx = float(lo_z), float(cx)
+    notes, out = [], []
+    for raw in planes:
+        c = dict(raw)
+        name = str(c.get("name", "Cut"))
+        ln = name.lower()
+        pt = [float(v) for v in c.get("point", [cx, lo_z + 0.5 * h, 0.0])]
+        n = [float(v) for v in c.get("normal", [0.0, 0.0, -1.0])]
+        norm = math.sqrt(sum(v * v for v in n)) or 1.0
+        n = [v / norm for v in n]
+        horiz = abs(n[2]) >= 0.70
+        frac = (pt[2] - lo_z) / h
+        role = str(c.get("role", "general")).lower()
+        limb = any(w in ln for w in ("head", "neck", "arm", "forearm", "hand", "wrist", "thigh", "shin",
+                                     "leg", "foot", "ankle", "knee", "hip", "bicep", "elbow", "boot", "calf"))
+        torso_named = any(w in ln for w in ("torso", "waist", "pelvis", "belt", "abdomen", "ab crunch",
+                                            "crunch", "diaphragm", "chest", "rib"))
+        in_shoulder = SHOULDER_ZONE[0] - 1e-4 <= frac <= SHOULDER_ZONE[1] + 1e-4
+        centre = abs(pt[0] - cx) <= 0.06 * h
+        is_torso = role in ("diaphragm", "beltline") or (torso_named and horiz) or (
+            horiz and not limb and ((in_shoulder and centre) or (0.56 <= frac <= 0.78 and centre and float(c.get("reach", 0.0)) >= 0.05 * h)))
+        if "shoulder" in ln and role == "general":
+            role = "shoulder_socket"
+        if role == "shoulder_socket" or (horiz and in_shoulder and not limb and not is_torso):
+            side = -1.0 if ("right" in ln or pt[0] < cx) else 1.0
+            if not (n[0] * side >= 0.85 and abs(n[2]) <= 0.45 and abs(n[1]) <= 0.35):
+                n = [side * 0.985, 0.0, -0.18]
+                notes.append("%s: flat/misplaced shoulder cut replaced by a vertical/angled arm-socket plane" % name)
+            w_lo, w_hi = davinci_window("Shoulder", preset)
+            if frac < w_lo or frac > w_hi:
+                pt[2] = lo_z + (w_lo + w_hi) * 0.5 * h
+                notes.append("%s: shoulder cut snapped to the glenohumeral 81-83%% band" % name)
+            c.update({"point": pt, "normal": n, "role": "shoulder_socket", "enabled": True})
+            out.append(c)
+            continue
+        if is_torso and horiz:
+            old = frac
+            if torso_split == "locked":
+                c["enabled"] = False
+                notes.append("%s: BLOCKED flat torso cut at %.1f%%; torso stays locked" % (name, old * 100))
+            else:
+                key = TORSO_SPLIT_LANDMARK.get(torso_split, "DiaphragmCut")
+                lm = DAVINCI_LANDMARKS[key]
+                pt[2] = lo_z + (lm["lo"] + lm["hi"]) * 0.5 * h
+                n = [0.0, 0.0, -1.0]
+                c.update({"point": pt, "normal": n, "role": torso_split, "enabled": True})
+                notes.append("%s: snapped from %.1f%% to the %s boundary at %.1f%%" % (name, old * 100, key, (lm["lo"] + lm["hi"]) * 50))
+        out.append(c)
+    return out, notes
+
+
+def op_davinci(job):
+    """Offline da Vinci Engine check: validate cut planes against the torso / shoulder guard."""
+    p = job.get("params") or {}
+    planes = p.get("cuts") or []
+    lo_z = float(p.get("lo_z", 0.0))
+    height = float(p.get("height_mm", FIGURE_MM))
+    cx = float(p.get("cx", 0.0))
+    torso_split = str(p.get("torso_split", "locked")).lower()
+    preset = str(p.get("canon", "classical")).lower()
+    out, notes = davinci_guard_planes(planes, lo_z, height, cx, torso_split, preset)
+    return {"ok": True, "message": "da Vinci Engine: %d cut plane(s) checked, %d note(s)" % (len(out), len(notes)),
+            "cuts": out, "notes": notes,
+            "davinci": {"engine": "Vitruvian Man / 8-head canon + Gray's Anatomy", "canon": preset,
+                        "torso_split": torso_split, "shoulder_zone": list(SHOULDER_ZONE), "landmarks": DAVINCI_LANDMARKS}}
+
+
 OPS = {"ping": op_ping, "gpu": op_gpu, "clamshell": op_clamshell, "import": op_import, "check": op_import, "remesh": op_remesh,
        "hollow": op_hollow, "joint": op_joint, "joints": op_joints, "transform": op_transform,
        "anatomy": op_anatomy, "autosplit": op_autosplit, "draw_cut": op_draw_cut, "skeleton": op_skeleton, "export": op_export,
-       "template_import": op_template_import, "template_save": op_template_save}
+       "template_import": op_template_import, "template_save": op_template_save, "davinci": op_davinci}
 
 
 

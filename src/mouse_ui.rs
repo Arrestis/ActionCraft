@@ -314,8 +314,8 @@ impl App {
                 self.good(format!("Deleted joint {} (Undo brings it back)", s.name()));
             }
             SelItem::Cut(i) if i < self.suggestions.len() => {
-                // a joint's own cut plane can't exist without it: put it back on the joint
-                self.joint_action(i, JointAction::ResetCut);
+                // a joint's own cut line: ask whether the joint goes too (Delete Both / Keep Joint)
+                self.delete_cut_line(SelItem::Cut(i));
             }
             SelItem::Manual(i) if i < self.manual_cuts.len() => {
                 self.snapshot_edit();
@@ -663,6 +663,27 @@ impl App {
                     ui.close_menu();
                 }
             }
+        }
+    }
+
+    /// Plan-editing buttons for the Tools row: Add Cut, Add Ball Joint, X-Ray, Symmetry.
+    pub fn edit_toolbar(&mut self, row: &mut egui::Ui) {
+        row.separator();
+        if row.button("+ Cut").on_hover_text("Add Cut: a new cut line across the selected part (Step 3)").clicked() {
+            self.tab = Tab::Cut;
+            self.add_cut_line();
+        }
+        if row.selectable_label(self.steps.place_ball, "+ Ball").on_hover_text("Add Ball Joint: then click on the model (or select a cut line first to snap to it)").clicked() {
+            self.steps.place_ball = !self.steps.place_ball;
+            if self.steps.place_ball && !matches!(self.tab, Tab::Cut | Tab::Joints) {
+                self.tab = Tab::Cut;
+            }
+        }
+        if row.selectable_label(self.steps.ghost > 0.0, "X-Ray").on_hover_text("Ghost mesh: see joints, sockets and pin channels inside (set how see-through in Check Clearances, Step 5)").clicked() {
+            self.steps.ghost = if self.steps.ghost > 0.0 { 0.0 } else { 0.6 };
+        }
+        if row.selectable_label(self.steps.symmetry, "L↔R").on_hover_text("Symmetry lock (on by default): editing a joint on one side mirrors it onto the other").clicked() {
+            self.steps.symmetry = !self.steps.symmetry;
         }
     }
 

@@ -54,6 +54,21 @@ pub struct ItemState {
     pub size: f32,
 }
 
+/// What a pending cut plane is for, so the da Vinci torso / shoulder guard knows which anatomical
+/// boundary it must obey.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum CutRole {
+    /// A general cut the user placed (limb plan, custom cut…).
+    #[default]
+    General,
+    /// A vertical / angled axillary-to-acromion arm-socket plane (never horizontal across the shoulders).
+    ShoulderSocket,
+    /// Explicit lower-ribcage / diaphragm Ab Crunch split (63–65%).
+    Diaphragm,
+    /// Explicit pelvic / beltline split (58–60%).
+    Beltline,
+}
+
 /// A cut plane in the pending (not yet applied) cut list.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct CutPlane {
@@ -63,6 +78,12 @@ pub struct CutPlane {
     pub hinge_deg: f32,
     pub reach: f32,
     pub enabled: bool,
+    /// Placed by the auto-splitter or a learned style (not drawn by hand): 'Clear All Auto-Placed Lines'.
+    #[serde(default)]
+    pub auto: bool,
+    /// The da Vinci torso / shoulder role of this plane.
+    #[serde(default)]
+    pub role: CutRole,
 }
 
 /// A fingerprint of everything that changes a joint's hardware shape or place (position, direction,

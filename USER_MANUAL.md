@@ -155,7 +155,7 @@ If the model is too rough to sculpt nicely, click **➕ Add detail** first. To c
 
 Before any joint goes in, the figure is split into separate body parts:
 
-- Head, Neck, Torso and Pelvis.
+- Head, Neck and Torso. The pelvis stays part of the continuous torso clamshell unless you explicitly turn on a **Pelvic / Beltline** split (which makes a Pelvis part) or a **Diaphragm / Ab Crunch** split (which makes an Abdomen part) in the **da Vinci Anatomy Guide**.
 - Left and right Upper Arms, Forearms, Hands, Thighs, Shins and Feet.
 
 Each part is a closed, printable solid. Joints then go *between* these parts, so each joint can be centred inside its own part and sized from it.
@@ -166,15 +166,16 @@ The auto-splitter is built into ActionCraft. It works completely offline: there 
 
 1. Click **3. Cut**.
 2. Under **Offline Anatomical Auto-Splitter**, pick the **Body & outfit preset** that suits your figure (see below).
-3. Click **🔍 Auto-Detect Joints & Separate Limbs**. ActionCraft:
+3. In the **da Vinci Anatomy Guide** at the top of the tab, leave **Torso policy** on **🔒 Lock Torso** for a continuous front/back clamshell (the default), or explicitly pick **Diaphragm / Ab Crunch (63–65%)** or **Pelvic / Beltline (58–60%)**.
+4. Click **🔍 Auto-Detect Joints & Separate Limbs**. ActionCraft:
    - stands the figure upright and turns it to face the front if it was lying down or facing away,
    - finds the line down the middle that splits left from right (the symmetry plane),
    - follows each limb out to the head, hands and feet,
    - looks for the narrow spots along each limb and checks them against normal body proportions,
    - centres each joint inside the limb, and sorts it into a **Hinge**, **Ball-and-Socket**, **Swivel Peg** or **Clamshell Cavity**.
-4. Look at the preview. Every joint shows a coloured ring where the cut goes and a dot with a short line for its pivot. Green circles mark the head, hands and feet it found. Nothing is cut yet.
-5. Change anything you like. Click a plane to move or tilt it (see "Select and move" in Step 4), switch one off, add your own with **➕ Add cut plane**, or click **Mirror L to R** to copy the left side's planes onto the right.
-6. Click **✂ Separate Parts**. Each plane cuts the figure, the cut faces are filled in, and each new piece gets its body-part name.
+5. Look at the preview. Every joint shows a coloured ring where the cut goes and a dot with a short line for its pivot. Green circles mark the head, hands and feet it found. The da Vinci overlay draws every landmark line and the target band / actual height of the selected cut. Nothing is cut yet.
+6. Change anything you like. Click a plane to move or tilt it (see "Select and move" in Step 4), switch one off, add your own with **➕ Add cut plane**, or click **Mirror L to R** to copy the left side's planes onto the right. The shoulder planes are vertical / angled axillary-to-acromion arm-socket cuts; a flat horizontal cut across the shoulders is blocked.
+7. Click **✂ Separate Parts**. Each plane cuts the figure, the cut faces are filled in, and each new piece gets its body-part name.
 
 If Blender is connected, it double-checks the joints with its own solver: it traces each limb across the surface and measures the cross-sections with rays. Where both agree, the joint moves to the point halfway between their two answers.
 
@@ -183,10 +184,11 @@ Open **Landmarks** to see where each joint landed, compared with the body-propor
 | Joint | Where it goes |
 |---|---|
 | Neck pivot | Where the neck meets the top of the chest, about 85–87% of the figure's height. Collars and hoods stay on the torso. |
-| Shoulder | Where the top of the arm meets the chest, about 81–83% of the height. Shoulder armour and lapels aren't cut. |
+| Shoulder | Where the arm meets the torso inside the armpit crease, about 81–83% of the height. The cut is a vertical / angled axillary-to-acromion arm-socket plane, never a flat slice across the deltoids. Shoulder armour and lapels aren't cut. |
 | Elbow hinge | Where the upper-arm bone ends: about 56% of the way from this figure's shoulder to its wrist. |
 | Wrist swivel peg | Just above this figure's own wrist joint, on the narrowing over the wrist bones. Sleeve cuffs stay on the forearm. |
-| Waist | The narrowest part of the waist, about 60–62% of the height. |
+| Diaphragm / Ab Crunch | Lower ribcage under the pectorals, about 63–65% of the height — only when you explicitly enable this split. |
+| Pelvic / Beltline | Iliac crest / beltline, about 58–60% of the height — only when you explicitly enable this split; otherwise the torso stays whole. |
 | Hip / pelvis | The hip crease, about 50–53% of the height. |
 | Knee hinge | The narrowing at the knee, about 27–29% of the height. |
 | Ankle | The narrowing just above the heel, about 5–7% of the height. Boot tops stay on the lower leg. |
@@ -216,6 +218,43 @@ The full bone table (upper arm, forearm, hand, thigh, shin, ankle height and foo
 - **Stylized / Creature Proportions:** cartoon, chibi and creature figures. Normal human proportions matter less here; the narrow spots in the mesh, and the places where limbs branch off the body, decide.
 
 > **Tip:** The info line under the preview tells you roughly how many "heads" tall the figure is. The proportions are tuned for figures 7.5 to 8 heads tall. If yours is much shorter or chunkier and the joints land in odd places, try **Stylized**.
+
+### The five steps
+
+1. **Pics to 3D:** add reference pictures, optionally use a picture-to-3D generator, import the model (it's scaled to 5.5 in / 140 mm), pick a **material preset** (Resin ABS-Like or Filament PLA/PETG), a **pose / outfit preset** (Neutral / Arms Down, A-Pose / T-Pose, Armored / Bulky) and an **anatomy canon**.
+2. **Sculpt & Fix:** scale and stand the figure upright, smooth or reshape it with the brushes, then remesh or repair holes with Blender if needed.
+3. **Cut:** click **Auto-detect cuts & joints**, then separate the figure into body parts. Every cut line and joint is only a plan at this point: drag it in the view, tilt it, untick it to mute it, add new ones (**+ Cut**, **+ Ball**), mirror left ↔ right or delete it. Nothing touches the mesh yet.
+4. **Add Joints:** place or customise joints on the separated parts, then build them.
+5. **Test & Export:** test the pose, check the print profile and Blender's build progress (watch the progress bar, or click **Cancel**), then export. Exporting shows a **pre-flight checklist** first, then writes numbered STLs (01_Head.stl …). The *Check Clearances* page (second button under step 5) runs the wall check: click **Run the clearance check** for green (wall OK), amber (too close) or red (through the skin) rings, use **Auto-Fix Containment** to move and shrink joints until they fit, and slide **X-Ray / Ghost Mesh** to see the sockets and pins inside.
+
+### da Vinci Engine & Anatomy Info System (offline)
+
+ActionCraft has a built-in proportion and joint-axis engine grounded in Leonardo da Vinci's *Vitruvian Man* / 8-head canon and *Gray's Anatomy* skeletal landmarks. It always works offline. The landmark table (percentage of standing height, floor 0% to head top 100%) is:
+
+| Landmark | Height |
+|---|---|
+| Head Top | 100% |
+| Chin / Neck Pivot (Atlanto-occipital) | 86–87.5% |
+| Shoulder Pivot (Glenohumeral, medial/inferior to acromion) | 81–83% |
+| Lower Ribcage / Diaphragm Cut | 63–65% |
+| Elbow Hinge Axis | 62–64% |
+| Pelvic / Waist Split (Iliac Crest / Beltline) | 58–60% |
+| Hip Ball Center (Acetabular / Greater Trochanter) | 50–52% |
+| Wrist Joint Axis | 47–49% |
+| Knee Hinge Axis (Tibiofemoral) | 27–29% |
+| Ankle Rocker Axis (Talocrural) | 5–6.5% |
+
+Choose **Classical Adult (7.5–8 Heads)**, **Heroic Action Figure (~7.5–8 Heads, broader shoulders)** or **Stylized / Bulky Outfit**. Without any AI, the scanner measures the mesh and then pulls any joint that landed outside its anatomical band towards it.
+
+**Inside both the Cut and Add Joints tabs**, the collapsible **📐 da Vinci Anatomy Guide** shows the selected cut or joint's **target % height**, **actual % height**, **delta in mm** and **anatomical placement note**, live while you drag. Use **📐 Snap to da Vinci Ratio** on the selected item (or the small 📐 button on each cut line / joint) to snap it to the middle of its window, **🪄 Apply da Vinci Guide to All** to snap every guided item, and **🔒 Lock Torso / Fix Waist & Shoulder Cuts** to flag and repair bad cuts:
+
+- **No cuts across the shoulders:** a flat horizontal torso cut in the deltoid / acromion band (78–85% of height) is blocked. Shoulder cuts are anchored strictly as vertical / angled axillary-to-acromion arm-socket planes inside the pectoral / armpit crease, keeping the upper chest and trapezius intact.
+- **No improper waist cut:** the torso front/back clamshell stays continuous unless you explicitly enable the **Diaphragm / Ab Crunch** split (63–65%, under the pectorals / floating ribs) or the **Pelvic / Beltline** split (58–60%). Any invalid flat waist cut is flagged and turned off while locked, or snapped to the valid boundary you enabled.
+- **Synchronised 2D overlay lines:** tick **Show da Vinci overlay lines in the 3D view** to draw the landmark lines, the selected target band, the actual cut / joint line and its mm delta over the model — and over your full-resolution reference pictures in the Reference Viewer (tick **📐 da Vinci guide lines** there). Reference photos, local AI config, private logs and test STLs stay ignored by Git.
+
+### Optional AI assistant
+
+In Step 3 (Cut), open **AI Assistant Mode**. **Offline Only** (the default) never uses the network. **Local AI** uses a vision model on your computer (for example Ollama at `http://localhost:11434/v1`); **Online AI** uses an OpenAI-compatible service with your API key. Click **Test AI Connection**, then **Find joints with AI**. The AI's joints are suggestions you can edit, hand-placed joints are never moved, and **Revert to Offline Classical Auto-Detect** switches back at any time.
 
 ### Mouse controls and the Delete key
 

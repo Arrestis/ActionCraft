@@ -7,7 +7,7 @@ use crate::app::*;
 use crate::mesh::*;
 use crate::render::View;
 use crate::ui::section;
-use crate::xform::{self, CutPlane, Handle, ItemState, Mode, SelItem, Space};
+use crate::xform::{self, CutPlane, CutRole, Handle, ItemState, Mode, SelItem, Space};
 use eframe::egui::{self, Color32, Pos2, RichText, Shape, Stroke};
 
 const SEL: Color32 = Color32::WHITE;
@@ -57,7 +57,7 @@ impl App {
         let (a0, r0) = (self.arch, self.restraint);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Joint Architecture").strong());
-            egui::ComboBox::from_id_salt("arch_all").selected_text(self.arch.label()).width(250.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("arch_all").selected_text(self.arch.short()).width(150.0).show_ui(ui, |ui| {
                 for a in anatomy::Architecture::ALL {
                     ui.selectable_value(&mut self.arch, a, a.label());
                 }
@@ -67,7 +67,7 @@ impl App {
             anatomy::Architecture::Classic => "Pinned clevis hinges (1.5 mm rod or printed pins), disc shoulders and a glued front/back clamshell torso.",
             anatomy::Architecture::HeroHack => "Modular pop-and-swap: ball-socket wells at neck, shoulders, ab crunch and hips with chamfered entry lips (no glue), mushroom swivel pegs at biceps, thighs, wrists and ankles, and snap-in hinge-pegs at elbows and knees.",
         }).size(11.5).color(Color32::from_gray(165)));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Movement").strong());
             ui.selectable_value(&mut self.restraint, anatomy::RestraintMode::Strict, anatomy::RestraintMode::Strict.label())
                 .on_hover_text("Natural ranges: knees and elbows stop at 0–5° backwards; neck -25°/+20° pitch, ±15° roll, ±65° turn; shoulders 95° out, -45°/+165° forward; hips -20°/+95°, 45° split; ankles -20°/+35° and ±15° rocker");
@@ -83,7 +83,7 @@ impl App {
 
     /// Keep the live containment results current (quick rest-pose check, only for joints that moved).
     pub fn refresh_containment(&mut self) {
-        if !matches!(self.tab, Tab::Cut | Tab::Joints) || self.suggestions.is_empty() {
+        if !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) || self.suggestions.is_empty() {
             return;
         }
         let Some(model) = &self.model else { return };
@@ -164,7 +164,7 @@ impl App {
             Some(SelItem::Manual(i)) => i < self.manual_cuts.len(),
             None => true,
         };
-        if !ok || !matches!(self.tab, Tab::Cut | Tab::Joints) {
+        if !ok || !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) {
             if !ok {
                 self.sel_item = None;
             }
@@ -190,7 +190,7 @@ impl App {
     /// (so it doesn't also select a part). While a handle is dragged `xdrag` is set and orbit is off.
     pub fn xform_viewport(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: egui::Rect, sculpting: bool) -> bool {
         self.validate_selection();
-        if sculpting || !matches!(self.tab, Tab::Cut | Tab::Joints) {
+        if sculpting || !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) {
             return false;
         }
         let view = self.cam.view(rect);
@@ -204,9 +204,11 @@ impl App {
                     xform::hit(&hs, p)
                 });
                 if let Some(h) = grabbed {
+                    self.snapshot_edit(); // every drag is one Undo step
                     self.xdrag = Some(h);
                 } else if let Some(sel) = self.pick(&view, p) {
                     // 2) press on another joint / plane: select it and move it freely
+                    self.snapshot_edit();
                     self.select_item(Some(sel));
                     self.xdrag = Some(Handle::Free);
                 }
@@ -231,8 +233,14 @@ impl App {
         }
         if !resp.dragged() {
             if self.xdrag.take().is_some() {
-                if let Some(SelItem::Joint(i)) = self.sel_item {
-                    self.after_joint_edit(i);
+                match self.sel_item {
+                    Some(SelItem::Joint(i)) => {
+                        self.after_joint_edit(i);
+                        // symmetry lock: the partner on the other side follows
+                        self.mirror_partner(i);
+                    }
+                    Some(SelItem::Cut(i)) => self.mirror_partner(i),
+                    _ => {}
                 }
             }
         }
@@ -290,7 +298,7 @@ impl App {
     /// Keyboard: W / E / R gizmo mode, L local/world, arrows + PageUp/PageDown nudge
     /// (0.1 mm; Shift 0.5 mm; Ctrl 0.05 mm), Esc deselects.
     pub fn xform_keys(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() || !matches!(self.tab, Tab::Cut | Tab::Joints) {
+        if ctx.wants_keyboard_input() || !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) {
             return;
         }
         let (w, e, r, l, esc, nudges) = ctx.input(|i| {
@@ -401,7 +409,7 @@ impl App {
     /// Joint markers and cut planes, depth-tested: what's hidden inside a limb is drawn as a dashed
     /// X-ray ghost, what's in front is solid. Then the gizmo of the selected item.
     pub fn draw_xform_overlays(&self, p: &egui::Painter, view: &View) {
-        if !matches!(self.tab, Tab::Cut | Tab::Joints) {
+        if !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) {
             return;
         }
         let model = self.model.as_ref();
@@ -435,12 +443,19 @@ impl App {
         for (i, s) in self.suggestions.iter().enumerate() {
             let Some((c, _)) = view.project(s.point) else { continue };
             // warning red when the joint's hardware is too close to (or through) the outer skin
-            let breach = self.containment_of(i).map(|c| !c.ok(self.settings().min_wall)).unwrap_or(false);
+            let contain = self.containment_of(i);
+            let min_wall = self.settings().min_wall;
+            let breach = contain.map(|c| !c.ok(min_wall)).unwrap_or(false);
             let col = if !s.enabled { Color32::from_gray(140) } else if breach { Color32::from_rgb(255, 40, 40) } else { anatomy::joint_color(s.kind) };
             let is_sel = sel == Some(SelItem::Joint(i));
             let inside = hidden(s.point, is_sel);
-            if breach && s.enabled {
-                p.circle_stroke(c, 11.0, Stroke::new(2.0_f32, Color32::from_rgb(255, 40, 40)));
+            // colour-coded safety ring: green = wall OK, amber = closer than the minimum wall, red = through
+            if let (Some(ct), true) = (contain, s.enabled) {
+                let ring = crate::steps_ui::safety_color(ct.margin, ct.protrudes, min_wall);
+                p.circle_stroke(c, if breach { 11.0 } else { 9.5 }, Stroke::new(if breach { 2.2_f32 } else { 1.4_f32 }, ring));
+                if is_sel || breach {
+                    p.text(c + egui::vec2(12.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("{:.2} mm", ct.margin), egui::FontId::proportional(12.0), ring);
+                }
             }
             let r = if is_sel { 7.5 } else { 5.5 };
             if inside {
@@ -630,7 +645,7 @@ impl App {
             })
             .unwrap_or(false);
         // a pending cut plane across the left forearm, unlinked from any joint
-        self.manual_cuts.push(CutPlane { name: "Forearm cut".into(), point: [23.0, 70.0, 0.0], normal: [0.0, -1.0, 0.0], hinge_deg: 0.0, reach: 6.0, enabled: true });
+        self.manual_cuts.push(CutPlane { name: "Forearm cut".into(), point: [23.0, 70.0, 0.0], normal: [0.0, -1.0, 0.0], hinge_deg: 0.0, reach: 6.0, enabled: true, auto: false, role: CutRole::General });
         if rotate_mode {
             self.gizmo_mode = Mode::Rotate;
             self.gizmo_space = Space::Local;
@@ -660,6 +675,8 @@ impl App {
                     hinge_deg: 0.0,
                     reach: self.cut_reach,
                     enabled: true,
+                    auto: false,
+                    role: CutRole::General,
                 });
                 self.select_item(Some(SelItem::Manual(self.manual_cuts.len() - 1)));
             }

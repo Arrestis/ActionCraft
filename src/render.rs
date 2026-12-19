@@ -198,6 +198,7 @@ fn explode_offsets(model: &Model, xs: &[Xf], step: f32, centre: V3, radial: f32)
     result
 }
 
+#[derive(Clone)]
 pub struct DrawOptions {
     pub shading: Shading,
     pub explode: f32,
@@ -213,9 +214,12 @@ pub struct DrawOptions {
     pub smooth: bool,
     /// Assembly-sheet drawing: no background gradient or floor grid (the sheet paints its own).
     pub sheet: bool,
+    /// Ghost mesh: 0 = solid, 1 = fully see-through (joints, sockets and pin channels show inside).
+    pub ghost: f32,
 }
 
 /// A suggested cut plane + joint marker shown before it is applied.
+#[derive(Clone)]
 pub struct Ghost {
     pub point: V3,
     pub normal: V3,
@@ -547,8 +551,8 @@ pub fn prepare_frame(view: &View, model: &Model, opt: &DrawOptions, fast: bool) 
                 let wa = world[t[0] as usize];
                 let n = normalize(cross(sub(world[t[1] as usize], wa), sub(world[t[2] as usize], wa)));
                 let facing = dot(n, sub(view.eye, wa));
-                if opt.shading == Shading::Solid && facing < 0.0 {
-                    continue; // back-face cull
+                if opt.shading == Shading::Solid && opt.ghost <= 0.0 && facing < 0.0 {
+                    continue; // back-face cull (a ghost mesh shows its inside too)
                 }
                 let ndl = dot(n, light_key).max(0.0) * 0.72 + dot(n, light_fill).max(0.0) * 0.22;
                 let rim = (1.0 - (facing / length(sub(view.eye, wa)).max(1e-3)).abs()).powi(3) * 0.18;
@@ -568,6 +572,13 @@ pub fn prepare_frame(view: &View, model: &Model, opt: &DrawOptions, fast: bool) 
                     [shade(t[0]), shade(t[1]), shade(t[2])]
                 } else {
                     [Color32::from_rgb(col(base[0], k), col(base[1], k), col(base[2], k)); 3]
+                };
+                // Ghost Mesh slider: fade the solid shading so joints inside show through
+                let color = if opt.ghost > 0.0 && opt.shading != Shading::XRay {
+                    let alpha = (255.0 * (1.0 - opt.ghost.clamp(0.0, 1.0) * 0.92)) as u8;
+                    color.map(|c| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha))
+                } else {
+                    color
                 };
                 tris.push(Tri { depth: (a.1 + b.1 + c.1) / 3.0, p: [a.0, b.0, c.0], color });
                 if opt.shading == Shading::XRay {

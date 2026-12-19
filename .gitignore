@@ -63,6 +63,7 @@ node_modules/
 /attachments/
 /capture/
 /references/
+reference-pictures/
 /craft.json
 /feed.json
 /inbox/
@@ -108,3 +109,9 @@ learned_models/
 
 # local developer probes of private test figures
 /tools/
+
+# local AI assistant settings and API keys (kept in ActionCraft's settings folder, never committed)
+ai_config.local.json
+*.local.json
+.env
+.env.*

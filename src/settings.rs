@@ -282,3 +282,23 @@ pub fn vram_gb(s: &str) -> Option<f32> {
     let mib: f32 = s.split(',').nth(1)?.split_whitespace().next()?.parse().ok()?;
     Some(mib / 1024.0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn print_profiles_have_the_requested_defaults() {
+        let resin = PrintSettings::resin();
+        assert_eq!((resin.clearance_min, resin.clearance_max), (0.15, 0.30));
+        assert_eq!((resin.swivel, resin.hinge), (0.20, 0.25));
+        assert_eq!((resin.pin_hole, resin.rod_mm), (1.5, 1.5));
+        assert_eq!(resin.min_wall, 1.5);
+
+        let filament = PrintSettings::filament();
+        assert_eq!((filament.clearance_min, filament.clearance_max), (0.25, 0.45));
+        assert!((1.6..=2.0).contains(&filament.min_wall));
+        assert!((filament.clearance_min..=filament.clearance_max).contains(&filament.swivel));
+        assert!((filament.clearance_min..=filament.clearance_max).contains(&filament.hinge));
+    }
+}

@@ -122,6 +122,8 @@ pub struct Bridge {
     pub work_dir: PathBuf,
     /// The running job's progress file (Blender writes what it's doing into it).
     pub progress: std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
+    /// Set to stop the running job (the Cancel button).
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Bridge {
@@ -135,6 +137,8 @@ impl Bridge {
         let wd = work_dir.clone();
         let progress = std::sync::Arc::new(std::sync::Mutex::new(None));
         let prog = progress.clone();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_flag = cancel.clone();
         std::thread::spawn(move || {
             let mut counter = 0u32;
             while let Ok((job, tag)) = job_rx.recv() {
@@ -155,11 +159,34 @@ impl Bridge {
                     use std::os::windows::process::CommandExt;
                     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
                 }
-                let out = cmd.output();
+                // run it in the background and check for Cancel ten times a second (Blender's own
+                // output goes to a log file, read back for the error message)
+                cancel_flag.store(false, std::sync::atomic::Ordering::Relaxed);
+                let log_path = wd.join(format!("job-{counter}.log"));
+                let out = std::fs::File::create(&log_path).and_then(|log| {
+                    let err = log.try_clone()?;
+                    let mut child = cmd.stdout(log).stderr(err).spawn()?;
+                    loop {
+                        if let Some(status) = child.try_wait()? {
+                            let text = std::fs::read(&log_path).unwrap_or_default();
+                            return Ok(std::process::Output { status, stdout: Vec::new(), stderr: text });
+                        }
+                        if cancel_flag.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                });
+                let _ = std::fs::remove_file(&log_path);
                 *prog.lock().unwrap() = None;
                 let _ = std::fs::remove_file(&progress_path);
                 let seconds = t0.elapsed().as_secs_f32();
                 let res = match out {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                        JobResult { op: job.op.clone(), ok: false, message: format!("Cancelled: {} (nothing was changed)", job_label(&job.op, &tag)), report: Value::Null, output: None, seconds, tag }
+                    }
                     Err(e) => JobResult { op: job.op.clone(), ok: false, message: format!("Could not start Blender: {e}"), report: Value::Null, output: None, seconds, tag },
                     Ok(o) => {
                         let report: Value = std::fs::read_to_string(&result_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
@@ -178,7 +205,7 @@ impl Bridge {
                 }
             }
         });
-        Ok(Self { tx, rx, busy: 0, running: Vec::new(), work_dir, progress })
+        Ok(Self { tx, rx, busy: 0, running: Vec::new(), work_dir, progress, cancel })
     }
 
     pub fn submit(&mut self, job: Job, tag: &str) {
@@ -195,6 +222,11 @@ impl Bridge {
         let s = std::fs::read_to_string(p).ok()?;
         let s = s.trim();
         (!s.is_empty()).then(|| s.chars().take(80).collect())
+    }
+
+    /// Stop the job Blender is running now (the next queued one still runs).
+    pub fn cancel_current(&self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn temp(&self, name: &str) -> PathBuf {

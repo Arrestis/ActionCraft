@@ -4,6 +4,9 @@
 //!
 //! Each agent lives in its own folder:  <brain dir>/<id>/{src, venv, run_actioncraft.py, installed.json}
 
+/// Optional AI vision joint-location assistant (OpenAI-compatible, local or online).
+pub mod openai;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};

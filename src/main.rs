@@ -8,6 +8,7 @@ mod app;
 mod articulation;
 mod autoseg;
 mod bench;
+mod canon;
 mod contain;
 mod formats;
 mod learn;
@@ -25,6 +26,7 @@ mod scan_ui;
 mod separate_ui;
 mod sheet;
 mod shells_ui;
+mod steps_ui;
 mod mesh;
 mod mouse_ui;
 mod precision_ui;
@@ -50,6 +52,12 @@ fn main() -> eframe::Result<()> {
     let mut test_file: Option<Option<String>> = None;
     let mut pose = anatomy::PoseMode::Auto;
     let mut check_shoulders = false;
+    if let Some(k) = args.iter().position(|a| a == "--test-ai") {
+        // AI vision end-to-end check: --test-ai [file] [--mock] [--base URL] [--model ID]
+        let get = |flag: &str| args.iter().position(|a| a == flag).and_then(|j| args.get(j + 1)).cloned();
+        let file = args.get(k + 1).filter(|a| !a.starts_with("--")).cloned();
+        return run_ai_test(file.as_deref(), args.iter().any(|a| a == "--mock"), get("--base"), get("--model"));
+    }
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -110,6 +118,130 @@ fn main() -> eframe::Result<()> {
     // download locks. The next Resume carries on from the part-downloaded files.
     brain::stop_all_helpers();
     result
+}
+
+/// `--test-ai [file] [--mock] [--base URL] [--model ID]`: the AI vision joint-location end-to-end check.
+/// Scans the figure offline first (the fallback), tests the connection (models, Ollama version, a JSON
+/// test chat), sends front + side pictures as base64 PNG data URLs, validates and clamps the JSON,
+/// projects the landmarks onto the mesh, fits the joints inside it and prints the landmark ratios and
+/// the shoulder / hip wall margins. An unreachable server falls back to the offline result cleanly.
+fn run_ai_test(file: Option<&str>, mock: bool, base: Option<String>, model_id: Option<String>) -> eframe::Result<()> {
+    use brain::openai;
+    let mut model = match file {
+        Some(f) => match formats::load_any(std::path::Path::new(f)) {
+            Ok(m) => m,
+            Err(e) => {
+                println!("could not read {f}: {e}");
+                std::process::exit(1);
+            }
+        },
+        None => mesh::test_figure(),
+    };
+    // stand it on the ground at the 140 mm print size
+    let (lo, hi) = model.bounds();
+    let k = 140.0 / (hi[1] - lo[1]).max(1e-3);
+    let base_pt = [(lo[0] + hi[0]) * 0.5, lo[1], (lo[2] + hi[2]) * 0.5];
+    for p in &mut model.parts {
+        for v in p.positions.iter_mut() {
+            *v = mesh::scale(mesh::sub(*v, base_pt), k);
+        }
+    }
+    println!("ActionCraft AI vision check on {} ({} triangles, 140 mm)", file.unwrap_or("the Test Figure"), model.tri_count());
+    let st = settings::PrintSettings::resin();
+    let fs = scan_ui::fig_scale(&model);
+    // 1. the offline classical result: always there, and the fallback
+    let offline = match anatomy::auto_detect_with_pose(&model, anatomy::OutfitPreset::Standard, anatomy::PoseMode::Auto) {
+        Ok(r) => r.suggestions,
+        Err(e) => {
+            println!("  offline scan failed: {e}");
+            std::process::exit(1);
+        }
+    };
+    let (blo, bhi) = model.bounds();
+    let mut offline = offline;
+    let notes = canon::blend(&mut offline, blo, bhi, canon::CanonPreset::ClassicalAdult);
+    for s in offline.iter_mut() {
+        let _ = scan_ui::measure_and_size(&model, s, st.min_wall, st.swivel, fs);
+        anatomy::contain_joint(&model, s, st.min_wall, st.swivel, fs);
+    }
+    println!("  offline classical scan: {} joints ({} pulled towards the canon)", offline.len(), notes.len());
+    let report = |label: &str, v: &[anatomy::Suggestion]| {
+        for s in v.iter().filter(|s| matches!(s.region, anatomy::Region::Shoulder | anatomy::Region::Hip)) {
+            let c = anatomy::check_containment(&model, s, st.swivel, true);
+            let p = s.pivot();
+            println!("    {label} {:<14} pivot ({:6.1}, {:6.1}, {:6.1})  wall {:5.2} mm {}", s.name(), p[0], p[1], p[2], c.margin, if c.ok(st.min_wall) { "OK" } else { "TOO CLOSE" });
+        }
+    };
+    report("offline", &offline);
+    // 2. the AI server
+    let base = if mock { openai::mock::mock_server() } else { base.unwrap_or_else(|| "http://localhost:11434/v1".into()) };
+    let mut cfg = openai::AiConfig { mode: if openai::is_local(&base) { openai::AiMode::Local } else { openai::AiMode::Online }, base_url: base.clone(), timeout_s: 120, ..Default::default() };
+    if let Ok(k) = std::env::var("ACTIONCRAFT_AI_KEY") {
+        cfg.api_key = k;
+    }
+    let models = openai::list_models(&cfg).unwrap_or_default();
+    cfg.model = model_id.unwrap_or_else(|| models.first().cloned().unwrap_or_else(|| "llava".into()));
+    println!("  AI server {base}, model {}", cfg.model);
+    let t = openai::test_connection(&cfg);
+    for l in &t.lines {
+        println!("    {l}");
+    }
+    // 3. front + side pictures as data URLs
+    let size = 768u32;
+    let png = |img: &image::RgbImage| {
+        let mut b = Vec::new();
+        let _ = img.write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png);
+        b
+    };
+    let (front, map) = anatomy::render_front(&model, size);
+    let mut side_model = model.clone();
+    for p in side_model.parts.iter_mut() {
+        for v in p.positions.iter_mut() {
+            *v = [v[2], v[1], -v[0]];
+        }
+    }
+    let (side, _) = anatomy::render_front(&side_model, size);
+    let images = vec![openai::data_url_png(&png(&front)), openai::data_url_png(&png(&side))];
+    println!("  sending 2 pictures ({} KB as base64 PNG data URLs)…", images.iter().map(|s| s.len()).sum::<usize>() / 1024);
+    let t0 = std::time::Instant::now();
+    let l = match openai::locate(&cfg, &images) {
+        Ok(l) => l,
+        Err(e) => {
+            println!("  AI unavailable after {} ms: {e}", t0.elapsed().as_millis());
+            println!("  RESULT: FALLBACK - the offline classical anatomy result above is kept (nothing failed).");
+            return Ok(());
+        }
+    };
+    println!("  answer in {} ms: {} landmarks, pose {}, outfit {}, {} value(s) clamped", t0.elapsed().as_millis(), l.points.len(), l.pose.as_deref().unwrap_or("?"), l.garment_notes.as_deref().unwrap_or("-"), l.clamped);
+    for (key, [u, v]) in &l.points {
+        println!("    {key:<11} x {u:.3}  y {v:.3}  ({:.0}% of the height)", (1.0 - v) * 100.0);
+    }
+    // 4. project, fit inside, verify
+    let mut pts = Vec::new();
+    for (key, [u, v]) in &l.points {
+        if let (Some((r, _)), Some(p)) = (openai::region_of(key), anatomy::keypoint_to_3d(&model, map, size, *u, *v)) {
+            pts.push((r, p));
+        }
+    }
+    let mut ai = offline.clone();
+    let h = bhi[1] - blo[1];
+    let cx = (blo[0] + bhi[0]) * 0.5;
+    let moved = steps_ui::blend_ai_points(&mut ai, &pts, cx, 0.10 * h);
+    for &i in &moved {
+        let s = &mut ai[i];
+        let _ = scan_ui::measure_and_size(&model, s, st.min_wall, st.swivel, fs);
+        anatomy::contain_joint(&model, s, st.min_wall, st.swivel, fs);
+    }
+    let reverted = steps_ui::keep_no_worse(&model, &mut ai, &offline, &moved, st.swivel);
+    println!("  {} of {} landmarks landed on the mesh; {} joints took the AI's heights and were fitted inside ({reverted} kept at the offline spot):", pts.len(), l.points.len(), moved.len());
+    report("AI     ", &ai);
+    let protrude = ai.iter().filter(|s| anatomy::check_containment(&model, s, st.swivel, true).protrudes).count();
+    println!("  joints breaking through the surface: {protrude} (0 expected)");
+    println!("  RESULT: {}", if protrude == 0 { "PASS - AI landmarks parsed, projected and contained" } else { "FAIL - see above" });
+    if protrude > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 /// Headless Blender cross-check for `--test-anatomy`: Blender reads the same file read-only at full

@@ -10,7 +10,7 @@ use serde_json::json;
 
 impl App {
     pub fn tab_pics(&mut self, ui: &mut egui::Ui) {
-        section(ui, "1 · Reference pictures");
+        section(ui, "1 · Pics to 3D — reference pictures");
         ui.label("Add up to four pictures of your character. A plain background and a straight-on view work best.");
         let names = ["Front", "Side", "Back", "Head detail"];
         egui::Grid::new("photos").num_columns(2).spacing([8.0, 8.0]).show(ui, |ui| {
@@ -137,7 +137,7 @@ impl App {
     }
 
     pub fn tab_sculpt(&mut self, ui: &mut egui::Ui) {
-        section(ui, "2 · Scale & stand upright");
+        section(ui, "2 · Sculpt & Fix — scale & stand upright");
         ui.label(RichText::new("Make the figure 5.5 in (140 mm) tall and stand it flat on the ground before separating it into parts.").size(12.0).color(Color32::from_gray(160)));
         self.transform_ui(ui);
         ui.separator();
@@ -405,7 +405,7 @@ impl App {
     pub fn tab_test(&mut self, ui: &mut egui::Ui) {
         self.section_ui(ui);
         ui.separator();
-        section(ui, "5 · Pose test");
+        section(ui, "5 · Test & Export — pose test");
         let part = self.selected.and_then(|s| self.model.as_ref().and_then(|m| m.parts.get(s)).map(|p| (s, p.name.clone(), p.parent.is_some())));
         match part {
             None => {
@@ -528,12 +528,13 @@ impl App {
             Material::Filament => "Filament",
         };
         ui.label(RichText::new("Every export is the full-resolution mesh (never the lighter viewport copy); each file is read back and its triangle count checked.").size(11.5).color(Color32::from_gray(160)));
-        if big_button(ui, &format!("💾 STL for {label}, one file per part")).clicked() {
-            self.export_stl(true);
+        // the pre-flight checklist runs first (watertight, walls, pin channels), then the files are written
+        if big_button(ui, &format!("💾 STL for {label}, one file per part (01_Head.stl …)")).clicked() {
+            self.preflight(crate::steps_ui::ExportKind::StlParts);
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button("STL (one file)").clicked() {
-                self.export_stl(false);
+                self.preflight(crate::steps_ui::ExportKind::StlOne);
             }
             if ui.button("OBJ").clicked() {
                 self.export_obj();
@@ -570,17 +571,17 @@ impl App {
             Material::Resin => &mut self.resin,
             Material::Filament => &mut self.filament,
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Pin source");
             for p in [crate::settings::PinSource::CraftRod, crate::settings::PinSource::Printed] {
                 ui.selectable_value(&mut st.pin_source, p, p.label());
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Nominal craft rod");
             ui.add(mm(&mut st.rod_mm, 0.8, 3.0));
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Printed hole");
             ui.add(egui::DragValue::new(&mut st.hole_mm).range(1.45..=2.20).speed(0.01).fixed_decimals(2).suffix(" mm"));
             for v in [1.55f32, 1.60, 1.65, 1.75] {
@@ -589,13 +590,13 @@ impl App {
                 }
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Seal-cap recess");
             ui.add(mm(&mut st.seal_mm, 0.0, 1.5));
             ui.label("per side, Ø");
             ui.add(mm(&mut st.counterbore_mm, 1.6, 4.0));
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Printed pins");
             ui.add(egui::DragValue::new(&mut st.pin_print_clear).range(lo..=hi).speed(0.01).fixed_decimals(2).suffix(" mm"));
             ui.label(RichText::new(format!("thinner than the hole ({lo:.2}–{hi:.2})")).size(11.5).color(Color32::from_gray(150)));

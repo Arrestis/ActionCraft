@@ -70,7 +70,7 @@ impl App {
             }
         });
         let (rad, axl) = reg_pin_clearance(self.material);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Registration pins");
             ui.add(egui::Slider::new(&mut self.clam.pins, 2..=4));
             ui.label("Ø");
@@ -78,7 +78,7 @@ impl App {
             ui.label("tall");
             ui.add(crate::ui::mm(&mut self.clam.pin_h, 1.0, 5.0));
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Seam");
             ui.add(egui::Slider::new(&mut self.clam.offset, -6.0..=6.0).suffix(" mm").text("forward / back"));
         });

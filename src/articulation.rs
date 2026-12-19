@@ -87,7 +87,7 @@ pub fn kind_for(region: Region, arch: Architecture) -> JointKind {
         Architecture::Classic => region.joint(),
         Architecture::HeroHack => match region {
             // deep barbell / dumbbell ball-socket wells in the torso and pelvis
-            Region::Neck | Region::Shoulder | Region::Waist => JointKind::Ball,
+            Region::Neck | Region::Shoulder | Region::Diaphragm | Region::Waist => JointKind::Ball,
             Region::Hip => JointKind::TBar,
             // mushroom swivel pegs that pop in and out
             Region::Bicep | Region::Thigh | Region::Boot | Region::Wrist | Region::Ankle | Region::NeckBase => JointKind::Peg,
@@ -145,7 +145,7 @@ pub fn restraint_ranges(s: &Suggestion, mode: RestraintMode) -> ([f32; 2], [f32;
             (if left { abd } else { [-abd[1], -abd[0]] }, w([-45.0, 165.0], [-60.0, 180.0]), [0.0, 0.0])
         }
         Region::Bicep | Region::Thigh | Region::Boot => ([0.0, 0.0], [-180.0, 180.0], [0.0, 0.0]),
-        Region::Waist => ([0.0, 0.0], w([-45.0, 45.0], [-90.0, 90.0]), [0.0, 0.0]),
+        Region::Diaphragm | Region::Waist => ([0.0, 0.0], w([-45.0, 45.0], [-90.0, 90.0]), [0.0, 0.0]),
         // flexion (forward is negative, as in the barbell hips) and the split
         Region::Hip => (w([-95.0, 20.0], [-120.0, 30.0]), w([0.0, 45.0], [-10.0, 80.0]), [0.0, 0.0]),
         // the rocker (side tilt) for two-footed standing, and up / down flex

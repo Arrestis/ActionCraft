@@ -5,9 +5,10 @@
 
 use crate::anatomy::{self, Region, Suggestion, LANDMARKS};
 use crate::app::*;
+use crate::canon::{self, CanonPreset, TorsoSplit};
 use crate::mesh::*;
 use crate::ui::{big_button, section};
-use crate::xform::CutPlane;
+use crate::xform::{CutPlane, CutRole};
 use eframe::egui::{self, Color32, RichText};
 
 /// Body-part names the auto-split gives the piece each anatomical cut takes off.
@@ -21,6 +22,7 @@ fn piece_name(region: Region, side: i8) -> Option<String> {
         Region::Shoulder => "Upper Arm",
         Region::Elbow => "Forearm",
         Region::Wrist => "Hand",
+        Region::Diaphragm => "Abdomen",
         Region::Waist => "Pelvis",
         Region::Hip => "Thigh",
         Region::Knee => "Shin",
@@ -41,7 +43,13 @@ pub fn separation_planes(sugg: &[Suggestion], height: f32) -> Vec<CutPlane> {
     for s in order {
         let n = normalize(s.normal);
         let r = if s.cut_reach > 0.0 { s.cut_reach } else { reach.max(s.diameter * 0.8) };
-        let plane = |name: String, point: V3| CutPlane { name, point, normal: n, hinge_deg: s.hinge_deg, reach: r, enabled: true };
+        let role = match s.region {
+            Region::Shoulder => CutRole::ShoulderSocket,
+            Region::Diaphragm => CutRole::Diaphragm,
+            Region::Waist => CutRole::Beltline,
+            _ => CutRole::General,
+        };
+        let plane = |name: String, point: V3| CutPlane { name, point, normal: n, hinge_deg: s.hinge_deg, reach: r, enabled: true, auto: true, role };
         if s.region == Region::Neck {
             // the scan puts the head ball at the skull base: the Head comes off just under it, and the
             // Neck piece runs from there down to where the neck meets the shoulders (at least 4% of the
@@ -52,6 +60,54 @@ pub fn separation_planes(sugg: &[Suggestion], height: f32) -> Vec<CutPlane> {
             out.push(plane("Head".into(), sub(skull, scale(n, 0.5))));
         } else if let Some(name) = piece_name(s.region, s.side) {
             out.push(plane(name, s.point));
+        }
+    }
+    out
+}
+
+/// The da Vinci–guided separation planes. By default the torso stays one continuous clamshell:
+/// the Waist/Pelvis plane is left out unless the user explicitly enables the Pelvic/Beltline split
+/// (59%) or the Diaphragm / Ab Crunch split (64%). Those torso splits get a reach that spans the
+/// whole torso, so the upper chest and trapezius stay intact while the split happens at the right
+/// anatomical height.
+pub fn separation_planes_guided(
+    sugg: &[Suggestion],
+    lo: V3,
+    hi: V3,
+    preset: CanonPreset,
+    mode: TorsoSplit,
+) -> Vec<CutPlane> {
+    let h = (hi[1] - lo[1]).max(1e-3);
+    let mut out: Vec<CutPlane> = separation_planes(sugg, h)
+        .into_iter()
+        .filter(|c| !matches!(c.role, CutRole::Beltline | CutRole::Diaphragm))
+        .collect();
+    let cx = (lo[0] + hi[0]) * 0.5;
+    let cz = (lo[2] + hi[2]) * 0.5;
+    if let Some(lm) = mode.landmark() {
+        if let Some(l) = canon::line_for(preset, lm) {
+            let (name, role) = match mode {
+                TorsoSplit::Beltline => ("Pelvis", CutRole::Beltline),
+                TorsoSplit::Diaphragm => ("Abdomen", CutRole::Diaphragm),
+                TorsoSplit::Locked => unreachable!(),
+            };
+            // the torso split goes after the arms are off, before the hip cuts (Region::ORDER)
+            let plane = CutPlane {
+                name: name.into(),
+                point: [cx, lo[1] + l.mid() * h, cz],
+                normal: [0.0, -1.0, 0.0],
+                hinge_deg: 0.0,
+                reach: 0.25 * h,
+                enabled: true,
+                auto: true,
+                role,
+            };
+            // insert before the first hip / thigh plane so the pelvis and thighs split off it cleanly
+            let pos = out
+                .iter()
+                .position(|c| matches!(c.role, CutRole::General) && (c.name.contains("Thigh") || c.name.contains("Hip")))
+                .unwrap_or(out.len());
+            out.insert(pos, plane);
         }
     }
     out
@@ -151,26 +207,40 @@ impl App {
         let Some(m) = &self.model else { return };
         // landmarks from the chosen scanner if it has run (Blender / helper), else the offline engine
         let scanned = (!self.suggestions.is_empty() && self.suggestions.iter().all(|s| s.parts.is_none())).then(|| self.suggestions.clone());
+        let (lo, hi) = m.bounds();
+        let (canon_preset, torso_mode) = (self.steps.canon, self.steps.torso_split);
         let found = anatomy::auto_detect(m, self.outfit).map(|mut seg| {
             if let Some(s) = scanned {
                 seg.suggestions = s;
             }
+            // da Vinci Engine: keep the torso locked unless an explicit split was enabled, and
+            // anchor every shoulder cut as a vertical / angled arm-socket plane.
+            let notes = canon::sync_torso_suggestions(&mut seg.suggestions, lo, hi, canon_preset, torso_mode);
+            seg.notes.extend(notes);
+            let guard = canon::guard_suggestions(&mut seg.suggestions, lo, hi, canon_preset, torso_mode);
+            seg.notes.extend(guard);
             seg
         });
         match found {
             Ok(seg) => {
-                let (lo, hi) = m.bounds();
-                let planes = separation_planes(&seg.suggestions, hi[1] - lo[1]);
+                let planes = separation_planes_guided(&seg.suggestions, lo, hi, canon_preset, torso_mode);
                 let n = planes.len();
                 self.manual_cuts = planes;
                 self.suggestions.clear();
                 self.sugg_sel = None;
-                self.sel_item = None;
+                // select the enabled torso split for the live da Vinci readout, else the first arm-socket cut
+                let pick = self
+                    .manual_cuts
+                    .iter()
+                    .position(|c| matches!(c.role, CutRole::Beltline | CutRole::Diaphragm) && c.enabled)
+                    .or_else(|| self.manual_cuts.iter().position(|c| c.role == CutRole::ShoulderSocket));
+                self.sel_item = pick.map(crate::xform::SelItem::Manual);
                 // garment-preserving pockets ride along to the joint build, by the part each cut makes
                 self.pending_garments = seg
                     .suggestions
                     .iter()
                     .filter(|s| s.garment_depth > 0.0)
+                    .filter(|s| torso_mode != TorsoSplit::Locked || !matches!(s.region, Region::Waist | Region::Diaphragm))
                     .filter_map(|s| piece_name(s.region, s.side).or_else(|| (s.region == Region::Neck).then(|| "Neck".to_string())).map(|n| (n, s.garment_depth, s.garment_on_child)))
                     .collect();
                 for c in &seg.cavities {
@@ -191,7 +261,16 @@ impl App {
                 self.show_autoseg = true;
                 if self.blender_ready() {
                     let preset = self.outfit.key();
-                    self.send_model_job("autosplit", serde_json::json!({ "preset": preset }), "autosplit");
+                    self.send_model_job(
+                        "autosplit",
+                        serde_json::json!({
+                            "preset": preset,
+                            "torso_split": torso_mode.key(),
+                            "canon": canon_preset.key(),
+                            "shoulder_zone": [canon::SHOULDER_ZONE.0, canon::SHOULDER_ZONE.1],
+                        }),
+                        "autosplit",
+                    );
                     msg += " Blender is double-checking with its geodesic solver…";
                 }
                 self.good(msg);
@@ -223,6 +302,7 @@ impl App {
                 "Shoulder" => Region::Shoulder,
                 "Elbow" => Region::Elbow,
                 "Wrist" => Region::Wrist,
+                "Diaphragm" => Region::Diaphragm,
                 "Waist" => Region::Waist,
                 "Hip" => Region::Hip,
                 "Knee" => Region::Knee,
@@ -244,13 +324,17 @@ impl App {
                 }
             }
         }
-        let planes = separation_planes(&seg.suggestions, h);
+        let guard = canon::guard_suggestions(&mut seg.suggestions, lo, hi, self.steps.canon, self.steps.torso_split);
+        let sync = canon::sync_torso_suggestions(&mut seg.suggestions, lo, hi, self.steps.canon, self.steps.torso_split);
+        let planes = separation_planes_guided(&seg.suggestions, lo, hi, self.steps.canon, self.steps.torso_split);
         // keep hand-edited planes; replace the rest by name
         for p in planes {
             if let Some(c) = self.manual_cuts.iter_mut().find(|c| c.name == p.name && c.enabled) {
                 c.point = p.point;
             }
         }
+        seg.notes.extend(guard);
+        seg.notes.extend(sync);
         seg.notes.push(format!("Blender's geodesic solver traced {seen} joints; {moved} agreed and were averaged in."));
         self.good(format!("{} · {moved} spot(s) refined", r.message));
     }
@@ -485,11 +569,16 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
 
     /// Cut along every enabled plane and name the pieces.
     pub fn separate_now(&mut self) {
-        let Some(m) = &self.model else { return };
+        let Some((lo, hi)) = self.model.as_ref().map(|m| m.bounds()) else { return };
+        let cx = (lo[0] + hi[0]) * 0.5;
+        // da Vinci guard: never slice flat across the deltoids / acromion, and keep the torso
+        // clamshell continuous unless an explicit Diaphragm or Beltline split is enabled.
+        let guard_notes = canon::guard_manual_cuts(&mut self.manual_cuts, lo, hi, self.steps.canon, self.steps.torso_split, cx);
         if self.manual_cuts.iter().all(|c| !c.enabled) {
             self.warn("No cut planes yet: click Auto-Detect Joints & Separate Limbs, draw a cut line, or add a cut plane.");
             return;
         }
+        let Some(m) = &self.model else { return };
         let (sep, made, skipped) = separate_model(m, &self.manual_cuts);
         if made.is_empty() {
             self.warn("None of the cut planes passed through the model. Move them onto the figure and try again.");
@@ -508,6 +597,9 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         let mut msg = format!("Separated into {} body parts: {}", self.model.as_ref().map(|m| m.parts.len()).unwrap_or(0), made.join(", "));
         if !skipped.is_empty() {
             msg += &format!(" ({} plane(s) missed: {})", skipped.len(), skipped.join(", "));
+        }
+        if !guard_notes.is_empty() {
+            msg += &format!(" · da Vinci guard: {}", guard_notes.join("; "));
         }
         self.good(msg);
     }
@@ -605,7 +697,7 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
 
     /// Step 3 panel.
     pub fn tab_separate(&mut self, ui: &mut egui::Ui) {
-        section(ui, "3 · Separate Body Parts");
+        section(ui, "3 · Cut — separate body parts");
         ui.label(
             RichText::new("Split the figure into separate body parts first: Head, Neck, Torso, Pelvis, Upper Arms, Forearms, Hands, Thighs, Shins and Feet. Joints are placed between these parts in the next step.")
                 .size(12.5),
@@ -729,7 +821,7 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
 
     /// Step 4 panel: place and customise joints on the separated parts, then build them.
     pub fn tab_place_joints(&mut self, ui: &mut egui::Ui) {
-        section(ui, "4 · Place & Customize Joints");
+        section(ui, "4 · Add Joints — place & customize");
         if !self.is_separated() {
             ui.label(RichText::new("⚠ Separate the body parts first. Joints go between separate parts, so they can be centred inside each part and sized from it.").color(WARN));
             if big_button(ui, "◀ Go to 3. Cut").clicked() {
@@ -824,5 +916,64 @@ mod tests {
         std::fs::create_dir_all(&dir16).unwrap();
         save_obj(&plan16.model, &dir16.join("figure.obj"), false).unwrap();
         std::fs::write(dir16.join("joints.json"), serde_json::to_string_pretty(&plan16.joints).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn davinci_torso_policy_keeps_torso_whole_and_snaps_enabled_splits() {
+        let mut fig = test_figure();
+        let mut one = Part::new("Figure", [200, 180, 160]);
+        for p in &fig.parts {
+            one.append(p);
+        }
+        fig.parts = vec![one];
+        let (lo, hi) = fig.bounds();
+        let h = hi[1] - lo[1];
+        let scan = anatomy::scan_geometric(&fig).unwrap();
+        let mut sugg = scan.suggestions;
+        let _ = canon::sync_torso_suggestions(&mut sugg, lo, hi, CanonPreset::ClassicalAdult, TorsoSplit::Locked);
+        let _ = canon::guard_suggestions(&mut sugg, lo, hi, CanonPreset::ClassicalAdult, TorsoSplit::Locked);
+
+        // default: locked — no waist / pelvis cut plane, torso clamshell stays one piece
+        let planes = separation_planes_guided(&sugg, lo, hi, CanonPreset::ClassicalAdult, TorsoSplit::Locked);
+        assert!(planes.iter().all(|c| c.role != CutRole::Beltline && c.role != CutRole::Diaphragm), "no torso split plane while locked");
+        let shoulder = planes.iter().find(|c| c.role == CutRole::ShoulderSocket).expect("shoulder arm-socket planes");
+        assert!(canon::arm_socket_valid(canon::side_of_name(&shoulder.name, shoulder.point[0], (lo[0] + hi[0]) * 0.5), shoulder.normal));
+        let (sep, made, _) = separate_model(&fig, &planes);
+        let names: Vec<&str> = sep.parts.iter().map(|p| p.name.as_str()).collect();
+        assert!(!names.contains(&"Pelvis") && !names.contains(&"Abdomen"), "torso stays whole: {names:?} ({made:?})");
+        assert!(names.contains(&"Torso"), "{names:?}");
+        assert!(sep.manifold_report().is_watertight());
+        let torso = sep.parts.iter().find(|p| p.name == "Torso").unwrap();
+        let (tlo, thi) = torso.bounds();
+        assert!(tlo[1] < lo[1] + 0.47 * h, "the locked torso stays continuous down through the pelvis (bottom {:.1} mm)", tlo[1]);
+        assert!(thi[1] > lo[1] + 0.70 * h, "the locked torso keeps the upper chest (top {:.1} mm)", thi[1]);
+
+        // explicit Beltline split at 59%: Pelvis comes off the torso
+        let planes = separation_planes_guided(&sugg, lo, hi, CanonPreset::ClassicalAdult, TorsoSplit::Beltline);
+        let belt = planes.iter().find(|c| c.role == CutRole::Beltline).expect("beltline plane");
+        assert!((belt.point[1] - (lo[1] + 0.59 * h)).abs() < 0.2, "beltline at 59%: {}", belt.point[1]);
+        let (sep, _, _) = separate_model(&fig, &planes);
+        let names: Vec<&str> = sep.parts.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"Pelvis"), "beltline split makes a pelvis: {names:?}");
+        assert!(!names.contains(&"Abdomen"));
+        assert!(sep.manifold_report().is_watertight());
+        let torso = sep.parts.iter().find(|p| p.name == "Torso").unwrap();
+        let pelvis = sep.parts.iter().find(|p| p.name == "Pelvis").unwrap();
+        assert_eq!(pelvis.parent, Some(sep.parts.iter().position(|p| p.name == "Torso").unwrap()));
+        assert!((torso.bounds().0[1] - (lo[1] + 0.59 * h)).abs() < 3.0, "upper torso starts at the beltline (bottom {:.1} mm)", torso.bounds().0[1]);
+
+        // explicit Diaphragm / Ab Crunch split at 64%: the abdomen comes off at the lower ribcage
+        let planes = separation_planes_guided(&sugg, lo, hi, CanonPreset::ClassicalAdult, TorsoSplit::Diaphragm);
+        let dia = planes.iter().find(|c| c.role == CutRole::Diaphragm).expect("diaphragm plane");
+        assert!((dia.point[1] - (lo[1] + 0.64 * h)).abs() < 0.2, "diaphragm at 64%: {}", dia.point[1]);
+        let (sep, _, _) = separate_model(&fig, &planes);
+        let names: Vec<&str> = sep.parts.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"Abdomen"), "diaphragm split makes an abdomen: {names:?}");
+        assert!(!names.contains(&"Pelvis"));
+        assert!(sep.manifold_report().is_watertight());
+        let abdomen = sep.parts.iter().find(|p| p.name == "Abdomen").unwrap();
+        assert_eq!(abdomen.parent, Some(sep.parts.iter().position(|p| p.name == "Torso").unwrap()));
+        let seams = anatomy::seam_joints(&sep, 1.5, 0.2, 1.0);
+        assert!(seams.iter().any(|s| s.region == Region::Diaphragm), "ab crunch joint is proposed on the diaphragm seam: {:?}", seams.iter().map(|s| s.name()).collect::<Vec<_>>());
     }
 }
