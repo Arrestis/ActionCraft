@@ -13,7 +13,18 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 - **macOS:** download the `.dmg`. The first time, right-click the app and choose **Open** (Gatekeeper).
 - **Linux:** download the `.AppImage`, `.deb`, `.rpm` or `.tar.gz`.
 
-All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time with **Find Blender…**.
+All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
+
+### What's new in 0.14.0 — A calmer window with movable icons
+- **One slim icon toolbar in the 3D view:** the three rows of text buttons are replaced by a floating bar of clear painted icons — Solid, Wireframe, X-Ray, Frame All, Front / Side / Back / Top, Orbit, Pan, Move / Rotate / Scale, Draw Cut Line, Add Cut, Add Ball, Ghost (see-through joints), Symmetry, Frame Selected, Undo, Redo and Delete — with the Explode slider at its right end. Hover any icon for a plain-language tooltip; Undo, Redo and Delete grey out when there is nothing to act on.
+- **Move the icons like in Photoshop:** drag any icon onto another spot to move it there. Drag the dotted grip on the left to move the whole toolbar anywhere in the 3D view (double-click the grip to dock it back at the top-left). Right-click an icon to hide it. **View › Customize Toolbar…** (or right-click the grip or an icon) shows every icon: click one to show or hide it, drag to move it, and **Reset to Default** puts everything back. The arrangement is saved in your settings and restored the next time you open ActionCraft.
+- **Menus instead of button rows:** the top bar now holds the ActionCraft name, the **Resin / Filament** switch and four menus — **File** (Import, Samples: Test Figure, Limb Block, Tolerance Strip; Open / Save project; Quit), **View** (Frame All / Selected, Camera, Shading, Explode, Step panel / Scene panel switches, Customize Toolbar, Reset Toolbar), **Tools** (AI Brain, References, Design Learner) and **Help** (User Manual, About ActionCraft) — plus the Blender status at the right. Click the Blender status for **Find Blender…**, **Use bundled Blender** and **Reconnect**.
+- **Tidier panels:** the Scene panel has an **Import** button and a **+ New** menu for the Test Figure, Limb Block and Tolerance Strip, and **Resize & Orient** starts folded away so every part is visible; the duplicate view styles and Explode slider are gone from it. Step 1 shows a one-line print-profile summary instead of a second material switch, and the da Vinci Anatomy Guide in Steps 3 and 4 starts folded away. **View › Step panel / Scene panel** hides either side panel for a full-width 3D view.
+- Includes everything from 0.13.1 below (reliable release builds, AI Brain GPU memory access).
+
+### What's new in 0.13.1 — Reliable release build
+- **Release builds fixed:** the optional AI vision helper source (`src/brain/openai.rs`) is now included in the published repository instead of being caught by the `brain/` ignore rule. Fresh checkouts now compile cleanly on Windows, macOS and Linux.
+- **GPU acceleration and full memory access:** the AI Brain's **Graphics memory and RAM** setting defaults to Auto, which uses the NVIDIA graphics card when the model fits and shares the card with system RAM when it does not; **Share graphics card + RAM** gives larger models full access to both. GPU diagnostics in Step 1 report the card, window renderer and Blender Cycles devices.
 
 ### What's new in 0.13.0 — da Vinci Engine & Anatomy Info System
 - **Built-in da Vinci Engine (always offline):** a proportion and joint-axis table grounded in Leonardo da Vinci's *Vitruvian Man* / 8-head canon and *Gray's Anatomy* skeletal landmarks: head top 100%, chin / neck pivot 86–87.5%, shoulder pivot 81–83%, lower ribcage / diaphragm cut 63–65%, elbow hinge 62–64%, pelvic / beltline split 58–60%, hip ball 50–52%, wrist 47–49%, knee hinge 27–29%, ankle rocker 5–6.5%. Select **Classical Adult (7.5–8 Heads)**, **Heroic Action Figure (~7.5–8 Heads, broader shoulders)** or **Stylized / Bulky Outfit**.
@@ -198,7 +209,7 @@ Built to the same patterns as printed 5.5" collector figure kits:
 ### 1. Blender (bundled; the background engine)
 The release packages include **Blender 4.5 LTS** in their own `blender/` folder (unchanged, with Blender's GPL licence and notices), so there is nothing else to install. The exceptions are Windows x86 and Linux ARM64, which have no Blender builds, and the `.rpm` / Arch packages, which use the distribution's `blender` package. A Blender you pick with **Find Blender…** (or `BLENDER_PATH`) always takes priority; **↺ Use bundled Blender** switches back. Build scripts: `scripts/build.ps1 -BundleBlender` and `BUNDLE_BLENDER=1 scripts/build.sh` (optionally `-BlenderSeries` / `BLENDER_SERIES`, or a local `-BlenderDir` / `BLENDER_DIR` / `BLENDER_APP`).
 - Using your own Blender instead: install [Blender](https://www.blender.org/download/) **4.2 or newer** (tested with 4.5 and 5.3). Any install method works: the installer, the Microsoft Store, the Mac App Store or `.dmg`, Steam, Snap, Flatpak, or a distro package.
-- ActionCraft looks in the usual install folders, on `PATH`, and in the `BLENDER_PATH` environment variable. If it can't find Blender, click **Find Blender…** in the top bar and pick `blender.exe` (Windows), `Blender.app` → `Contents/MacOS/Blender` (macOS) or the `blender` program (Linux). The choice is remembered.
+- ActionCraft looks in the usual install folders, on `PATH`, and in the `BLENDER_PATH` environment variable. If it can't find Blender, click the Blender status in the top bar, choose **Find Blender…** and pick `blender.exe` (Windows), `Blender.app` → `Contents/MacOS/Blender` (macOS) or the `blender` program (Linux). The choice is remembered.
 - The built-in tools (viewport, sculpting, cutting, anatomy scan, STL/OBJ import and export) work without Blender. Joints, remeshing, hollowing, `.glb`/`.blend` import and `.blend` export need it.
 
 #### Running Blender headless
@@ -303,6 +314,8 @@ To make the installers on your own machine (output goes to `dist/`):
 - `--manual [section] [search words]`: open the User Manual on start (e.g. `--manual 4 "drain hole"`).
 - `--test-ai [file] [--mock] [--base URL] [--model ID]`: AI vision end-to-end check: offline scan, connection test, front/side pictures to the model, JSON validation, projection onto the mesh, shoulder/hip wall margins. `--mock` uses a built-in test server; an unreachable server falls back to the offline result. `ACTIONCRAFT_AI_KEY` sets an API key.
 - `--delete-demo`: deletes a part and a joint like the Delete key, undoes and redoes them, and reports the result (with `--screenshot`).
+- `--toolbar-demo`: moves, hides, shows, saves and resets toolbar icons the way dragging and Customize Toolbar do, reports the result in the status bar, and leaves a rearranged toolbar on screen for the picture (session only, nothing is saved).
+- `--customize-toolbar`: start with **Customize Toolbar** open in the 3D view (handy with `--screenshot`).
 - `--test-anatomy <file> [--pose auto|arms-down|tpose] [--check-shoulders]`: no window; scans a figure at full resolution, prints the pose, part sizes at 140 mm, landmarks and Auto-Detect joints, cross-checks the arm seams with headless Blender (if found), and with `--check-shoulders` checks every joint's wall through its swing. Exits with an error if anything breaks through.
 
 ## How it works
@@ -318,6 +331,7 @@ ActionCraft (Rust + egui)                      Blender (background)
 
 - `src/mesh.rs`: mesh data, sample generators, STL/OBJ, manifold check, 140 mm scaling, capped plane cuts, sculpt brushes
 - `src/render.rs`: the software 3D viewport (flat shading, wireframe, X-ray, explode, pose)
+- `src/toolbar.rs`: the floating, movable icon toolbar of the 3D view (drag to reorder, hide / show, Customize Toolbar, saved layout)
 - `src/blender.rs` + `blender/actioncraft_bridge.py`: Blender detection and the background worker
 - `src/app.rs`, `src/ui.rs`, `src/tabs.rs`: app state, window layout and the five workflow tabs
 - `src/settings.rs`: print profiles, joint types, generator choices, saved settings

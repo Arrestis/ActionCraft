@@ -247,6 +247,9 @@ pub struct Config {
     /// Optional local vision helper (off by default; never downloads anything).
     #[serde(default)]
     pub vision: crate::vision::VisionConfig,
+    /// Arrangement of the 3D-view icon toolbar (order, hidden icons, position), like a Photoshop toolbar.
+    #[serde(default)]
+    pub toolbar: crate::toolbar::ToolbarLayout,
 }
 
 pub fn config_path() -> PathBuf {

@@ -7,8 +7,8 @@
 //! * **Right-click menus** on parts and joints (in the 3D view and in the lists), library items,
 //!   templates and reference pictures: Open / Select, Rename, Duplicate, Reset Transform, Mirror,
 //!   Hide / Isolate, Delete.
-//! * **Viewport toolbar** buttons for Orbit / Pan (what a left-drag does), Frame Selected, Undo, Redo
-//!   and Delete, so nothing needs a keyboard shortcut.
+//! * The **3D-view toolbar** (see `toolbar.rs`) carries Orbit / Pan, Frame Selected, Undo, Redo and
+//!   Delete as movable icons, so nothing needs a keyboard shortcut.
 
 use crate::anatomy::Suggestion;
 use crate::app::*;
@@ -82,6 +82,8 @@ pub struct MouseState {
     pub rename: Option<(usize, String)>,
     pub nav: NavMode,
     pub ctx_target: Option<CtxTarget>,
+    /// The floating movable icon toolbar of the 3D view (see `toolbar.rs`).
+    pub toolbar: crate::toolbar::ToolbarState,
 }
 
 /// Actions on a scene part (from a right-click menu).
@@ -666,52 +668,6 @@ impl App {
         }
     }
 
-    /// Plan-editing buttons for the Tools row: Add Cut, Add Ball Joint, X-Ray, Symmetry.
-    pub fn edit_toolbar(&mut self, row: &mut egui::Ui) {
-        row.separator();
-        if row.button("+ Cut").on_hover_text("Add Cut: a new cut line across the selected part (Step 3)").clicked() {
-            self.tab = Tab::Cut;
-            self.add_cut_line();
-        }
-        if row.selectable_label(self.steps.place_ball, "+ Ball").on_hover_text("Add Ball Joint: then click on the model (or select a cut line first to snap to it)").clicked() {
-            self.steps.place_ball = !self.steps.place_ball;
-            if self.steps.place_ball && !matches!(self.tab, Tab::Cut | Tab::Joints) {
-                self.tab = Tab::Cut;
-            }
-        }
-        if row.selectable_label(self.steps.ghost > 0.0, "X-Ray").on_hover_text("Ghost mesh: see joints, sockets and pin channels inside (set how see-through in Check Clearances, Step 5)").clicked() {
-            self.steps.ghost = if self.steps.ghost > 0.0 { 0.0 } else { 0.6 };
-        }
-        if row.selectable_label(self.steps.symmetry, "L↔R").on_hover_text("Symmetry lock (on by default): editing a joint on one side mirrors it onto the other").clicked() {
-            self.steps.symmetry = !self.steps.symmetry;
-        }
-    }
-
-    /// The viewport toolbar's mouse controls (second row): Orbit / Pan, Frame Selected, Undo, Redo, Delete.
-    pub fn mouse_toolbar(&mut self, row: &mut egui::Ui) {
-        if row.selectable_label(self.mouse.nav == NavMode::Orbit, "Orbit").on_hover_text("Left-drag on empty space turns the view (right-drag always orbits)").clicked() {
-            self.mouse.nav = NavMode::Orbit;
-        }
-        if row.selectable_label(self.mouse.nav == NavMode::Pan, "Pan").on_hover_text("Left-drag on empty space slides the view (middle-drag or Shift+right-drag always pans)").clicked() {
-            self.mouse.nav = NavMode::Pan;
-        }
-        if row.button("⛶ Frame Selected").on_hover_text("Fit the selected part or joint in view (everything if nothing is selected)").clicked() {
-            self.frame_selected();
-        }
-        row.separator();
-        let can_undo = !self.history.undo.is_empty() || !self.mouse.edit_undo.is_empty();
-        let can_redo = !self.history.redo.is_empty() || !self.mouse.edit_redo.is_empty();
-        if row.add_enabled(can_undo, egui::Button::new("Undo")).on_hover_text("Undo (Ctrl+Z)").clicked() {
-            self.do_undo();
-        }
-        if row.add_enabled(can_redo, egui::Button::new("Redo")).on_hover_text("Redo (Ctrl+Y)").clicked() {
-            self.do_redo();
-        }
-        let has_sel = self.selected.is_some() || self.sel_item.is_some() || self.sugg_sel.is_some() || self.mouse.focus != DeleteFocus::Scene;
-        if row.add_enabled(has_sel, egui::Button::new("🗑 Delete")).on_hover_text("Delete the selected part, joint or cut plane (Delete key)").clicked() {
-            self.delete_selected();
-        }
-    }
 }
 
 impl App {

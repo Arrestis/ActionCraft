@@ -35,6 +35,7 @@ mod settings;
 mod skeleton;
 mod template_ui;
 mod templates;
+mod toolbar;
 mod tabs;
 mod ui;
 mod xform;

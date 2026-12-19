@@ -29,11 +29,11 @@ You don't need to know 3D modelling. This guide walks you through every step in 
 
 ### Connect Blender
 
-ActionCraft starts its built-in Blender by itself. Look at the top-right corner of the window:
+ActionCraft starts its built-in Blender by itself. Look at the top-right corner of the window; the coloured **Blender** button there is also the Blender menu — click it for **📂 Find Blender…**, **↺ Use bundled Blender** and **🔄 Reconnect**:
 
-- **✔ Blender 4.x connected** (green): you're ready.
-- Already have a different Blender you'd rather use? Click **📂 Find Blender…** and pick its program. ActionCraft remembers it. **↺ Use bundled Blender** switches back.
-- **⚠ Blender not found** (red, only on packages without Blender): install Blender from [blender.org](https://www.blender.org/download/), then click **📂 Find Blender…** and pick it:
+- **✔ Blender Ready** (green): you're ready.
+- Already have a different Blender you'd rather use? Click the Blender button, choose **📂 Find Blender…** and pick its program. ActionCraft remembers it. **↺ Use bundled Blender** switches back.
+- **⚠ Blender not found** (red, only on packages without Blender): install Blender from [blender.org](https://www.blender.org/download/), then click the Blender button, choose **📂 Find Blender…** and pick it:
   - **Windows:** usually `C:\Program Files\Blender Foundation\Blender 4.x\blender.exe`
   - **macOS:** `Applications › Blender.app`
   - **Linux:** usually `/usr/bin/blender`, or wherever you unpacked it
@@ -70,19 +70,20 @@ You can switch at any time. Joints built afterwards use the new sizes.
    ##############
 ```
 
-> **Tip:** Not sure your printer is accurate? Click **📏 Tolerance Strip** in the Scene panel (right side) and print it. It's a row of pegs and rings with slightly different gaps. Use the one that turns smoothly to set your gap in **5. Relief, Pose & Export › Print profile**.
+> **Tip:** Not sure your printer is accurate? Click **+ New** at the top of the Scene panel (right side) and choose **📏 Tolerance Strip** (it is also under **File › Samples**). Print it: it's a row of pegs and rings with slightly different gaps. Use the one that turns smoothly to set your gap in **5. Relief, Pose & Export › Print profile**.
 
 ### Find your way around
 
-- **Top bar:** the material choice, **💡 AI Brain** (picture-to-3D only; finding joints never needs a download), Blender status, and **?** for this manual.
+- **Top bar:** the **Resin / Filament** switch, four menus (**File**, **View**, **Tools**, **Help**), the **Blender** status button, and **?** for this manual. **File** holds Import, the one-click samples (Test Figure, Limb Block, Tolerance Strip) and projects; **Tools** opens the AI Brain, References and the Design Learner.
 - **Step buttons** (second row): the five steps, from left to right.
 - **Left panel:** the tools for the step you're on.
 - **Middle:** the 3D view. Drag to turn the model, right-drag to move it, scroll to zoom, and press **F** to fit the model in the view.
-- **Right panel (Scene):** Import, the Test Figure, Resize & Orient, the list of parts, and view styles (Solid, Wireframe, X-Ray).
+- **3D toolbar (floating icons at the top-left of the 3D view):** one icon per command — view style (Solid, Wireframe, X-Ray), Frame All, Front / Side / Back / Top, Orbit / Pan, Move / Rotate / Scale, Draw Cut Line, Add Cut, Add Ball, Ghost (see-through joints), Symmetry, Frame Selected, Undo, Redo, Delete — with the **Explode** slider at its right end. Hold the pointer over any icon to see what it does. **Move the icons like in Photoshop:** drag an icon onto another spot to move it there; drag the dotted grip on the left to move the whole toolbar (double-click the grip to dock it back); right-click an icon to hide it. **View › Customize Toolbar…** shows every icon so you can click to show or hide it, drag to move it, or **Reset to Default**. Your arrangement is remembered.
+- **Right panel (Scene):** **Import**, **+ New** (Test Figure, Limb Block, Tolerance Strip), the list of parts, and the fold-out **Resize & Orient**. The view styles and Explode are on the 3D toolbar (and in the **View** menu), and **View** can also hide either side panel for a wider 3D view.
 - **Bottom bar:** the latest message, plus the model's size and triangle count.
 - **Undo / Redo:** Ctrl+Z / Ctrl+Y (Cmd on a Mac).
 
-> **Tip:** Want to try things first? Click **👤 Test Figure** in the Scene panel. It loads a ready-made 140 mm mannequin to practise on.
+> **Tip:** Want to try things first? Click **+ New** in the Scene panel and choose **👤 Test Figure** (or **File › Samples › 👤 Test Figure**). It loads a ready-made 140 mm mannequin to practise on.
 
 ## Step 1 — Turning Pictures into a 3D Figure
 
@@ -93,7 +94,7 @@ Click **📷 1. Pics to 3D**. You have three ways to get a 3D figure.
 1. Under **1 · Reference pictures**, click each box (**Front**, **Side**, **Back**, **Head detail**) and choose a picture. You only need the front; more views give better results.
    - Use a plain background and a straight-on view.
    - The whole character should be in the picture, standing up, arms slightly away from the body.
-2. Click **💡 AI Brain** in the top bar. It checks your computer (graphics card, memory, disk space) and shows which free AI agents will run well on it.
+2. Click **Tools › 💡 AI Brain**. It checks your computer (graphics card, memory, disk space) and shows which free AI agents will run well on it.
 3. If it asks for **Python 3.11** or **Git**, click their **Install** buttons first.
 4. Pick an agent marked **Runs well here** and click its download button. Agents are big (several GB), so you can choose where they're stored. You only download each one once.
    - **If the download stops** (the internet drops, you cancel, or ActionCraft or the computer closes), nothing is lost. A dropped or stuck connection is retried by itself. Otherwise the agent shows **⏸ Download unfinished**: click **⟳ Resume download** and it carries on where it stopped, skipping the steps already done and keeping the part-downloaded files. The line under the step shows how much has arrived and how fast.
@@ -109,7 +110,7 @@ Online services such as **Meshy**, **Tripo AI** or **Rodin AI** can also make a 
 
 ### C. Import a model you already have
 
-Click **📥 Import…** in the Scene panel, or drag a file onto the window. ActionCraft opens:
+Click **📥 Import** in the Scene panel (or **File › Import model…**), or drag a file onto the window. ActionCraft opens:
 
 - **.stl**, **.obj**, **.glb**, **.gltf** and **.3mf** files directly in ActionCraft itself, at full resolution. These don't need Blender. A multi-part **.3mf**, **.glb** or **.gltf** kit arrives as separate parts.
 - **.blend**, **.ply** and **.fbx** files through Blender.
@@ -260,9 +261,9 @@ In Step 3 (Cut), open **AI Assistant Mode**. **Offline Only** (the default) neve
 
 Everything can be done with the mouse alone:
 
-- **3D view:** right-drag turns the view, middle-drag (or Shift + right-drag) slides it, and the scroll wheel zooms. A left-drag on empty space turns or slides the view; choose which with **Orbit** / **Pan** in the **Mouse** row of the toolbar. Left-click a part or a joint to select it and drag its handles to move it.
+- **3D view:** right-drag turns the view, middle-drag (or Shift + right-drag) slides it, and the scroll wheel zooms. A left-drag on empty space turns or slides the view; choose which with the **Orbit** (circular arrow) and **Pan** (hand) icons in the 3D toolbar. Left-click a part or a joint to select it and drag its handles to move it.
 - **Right-click** a part or a joint (in the 3D view, the Parts list or the joint list) for **Select, Frame, Rename, Duplicate, Mirror, Reset Transform, Hide, Isolate** and **Delete** (joints: Snap to Part Center, Mirror Left ↔ Right, Reset cut plane, Duplicate, Turn on/off, Delete). Right-click a learned-library item, a template or a reference picture for **Open**, **Rename** and **Delete**.
-- The **Mouse** toolbar row also has **Frame Selected**, **Undo**, **Redo** and **Delete**.
+- The 3D toolbar also has **Frame Selected** (brackets with a dot), **Undo**, **Redo** and **Delete** (trash can) icons.
 
 Press **Delete** (or **Backspace** on a Mac) to remove what you selected last. Parts, joints and cut planes go straight away, and **Undo** brings them back. Learned-library items, templates and reference pictures are files on your computer, so ActionCraft asks first. The key does nothing while you're typing in a box (a name, a search or a number).
 
@@ -389,7 +390,7 @@ Joints you place or move by hand are locked automatically (🔒), so suggesting 
 
 ### Learn from 3D models (Design Learner)
 
-Click **◈ Design Learner** in the top bar. Choose what to learn, then click **📂 Import & Learn from 3D Model…** and pick a `.stl`, `.obj`, `.glb`, `.gltf` or `.3mf` file. ActionCraft reads it at full resolution and studies it on your PC. It doesn't need Blender, Python, AI or the internet.
+Click **Tools › 🎓 Design Learner**. Choose what to learn, then click **📂 Import & Learn from 3D Model…** and pick a `.stl`, `.obj`, `.glb`, `.gltf` or `.3mf` file. ActionCraft reads it at full resolution and studies it on your PC. It doesn't need Blender, Python, AI or the internet.
 
 1. **Learn Joint Mechanism:** a joint on its own, or the cut-off end of a limb: a clevis hinge, a ball and socket, a disc hinge, a kneecap lug or a swivel peg. ActionCraft measures the moving piece, any pin holes (it recognises a 1.5 mm rod hole), a ball's size, and the gap between the piece and its socket. It saves the result as a **Custom Joint Template** in **My Templates**, which sizes itself to each limb.
 2. **Learn Limb & Split Pattern:** a figure that has already been cut up, as one multi-part file or one file with several pieces. ActionCraft finds every cut: two flat faces meeting on the same plane. It remembers each cut's height, side and angle relative to the figure, and any joint pocket in the cut face, as a **Character Split & Articulation Profile**.
@@ -424,7 +425,7 @@ When the joints are built, the rim stays whole on its shell with a well inside i
 
 ### Reference pictures beside your work
 
-Click **📚 References** in the top bar to open the **Joint & Shell Reference Viewer**: your own assembly sheets, breakdowns and finished figures, shown at full resolution next to the 3D view.
+Click **Tools › 📚 References** to open the **Joint & Shell Reference Viewer**: your own assembly sheets, breakdowns and finished figures, shown at full resolution next to the 3D view.
 
 - **➕ Add pictures…** copies pictures into your references folder.
 - Use **Fit**, **100%** or the zoom slider, and drag to look around.
@@ -602,7 +603,7 @@ Choose **Exploded** or **Assembled**, smooth shading, a blue or white background
 
 ### Messages you might see
 
-- **"Blender not found":** click **📂 Find Blender…** (see Getting Started).
+- **"Blender not found":** click the Blender status in the top bar and choose **📂 Find Blender…** (see Getting Started).
 - **"The model doesn't look upright":** use **Resize & Orient** to stand it up facing you, then scan again.
 - **"thin limb … joint shrunk":** the limb is thin there. Make it thicker in Step 2, or accept a smaller joint.
 - **"… still touch at the extremes":** that joint can't reach its full range without scraping. Reduce its **Bend** range a little, or move the joint slightly.

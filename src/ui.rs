@@ -1,13 +1,12 @@
-//! Window layout: top bar with the Resin/Filament toggle and Blender status,
-//! the five guided workflow step buttons, the scene panel, the 3D viewport and the
-//! `--screenshot` capture.
+//! Window layout: a compact top bar (Resin/Filament toggle, menus, Blender status), the five guided
+//! workflow step buttons, the left step panel, the right Scene panel (parts), the 3D viewport with
+//! its floating movable icon toolbar (see `toolbar.rs`) and the `--screenshot` capture.
 
 use crate::app::*;
-use crate::mesh::{self, FIGURE_HEIGHT_MM};
+use crate::mesh;
 use crate::render::{self, DrawOptions, Shading};
 use crate::settings::Material;
 use eframe::egui::{self, Color32, RichText, Sense, Vec2};
-use serde_json::json;
 use std::path::PathBuf;
 
 pub fn setup_style(ctx: &egui::Context) {
@@ -108,34 +107,38 @@ impl eframe::App for App {
         }
         self.top_bar(ctx);
         self.status_bar(ctx);
-        egui::SidePanel::left("tools").resizable(true).default_width(340.0).min_width(290.0).max_width(370.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                self.subpage_bar(ui);
-                match self.tab {
-                    Tab::Pics => {
-                        self.step1_presets(ui);
-                        self.tab_pics(ui)
+        if self.show_left {
+            egui::SidePanel::left("tools").resizable(true).default_width(340.0).min_width(290.0).max_width(370.0).show(ctx, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    self.subpage_bar(ui);
+                    match self.tab {
+                        Tab::Pics => {
+                            self.step1_presets(ui);
+                            self.tab_pics(ui)
+                        }
+                        Tab::Sculpt => self.tab_sculpt(ui),
+                        Tab::Cut => {
+                            self.davinci_guide_ui(ui);
+                            ui.separator();
+                            self.cut_lines_panel(ui);
+                            self.ai_panel(ui);
+                            ui.separator();
+                            self.tab_separate(ui)
+                        }
+                        Tab::Joints => {
+                            self.davinci_guide_ui(ui);
+                            ui.separator();
+                            self.tab_place_joints(ui)
+                        }
+                        Tab::Check => self.tab_check(ui),
+                        Tab::Test => self.tab_test(ui),
                     }
-                    Tab::Sculpt => self.tab_sculpt(ui),
-                    Tab::Cut => {
-                        self.davinci_guide_ui(ui);
-                        ui.separator();
-                        self.cut_lines_panel(ui);
-                        self.ai_panel(ui);
-                        ui.separator();
-                        self.tab_separate(ui)
-                    }
-                    Tab::Joints => {
-                        self.davinci_guide_ui(ui);
-                        ui.separator();
-                        self.tab_place_joints(ui)
-                    }
-                    Tab::Check => self.tab_check(ui),
-                    Tab::Test => self.tab_test(ui),
-                }
+                });
             });
-        });
-        egui::SidePanel::right("scene").resizable(true).default_width(260.0).min_width(230.0).show(ctx, |ui| self.scene_panel(ui));
+        }
+        if self.show_right {
+            egui::SidePanel::right("scene").resizable(true).default_width(255.0).min_width(225.0).show(ctx, |ui| self.scene_panel(ui));
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(18, 20, 26))).show(ctx, |ui| self.viewport(ui));
 
         self.brain_window(ctx);
@@ -145,87 +148,237 @@ impl eframe::App for App {
         self.learn_window(ctx);
         self.mouse_windows(ctx);
         self.steps_windows(ctx);
+        self.about_window(ctx);
         self.handle_screenshot(ctx);
     }
 }
 
 impl App {
     fn top_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("header").exact_height(46.0).show(ctx, |ui| {
+        egui::TopBottomPanel::top("header").exact_height(44.0).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label(RichText::new("ActionCraft").size(21.0).strong().color(ACCENT));
-                ui.label(RichText::new("5.5\" / 140 mm action figure maker").color(Color32::from_gray(150)));
-                ui.add_space(14.0);
+                ui.label(RichText::new("ActionCraft").size(20.0).strong().color(ACCENT)).on_hover_text(concat!("ActionCraft v", env!("CARGO_PKG_VERSION"), " · GPL-3.0-or-later"));
+                ui.label(RichText::new("5.5\" / 140 mm action figure maker").size(12.5).color(Color32::from_gray(140)));
+                ui.add_space(8.0);
                 ui.separator();
-                ui.label(RichText::new("Print with:").strong());
+                ui.label(RichText::new("Print with").size(12.5).color(Color32::from_gray(170)));
                 let before = self.material;
-                ui.selectable_value(&mut self.material, Material::Resin, RichText::new("💧 Resin").size(15.0))
+                ui.selectable_value(&mut self.material, Material::Resin, RichText::new("💧 Resin").size(14.5))
                     .on_hover_text("Resin profile: gap 0.15–0.30 mm · swivel 0.20 mm · hinge 0.25 mm · 1.5 mm pin holes · walls ≥ 1.5 mm");
-                ui.selectable_value(&mut self.material, Material::Filament, RichText::new("🔥 Filament").size(15.0))
+                ui.selectable_value(&mut self.material, Material::Filament, RichText::new("🔥 Filament").size(14.5))
                     .on_hover_text("Filament profile: gap 0.25–0.45 mm · swivel 0.30 mm · hinge 0.35 mm · minimum walls 1.6–2.0 mm");
                 if before != self.material {
                     let s = self.settings().clone();
                     self.info(format!("{:?} profile: gaps {:.2}–{:.2} mm, swivel {:.2} mm, hinge {:.2} mm", self.material, s.clearance_min, s.clearance_max, s.swivel, s.hinge));
+                    self.contain_cache.clear();
                     self.save_config();
                 }
+                ui.add_space(4.0);
+                ui.separator();
+                // everything that is not part of the drawing workflow lives in these four menus
+                ui.menu_button(RichText::new("File").size(14.0), |ui| self.menu_file(ui));
+                ui.menu_button(RichText::new("View").size(14.0), |ui| self.menu_view(ui));
+                ui.menu_button(RichText::new("Tools").size(14.0), |ui| self.menu_tools(ui));
+                ui.menu_button(RichText::new("Help").size(14.0), |ui| self.menu_help(ui));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let help = egui::Button::new(RichText::new(" ? ").size(16.0).strong().color(if self.manual.open { Color32::BLACK } else { Color32::WHITE }))
+                    let help = egui::Button::new(RichText::new(" ? ").size(15.0).strong().color(if self.manual.open { Color32::BLACK } else { Color32::WHITE }))
                         .fill(if self.manual.open { ACCENT } else { Color32::from_rgb(52, 56, 68) })
                         .corner_radius(12.0);
                     if ui.add(help).on_hover_text("Help / User Manual (F1): step-by-step guide, works offline").clicked() {
                         self.manual.open = !self.manual.open;
                     }
-                    ui.separator();
-                    let learn_label = if self.learn.task.is_some() { "Design Learner (working…)" } else { "Design Learner" };
-                    if ui.selectable_label(self.learn.open, learn_label).on_hover_text("Import & Learn from 3D Model: learn joints, split patterns, torsos and heads from model files, natively").clicked() {
-                        self.learn.open = !self.learn.open;
-                    }
-                    if ui.selectable_label(self.refs.open, "📚 References").on_hover_text("Joint & Shell Reference Viewer: your assembly sheets and breakdowns at full resolution, beside the 3D view").clicked() {
-                        self.refs.open = !self.refs.open;
-                    }
-                    let brain_label = if self.brain_task.is_some() { "💡 AI Brain (working…)" } else { "💡 AI Brain" };
-                    if ui.selectable_label(self.brain_open, RichText::new(brain_label).strong()).on_hover_text("Download free offline AI agents that make 3D models from pictures").clicked() {
-                        self.brain_open = !self.brain_open;
-                    }
-                    ui.separator();
-                    // a Blender comes inside the ActionCraft package; "Find Blender…" overrides it
-                    let bundled = crate::blender::bundled();
-                    if let Some(b) = bundled.as_ref().filter(|b| self.blender_path.as_ref() != Some(*b)) {
-                        if ui.button("↺ Use bundled Blender").on_hover_text(format!("Switch back to the Blender that came with ActionCraft:\n{}", b.display())).clicked() {
-                            self.config.blender_path = None;
-                            self.save_config();
-                            self.connect_blender(Some(b.clone()));
-                        }
-                    }
-                    if ui.button("📂 Find Blender…").on_hover_text("Use another Blender you have installed (custom path override)").clicked() {
-                        if let Some(p) = rfd::FileDialog::new().set_title("Pick the Blender program").pick_file() {
-                            self.connect_blender(Some(p));
-                        }
-                    }
-                    let (text, col) = match &self.blender_state {
-                        BlenderState::NotFound => ("Blender not found".to_string(), BAD),
-                        BlenderState::Starting => ("Connecting to Blender…".to_string(), WARN),
-                        BlenderState::Connected(v) => (format!("Blender Ready ({v})"), OK),
-                        BlenderState::Failed(_) => ("Blender failed to start".to_string(), BAD),
-                    };
-                    let tip = match (&self.blender_state, &self.blender_path) {
-                        (BlenderState::Failed(e), _) => e.clone(),
-                        (_, Some(p)) => p.display().to_string(),
-                        _ => "No Blender yet".into(),
-                    };
-                    ui.label(RichText::new(format!("{} {text}", if matches!(self.blender_state, BlenderState::Connected(_)) { "✔" } else { "⚠" })).color(col).strong()).on_hover_text(tip);
                     let busy = self.bridge.as_ref().map(|b| b.busy).unwrap_or(0);
                     if busy > 0 {
                         ui.label(RichText::new(format!("{busy} job(s)")).color(WARN));
                         ui.spinner();
                     }
+                    self.blender_pill(ui);
                 });
             });
         });
-        egui::TopBottomPanel::top("steps").exact_height(50.0).show(ctx, |ui| {
+        egui::TopBottomPanel::top("steps").exact_height(46.0).show(ctx, |ui| {
             // the five guided steps (step 5 holds Test & Export and Check Clearances, switched in the left panel)
             ui.horizontal_centered(|ui| self.steps_bar(ui));
         });
+    }
+
+    /// File menu: import, the one-click samples, projects and quit.
+    fn menu_file(&mut self, ui: &mut egui::Ui) {
+        if ui.button("📥 Import model…").on_hover_text("STL, OBJ, GLB, BLEND, 3MF (PLY / FBX through Blender)").clicked() {
+            ui.close_menu();
+            self.import_dialog();
+        }
+        ui.separator();
+        ui.menu_button("✨ Samples", |ui| {
+            if ui.button("👤 Test Figure — 140 mm, 16 parts").on_hover_text("One-click 140 mm articulated test mannequin").clicked() {
+                ui.close_menu();
+                self.new_test_figure();
+            }
+            if ui.button("🔧 Limb Block — peg and socket at the current gap").on_hover_text("Two blocks with a peg and socket at the current gap").clicked() {
+                ui.close_menu();
+                self.new_limb_block();
+            }
+            if ui.button("📏 Tolerance Strip — test your printer's gaps").on_hover_text("Pegs and rings stepping through gaps, to test your printer").clicked() {
+                ui.close_menu();
+                self.new_tolerance_strip();
+            }
+        });
+        ui.separator();
+        if ui.button("📂 Open project…").clicked() {
+            ui.close_menu();
+            self.load_project();
+        }
+        if ui.button("💾 Save project…").clicked() {
+            ui.close_menu();
+            self.save_project();
+        }
+        ui.separator();
+        if ui.button("🚪 Quit").clicked() {
+            ui.close_menu();
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// View menu: camera, shading, explode, panel switches and toolbar customization.
+    fn menu_view(&mut self, ui: &mut egui::Ui) {
+        if ui.button("⛶ Frame all  (F)").clicked() {
+            ui.close_menu();
+            self.frame_model();
+        }
+        if ui.button("Frame selected").clicked() {
+            ui.close_menu();
+            self.frame_selected();
+        }
+        ui.menu_button("Camera", |ui| {
+            for (label, yaw, pitch) in [("Front", 0.0, 5.0), ("Side", 90.0, 5.0), ("Back", 180.0, 5.0), ("Top", 0.0, 89.0)] {
+                if ui.button(label).clicked() {
+                    self.cam.yaw = yaw;
+                    self.cam.pitch = pitch;
+                    ui.close_menu();
+                }
+            }
+        });
+        ui.separator();
+        ui.label(RichText::new("Shading").size(12.0).color(Color32::from_gray(160)));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.shading, Shading::Solid, "Solid");
+            ui.selectable_value(&mut self.shading, Shading::Wireframe, "Wireframe");
+            ui.selectable_value(&mut self.shading, Shading::XRay, "X-Ray");
+        });
+        ui.add(egui::Slider::new(&mut self.explode, 0.0..=1.0).text("Explode"));
+        ui.separator();
+        ui.checkbox(&mut self.show_left, "Step panel (left)");
+        ui.checkbox(&mut self.show_right, "Scene panel (right)");
+        ui.separator();
+        let cust = if self.mouse.toolbar.customize { "✔ Close Customize Toolbar" } else { "🧰 Customize Toolbar…" };
+        if ui.button(cust).on_hover_text("Drag the icons in the 3D view to move them; click an icon there to show or hide it").clicked() {
+            self.mouse.toolbar.customize = !self.mouse.toolbar.customize;
+            ui.close_menu();
+        }
+        if ui.button("↺ Reset Toolbar to Default").clicked() {
+            self.reset_toolbar();
+            ui.close_menu();
+        }
+    }
+
+    /// Tools menu: the optional side windows.
+    fn menu_tools(&mut self, ui: &mut egui::Ui) {
+        let brain_label = if self.brain_task.is_some() { "💡 AI Brain (working…)" } else { "💡 AI Brain" };
+        if ui.selectable_label(self.brain_open, brain_label).on_hover_text("Download free offline AI agents that make 3D models from pictures").clicked() {
+            self.brain_open = !self.brain_open;
+            ui.close_menu();
+        }
+        if ui.selectable_label(self.refs.open, "📚 References").on_hover_text("Joint & Shell Reference Viewer: your assembly sheets and breakdowns at full resolution, beside the 3D view").clicked() {
+            self.refs.open = !self.refs.open;
+            ui.close_menu();
+        }
+        let learn_label = if self.learn.task.is_some() { "🎓 Design Learner (working…)" } else { "🎓 Design Learner" };
+        if ui.selectable_label(self.learn.open, learn_label).on_hover_text("Import & Learn from 3D Model: learn joints, split patterns, torsos and heads from model files, natively").clicked() {
+            self.learn.open = !self.learn.open;
+            ui.close_menu();
+        }
+    }
+
+    /// Help menu: the built-in manual and the About window.
+    fn menu_help(&mut self, ui: &mut egui::Ui) {
+        if ui.button("📖 User Manual  (F1)").clicked() {
+            self.manual.open = !self.manual.open;
+            ui.close_menu();
+        }
+        if ui.button("ℹ About ActionCraft").clicked() {
+            self.about_open = true;
+            ui.close_menu();
+        }
+    }
+
+    /// Blender status in the top bar: a coloured pill that opens the Blender menu when clicked.
+    fn blender_pill(&mut self, ui: &mut egui::Ui) {
+        let (text, col) = match &self.blender_state {
+            BlenderState::NotFound => ("Blender not found".to_string(), BAD),
+            BlenderState::Starting => ("Connecting to Blender…".to_string(), WARN),
+            BlenderState::Connected(v) => (format!("Blender Ready ({v})"), OK),
+            BlenderState::Failed(_) => ("Blender failed to start".to_string(), BAD),
+        };
+        let mark = if matches!(self.blender_state, BlenderState::Connected(_)) { "✔" } else { "⚠" };
+        let tip = match (&self.blender_state, &self.blender_path) {
+            (BlenderState::Failed(e), _) => e.clone(),
+            (_, Some(p)) => format!("{}\nClick for Blender options", p.display()),
+            _ => "No Blender yet — click to find it".into(),
+        };
+        let bundled = crate::blender::bundled();
+        let current = self.blender_path.clone();
+        let pill = ui.menu_button(RichText::new(format!("{mark} {text}")).color(col).strong().size(13.5), |ui| {
+            ui.label(RichText::new("Background Blender").strong());
+            match &self.blender_state {
+                BlenderState::Connected(v) => ui.label(format!("Connected, version {v}. Mesh checks, imports, cuts and joints run here in the background.")),
+                BlenderState::Starting => ui.label("Starting up…"),
+                BlenderState::NotFound => ui.label("Not found. Pick Blender below, or use the built-in sculpt, cut and export tools without it."),
+                BlenderState::Failed(e) => ui.label(RichText::new(e.clone()).color(BAD)),
+            };
+            if let Some(p) = &self.blender_path {
+                ui.label(RichText::new(p.display().to_string()).size(11.0).color(Color32::from_gray(150)));
+            }
+            ui.separator();
+            if ui.button("📂 Find Blender…").on_hover_text("Use another Blender you have installed (custom path override)").clicked() {
+                if let Some(p) = rfd::FileDialog::new().set_title("Pick the Blender program").pick_file() {
+                    self.connect_blender(Some(p));
+                }
+                ui.close_menu();
+            }
+            if let Some(b) = bundled.as_ref().filter(|b| current.as_ref() != Some(*b)) {
+                if ui.button("↺ Use bundled Blender").on_hover_text(format!("Switch back to the Blender that came with ActionCraft:\n{}", b.display())).clicked() {
+                    self.config.blender_path = None;
+                    self.connect_blender(Some(b.clone()));
+                    ui.close_menu();
+                }
+            }
+            if ui.button("🔄 Reconnect").clicked() {
+                let saved = self.config.blender_path.clone().map(PathBuf::from);
+                self.connect_blender(saved);
+                ui.close_menu();
+            }
+        });
+        pill.response.on_hover_text(tip);
+    }
+
+    /// Help › About ActionCraft.
+    fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.about_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("About ActionCraft").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label(RichText::new("ActionCraft").size(22.0).strong().color(ACCENT));
+            ui.label(format!("Version {} · 5.5\" (140 mm) action figure maker", env!("CARGO_PKG_VERSION")));
+            ui.add_space(4.0);
+            ui.label("Turns reference pictures into articulated, print-ready action figures for resin and filament 3D printing.");
+            ui.add_space(4.0);
+            ui.label("Free and open source under the GNU GPL-3.0-or-later.");
+            ui.hyperlink_to("github.com/Arrestis/ActionCraft", "https://github.com/Arrestis/ActionCraft");
+            ui.add_space(4.0);
+            ui.label(RichText::new("Blender runs headless in the background and keeps its own GPL licence.").size(11.5).color(Color32::from_gray(160)));
+        });
+        self.about_open = open;
     }
 
     fn status_bar(&mut self, ctx: &egui::Context) {
@@ -310,28 +463,28 @@ impl App {
     }
 
     fn scene_panel(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Scene");
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("📥 Import…").on_hover_text("STL, OBJ, GLB, BLEND (and PLY / FBX through Blender)").clicked() {
-                self.import_dialog();
-            }
-            if ui.button("👤 Test Figure").on_hover_text("One-click 140 mm articulated test mannequin").clicked() {
-                self.push_undo();
-                self.load_model(mesh::test_figure(), "Test Figure ready (140 mm / 5.5 in)");
-                if self.blender_ready() {
-                    self.send_model_job("check", json!({"normalize": true, "height_mm": FIGURE_HEIGHT_MM}), "check");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Scene").strong().size(15.0).color(ACCENT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("📥 Import").on_hover_text("STL, OBJ, GLB, BLEND (and PLY / FBX through Blender)").clicked() {
+                    self.import_dialog();
                 }
-            }
-            if ui.button("🔧 Limb Block").on_hover_text("Two blocks with a peg and socket at the current gap").clicked() {
-                let c = self.clearance();
-                self.push_undo();
-                self.load_model(mesh::limb_block(c, 5.0), &format!("Limb Block ready: 5 mm peg, {c:.2} mm gap"));
-            }
-            if ui.button("📏 Tolerance Strip").on_hover_text("Pegs and rings stepping through gaps, to test your printer").clicked() {
-                let (a, b) = (self.calib_from, self.calib_to);
-                self.push_undo();
-                self.load_model(mesh::calibration_strip(5.0, a, b, 0.05), &format!("Calibration strip ready: {a:.2}–{b:.2} mm in 0.05 mm steps"));
-            }
+                ui.menu_button("+ New", |ui| {
+                    if ui.button("👤 Test Figure  (140 mm)").on_hover_text("One-click 140 mm articulated test mannequin").clicked() {
+                        ui.close_menu();
+                        self.new_test_figure();
+                    }
+                    if ui.button("🔧 Limb Block").on_hover_text("Two blocks with a peg and socket at the current gap").clicked() {
+                        ui.close_menu();
+                        self.new_limb_block();
+                    }
+                    if ui.button("📏 Tolerance Strip").on_hover_text("Pegs and rings stepping through gaps, to test your printer").clicked() {
+                        ui.close_menu();
+                        self.new_tolerance_strip();
+                    }
+                });
+            });
         });
         ui.separator();
         let collisions = self.collisions.clone();
@@ -358,12 +511,11 @@ impl App {
                 self.selected = None;
             }
         });
-        let n_parts = model.parts.len();
-        let _ = n_parts;
-        egui::CollapsingHeader::new(RichText::new("📐 Resize & Orient").strong().color(ACCENT)).default_open(true).show(ui, |ui| self.transform_ui(ui));
+        // Scale / rotate lives in Step 2 and in this fold-out, so the Scene panel stays calm by default.
+        egui::CollapsingHeader::new(RichText::new("📐 Resize & Orient").strong().color(ACCENT)).default_open(false).show(ui, |ui| self.transform_ui(ui));
         let Some(model) = &mut self.model else { return };
         ui.label(RichText::new(format!("Parts ({})", model.parts.len())).strong());
-        let list_h = (ui.available_height() - 110.0).max(80.0);
+        let list_h = (ui.available_height() - 8.0).max(80.0);
         let mut menu_action: Option<(usize, crate::mouse_ui::PartAction)> = None;
         let mut clicked_list = false;
         egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
@@ -397,14 +549,6 @@ impl App {
         if let Some((i, a)) = menu_action {
             self.part_action(i, a);
         }
-        ui.separator();
-        section(ui, "View");
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.shading, Shading::Solid, "Solid");
-            ui.selectable_value(&mut self.shading, Shading::Wireframe, "Wireframe");
-            ui.selectable_value(&mut self.shading, Shading::XRay, "X-Ray");
-        });
-        ui.add(egui::Slider::new(&mut self.explode, 0.0..=1.0).text("Explode"));
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui) {
@@ -559,56 +703,11 @@ impl App {
         self.draw_autoseg_overlay(&painter, &view);
         self.draw_cut_overlay(&painter, &view);
 
-        // overlay toolbar
-        let bar = egui::Rect::from_min_size(rect.left_top() + egui::vec2(10.0, 8.0), egui::vec2(rect.width() - 20.0, 30.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        for (s, label) in [(Shading::Solid, "⬛ Solid"), (Shading::Wireframe, "◻ Wireframe"), (Shading::XRay, "◈ X-Ray")] {
-            if child.selectable_label(self.shading == s, label).clicked() {
-                self.shading = s;
-            }
-        }
-        child.separator();
-        if child.button("⛶ Frame").on_hover_text("Fit the model in view (F)").clicked() {
-            self.frame_model();
-        }
-        for (label, yaw, pitch) in [("Front", 0.0, 5.0), ("Side", 90.0, 5.0), ("Back", 180.0, 5.0), ("Top", 0.0, 89.0)] {
-            if child.small_button(label).clicked() {
-                self.cam.yaw = yaw;
-                self.cam.pitch = pitch;
-            }
-        }
-        // second row: transform gizmos and the Draw Cut Line / Lasso tool
-        let bar2 = egui::Rect::from_min_size(rect.left_top() + egui::vec2(10.0, 40.0), egui::vec2(rect.width() - 20.0, 28.0));
-        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(bar2).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        // (no caption: the row is full of tools)
-        for (m, label, tip) in [
-            (crate::xform::Mode::Move, "Move", "Move gizmo (W)"),
-            (crate::xform::Mode::Rotate, "⟲ Rotate", "Rotate gizmo (E)"),
-            (crate::xform::Mode::Scale, "Scale", "Scale gizmo (R)"),
-        ] {
-            if row.selectable_label(!self.draw.active && self.gizmo_mode == m, label).on_hover_text(tip).clicked() {
-                self.gizmo_mode = m;
-                self.draw.active = false;
-            }
-        }
-        let draw_btn = egui::Button::new(RichText::new("✏ Draw Cut Line / Lasso").strong().color(if self.draw.active { Color32::BLACK } else { Color32::WHITE })).fill(if self.draw.active { ACCENT } else { Color32::from_rgb(52, 56, 68) });
-        if row.add(draw_btn).on_hover_text("Draw Cut Line / Lasso: draw on the model with the mouse, a pen or touch. Enter applies, Esc clears, Ctrl+Z undoes").clicked() {
-            self.draw.active = !self.draw.active;
-            self.brush_on = false;
-            if self.draw.active && self.tab != Tab::Cut {
-                self.tab = Tab::Cut;
-            }
-        }
-        self.edit_toolbar(&mut row);
-        // third row: mouse navigation and editing (Orbit / Pan, Frame Selected, Undo, Redo, Delete)
-        let bar3 = egui::Rect::from_min_size(rect.left_top() + egui::vec2(10.0, 70.0), egui::vec2(rect.width() - 20.0, 26.0));
-        let mut row3 = ui.new_child(egui::UiBuilder::new().max_rect(bar3).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        row3.label(RichText::new("Mouse").color(Color32::from_gray(150)));
-        self.mouse_toolbar(&mut row3);
-        child.separator();
-        child.label("Explode");
-        child.add(egui::Slider::new(&mut self.explode, 0.0..=1.0).show_value(false));
-
+        // where the view info line goes: just below where the floating toolbar sits by default,
+        // so the text never hides behind the icons (even when the toolbar has been moved)
+        let n_icons = if self.mouse.toolbar.customize { crate::toolbar::ToolId::ALL.len() } else { self.config.toolbar.visible().len() };
+        let bar_lay = crate::toolbar::compute_layout(n_icons, self.mouse.toolbar.customize, (rect.width() - 20.0).max(240.0));
+        let info_y = rect.top() + 8.0 + bar_lay.bar_h + 6.0;
         let hint = if self.draw.active {
             "Draw on the model (mouse, pen or touch) · drag a node to refine · Enter apply · Esc clear · Alt+drag orbit"
         } else if sculpting {
@@ -617,9 +716,9 @@ impl App {
             "Left-drag: orbit (or pan) · right-drag: orbit · middle / Shift+right-drag: pan · scroll: zoom · right-click: menu"
         };
         painter.text(rect.right_bottom() + egui::vec2(-12.0, -10.0), egui::Align2::RIGHT_BOTTOM, hint, egui::FontId::proportional(12.0), Color32::from_gray(150));
-        painter.text(rect.left_top() + egui::vec2(14.0, 102.0), egui::Align2::LEFT_TOP, format!("{:?} view · {} triangles", self.shading, drawn), egui::FontId::proportional(12.0), Color32::from_gray(140));
+        painter.text(egui::pos2(rect.left() + 14.0, info_y), egui::Align2::LEFT_TOP, format!("{:?} view · {} triangles", self.shading, drawn), egui::FontId::proportional(12.0), Color32::from_gray(140));
         if let Some(sel) = self.selected.and_then(|s| self.model.as_ref().and_then(|m| m.parts.get(s))) {
-            painter.text(rect.left_top() + egui::vec2(14.0, 120.0), egui::Align2::LEFT_TOP, format!("Selected: {}", sel.name), egui::FontId::proportional(13.0), ACCENT);
+            painter.text(egui::pos2(rect.left() + 14.0, info_y + 18.0), egui::Align2::LEFT_TOP, format!("Selected: {}", sel.name), egui::FontId::proportional(13.0), ACCENT);
         }
         if let Some(m) = &self.model {
             let (lo, hi) = m.bounds();
@@ -633,19 +732,38 @@ impl App {
                 // label at the middle of the height line, kept inside the viewport and clear of the toolbar
                 let mid = egui::pos2((a.0.x + b.0.x) * 0.5, (a.0.y + b.0.y) * 0.5);
                 let min_x = rect.left() + 60.0;
-                let pos = egui::pos2((mid.x - 8.0).max(min_x), mid.y.clamp(rect.top() + 110.0, rect.bottom() - 30.0));
+                let pos = egui::pos2((mid.x - 8.0).max(min_x), mid.y.clamp(info_y + 18.0, rect.bottom() - 30.0));
                 painter.text(pos, egui::Align2::RIGHT_CENTER, format!("{:.0} mm", hi[1] - lo[1]), egui::FontId::proportional(13.0), col);
             }
         }
+        // the floating, movable icon toolbar (painted last so it sits above the model and info text)
+        self.viewport_toolbar(ui, rect, &painter);
     }
 
     /// `--screenshot`: after ~120 frames (and once the Blender check is done), save the window and quit.
+    ///
+    /// A minimised window (or one whose first resize has not arrived yet) has a 0×0 framebuffer.
+    /// Asking egui_glow for a screenshot in that state panics inside `read_screen_rgba`, so restore
+    /// and size the window first, and only ask for the picture once a real framebuffer exists.
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
         let blender_busy = matches!(self.blender_state, BlenderState::Starting) || self.startup_check_pending || self.bridge.as_ref().map(|b| b.busy > 0).unwrap_or(false);
         let Some(shot) = self.shot.as_mut() else { return };
         shot.frames += 1;
         let waited = shot.started.elapsed().as_secs_f32();
-        if !shot.requested && shot.frames >= 120 && (!blender_busy || waited > 60.0) {
+        let (viewport_size, minimized) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.inner_rect.map(|r| r.size()), vp.minimized)
+        });
+        let sized = viewport_size.map(|s| s.x >= 2.0 && s.y >= 2.0).unwrap_or(false);
+        if !shot.requested && (!sized || minimized == Some(true)) {
+            // Only nudge the window occasionally, so we never fight the window manager.
+            if shot.frames == 1 || shot.frames % 30 == 0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1440.0, 900.0)));
+            }
+            ctx.request_repaint();
+        }
+        if !shot.requested && shot.frames >= 120 && sized && minimized != Some(true) && (!blender_busy || waited > 50.0) {
             shot.requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
@@ -656,6 +774,12 @@ impl App {
             })
         });
         if let Some(img) = image {
+            if img.size[0] == 0 || img.size[1] == 0 {
+                // Never write an empty PNG; wait for the next real frame instead.
+                shot.requested = false;
+                ctx.request_repaint();
+                return;
+            }
             let path = shot.path.clone();
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -667,8 +791,10 @@ impl App {
             }
             std::process::exit(0);
         }
-        if shot.requested && waited > 150.0 {
-            eprintln!("ActionCraft: screenshot timed out");
+        // Finish before the 90-second watchdog used by automated checks, even if the window never
+        // becomes drawable or a background job is still running.
+        if (shot.requested || !sized) && waited > 75.0 {
+            eprintln!("ActionCraft: screenshot timed out (window {}×{}, minimised {:?})", viewport_size.map(|s| s.x).unwrap_or(0.0), viewport_size.map(|s| s.y).unwrap_or(0.0), minimized);
             std::process::exit(2);
         }
     }

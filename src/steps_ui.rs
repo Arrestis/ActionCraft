@@ -268,16 +268,8 @@ impl App {
                 self.resize_to(FIGURE_HEIGHT_MM);
             }
         });
-        ui.label(RichText::new("Material preset").strong());
-        ui.horizontal(|ui| {
-            let before = self.material;
-            ui.selectable_value(&mut self.material, Material::Resin, "💧 Resin ABS-Like").on_hover_text("Gaps 0.15–0.30 mm · swivel 0.20 mm · hinge 0.25 mm · 1.5 mm pin holes · walls ≥ 1.5 mm. The optional ~80/20 tough + flexible resin blend is in Step 5.");
-            ui.selectable_value(&mut self.material, Material::Filament, "🔥 Filament PLA/PETG").on_hover_text("Gaps 0.25–0.45 mm · swivel 0.30 mm · hinge 0.35 mm · minimum walls 1.6–2.0 mm");
-            if before != self.material {
-                self.save_config();
-                self.contain_cache.clear();
-            }
-        });
+        ui.add_space(2.0);
+        ui.label(RichText::new(self.profile_summary()).size(12.0).color(Color32::from_gray(175)));
         ui.label(RichText::new("Pose / outfit preset").strong());
         ui.horizontal_wrapped(|ui| {
             for p in PosePreset::ALL {
@@ -814,7 +806,7 @@ impl App {
     pub fn davinci_guide_ui(&mut self, ui: &mut egui::Ui) {
         let header = egui::CollapsingHeader::new(RichText::new("📐 da Vinci Anatomy Guide").strong().color(ACCENT))
             .id_salt("davinci_guide")
-            .default_open(true);
+            .default_open(false);
         header.show(ui, |ui| {
             ui.label(RichText::new("Built in and always offline: the Vitruvian Man / 8-head canon and Gray's Anatomy skeletal landmarks. Target %, actual %, delta in mm and placement notes update live for whichever cut or joint you select.").size(11.0).color(Color32::from_gray(165)));
             egui::ComboBox::from_id_salt("davinci_preset").selected_text(self.steps.canon.label()).width(ui.available_width().min(316.0)).show_ui(ui, |ui| {

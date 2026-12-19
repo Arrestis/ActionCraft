@@ -244,6 +244,11 @@ pub struct App {
     pub mouse: crate::mouse_ui::MouseState,
     /// The five-step workflow: presets, canon, cut-line plan, clearances, AI assistant, export checks.
     pub steps: crate::steps_ui::StepsState,
+    /// Left (step tools) and right (Scene) panels are visible (View menu toggles them for a full-width 3D view).
+    pub show_left: bool,
+    pub show_right: bool,
+    /// The little "About ActionCraft" window (Help menu).
+    pub about_open: bool,
 }
 
 impl App {
@@ -367,8 +372,12 @@ impl App {
             sheet_ranges: Vec::new(),
             mouse: Default::default(),
             steps: Default::default(),
+            show_left: true,
+            show_right: true,
+            about_open: false,
         };
         app.outfit = app.config.outfit;
+        app.config.toolbar.normalize();
         app.brain_open = std::env::args().any(|a| a == "--ai-brain");
         app.learn.open = std::env::args().any(|a| a == "--learn");
         // --manual [section number] [search words]: open the User Manual at start
@@ -532,12 +541,45 @@ impl App {
         if args.iter().any(|a| a == "--delete-demo") {
             app.delete_demo();
         }
+        if args.iter().any(|a| a == "--toolbar-demo") {
+            app.toolbar_demo();
+        }
+        if args.iter().any(|a| a == "--customize-toolbar") {
+            app.mouse.toolbar.customize = true;
+        }
         if args.iter().any(|a| a == "--section") {
             app.tab = Tab::Joints;
             app.section_on = true;
             app.section_axis = 1;
         }
         app
+    }
+
+    /// One-line description of the active print profile for the Step 1 panel (the Resin / Filament
+    /// switch itself lives in the top bar; the numbers are fine-tuned in Step 5).
+    pub fn profile_summary(&self) -> String {
+        let s = self.settings();
+        match self.material {
+            Material::Resin => format!(
+                "Resin profile · gaps {:.2}–{:.2} mm · swivel {:.2} mm · hinge {:.2} mm · {:.1} mm pin holes · walls ≥ {:.1} mm{}",
+                s.clearance_min,
+                s.clearance_max,
+                s.swivel,
+                s.hinge,
+                s.pin_hole,
+                s.min_wall,
+                if self.tough_flex_blend { " · ~80/20 tough + flexible blend" } else { "" }
+            ),
+            Material::Filament => format!(
+                "Filament profile · gaps {:.2}–{:.2} mm · swivel {:.2} mm · hinge {:.2} mm · minimum walls {:.1}–2.0 mm{}",
+                s.clearance_min,
+                s.clearance_max,
+                s.swivel,
+                s.hinge,
+                s.min_wall.min(1.6),
+                if self.tough_flex_blend { " · ~80/20 tough + flexible blend" } else { "" }
+            ),
+        }
     }
 
     pub fn settings(&self) -> &PrintSettings {

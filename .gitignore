@@ -20,8 +20,9 @@ __pycache__/
 *.pyc
 
 # local AI model weights and agent installs (the AI Brain downloads these to the user's own folder)
-brain/
-models/
+# Anchored to the repository root so source modules such as src/brain/openai.rs are always tracked.
+/brain/
+/models/
 *.safetensors
 *.ckpt
 *.pth
