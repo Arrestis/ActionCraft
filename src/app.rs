@@ -249,6 +249,21 @@ pub struct App {
     pub show_right: bool,
     /// The little "About ActionCraft" window (Help menu).
     pub about_open: bool,
+    /// `--auto-cut-demo`: run the big Auto Cut once Blender has finished its startup check,
+    /// so the scripted picture also shows the finished status message.
+    pub auto_cut_demo_pending: bool,
+    /// Step 4's two tabs: the friendly Joint Map, or the existing Adjust & Build tools.
+    pub joint_panel: crate::body_map::JointPanel,
+    /// The Joint Map has already discovered its joints for the current model (so deleting every
+    /// joint does not immediately add one back).
+    pub map_seeded: bool,
+    /// Small front picture of the body for the Joint Map, and the key (model shape) it was drawn from.
+    pub body_map_tex: Option<egui::TextureHandle>,
+    pub body_map_key: u64,
+    /// Mapping of the body picture: (left x mm, top y mm, mm per pixel).
+    pub body_map_map: (f32, f32, f32),
+    /// Joint currently being dragged on the body picture.
+    pub body_map_drag: Option<usize>,
 }
 
 impl App {
@@ -375,6 +390,13 @@ impl App {
             show_left: true,
             show_right: true,
             about_open: false,
+            auto_cut_demo_pending: false,
+            joint_panel: crate::body_map::JointPanel::Map,
+            map_seeded: false,
+            body_map_tex: None,
+            body_map_key: 0,
+            body_map_map: (0.0, 0.0, 1.0),
+            body_map_drag: None,
         };
         app.outfit = app.config.outfit;
         app.config.toolbar.normalize();
@@ -501,6 +523,7 @@ impl App {
             app.scan_method = crate::scan_ui::ScanMethod::BuiltIn;
             app.start_scan();
             app.tab = Tab::Joints;
+            app.joint_panel = crate::body_map::JointPanel::Adjust;
             if let Some(i) = app.suggestions.iter().position(|s| s.name() == "Elbow L") {
                 app.suggestions[i].point[0] += 1.8;
                 app.suggestions[i].point[2] -= 1.2;
@@ -532,6 +555,151 @@ impl App {
             app.tab = Tab::Cut;
             app.auto_split_planes();
         }
+        // --auto-cut-demo [armored|stylized|split]: the big friendly Auto Cut in one click, from a
+        // one-piece Test Figure (default) or from the already-split 16-part sample ("split")
+        if let Some(i) = args.iter().position(|a| a == "--auto-cut-demo") {
+            let mode = args.get(i + 1).map(|s| s.as_str());
+            app.outfit = match mode {
+                Some("armored") => crate::anatomy::OutfitPreset::Armored,
+                Some("stylized") => crate::anatomy::OutfitPreset::Stylized,
+                _ => crate::anatomy::OutfitPreset::Standard,
+            };
+            app.tab = Tab::Cut;
+            if mode != Some("split") {
+                app.load_one_piece_test_figure();
+            }
+            app.auto_cut_demo_pending = true;
+        }
+        // --auto-cut-undo-check: scripted check that one Undo brings back the exact figure from
+        // before Auto Cut and Redo applies the cut again.
+        if args.iter().any(|a| a == "--auto-cut-undo-check") {
+            app.tab = Tab::Cut;
+            app.load_one_piece_test_figure();
+            let before = app.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
+            let before_tris = app.model.as_ref().map(|m| m.tri_count()).unwrap_or(0);
+            app.auto_cut_now();
+            let after = app.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
+            let watertight = app.model.as_ref().map(|m| m.manifold_report().is_watertight()).unwrap_or(false);
+            app.do_undo();
+            let undo_parts = app.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
+            let undo_tris = app.model.as_ref().map(|m| m.tri_count()).unwrap_or(0);
+            app.do_redo();
+            let redo_parts = app.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
+            eprintln!(
+                "Auto Cut undo check: before {before} part(s)/{before_tris} tris, after {after} parts (watertight {watertight}), undo {undo_parts} part(s)/{undo_tris} tris, redo {redo_parts} parts"
+            );
+        }
+        // --body-map-demo [edited]: open the new Step 4 Joint Map on the Test Figure (all 15 seam
+        // joints). "edited" shows the same verify / type-change / move / delete states the
+        // controls produce, for a quick visual check of the panel.
+        if let Some(i) = args.iter().position(|a| a == "--body-map-demo") {
+            app.tab = Tab::Joints;
+            app.joint_panel = crate::body_map::JointPanel::Map;
+            app.load_model(mesh::test_figure(), "Test Figure ready — Joint Map");
+            if args.get(i + 1).map(|s| s.as_str()) == Some("edited") {
+                app.ensure_body_map_joints();
+                if app.suggestions.len() >= 8 {
+                    // change a type, untick two, move one, delete one
+                    app.suggestions[0].kind = JointKind::Ball;
+                    app.suggestions[0].rom = app.suggestions[0].default_rom();
+                    app.suggestions[1].verified = false;
+                    app.suggestions[1].enabled = false;
+                    app.suggestions[2].kind = JointKind::Hinge;
+                    app.suggestions[2].rom = app.suggestions[2].default_rom();
+                    app.suggestions[3].verified = false;
+                    app.suggestions[3].enabled = false;
+                    app.suggestions[4].point[0] += 2.5;
+                    app.suggestions[4].verified = false;
+                    app.suggestions[4].enabled = false;
+                    app.sugg_sel = Some(4);
+                    app.sel_item = Some(crate::xform::SelItem::Joint(4));
+                    let p = app.suggestions.iter().position(|s| s.name() == "Wrist R").unwrap_or(6);
+                    app.delete_item(crate::xform::SelItem::Joint(p));
+                }
+            }
+        }
+        // --limb-demo [map|cut]: a single limb (Forearm L) uploaded on its own, scaled to 140 mm.
+        if let Some(i) = args.iter().position(|a| a == "--limb-demo") {
+            let fig = mesh::test_figure();
+            let mut limb = fig.parts.iter().find(|p| p.name == "Forearm L").cloned().unwrap_or_else(|| Part::new("Forearm L", [200, 180, 160]));
+            limb.name = "Forearm L".into();
+            limb.parent = None;
+            limb.visible = true;
+            let mut one = Model { name: "Forearm L (single limb, 140 mm)".into(), parts: vec![limb] };
+            one.normalize_height(FIGURE_HEIGHT_MM);
+            app.load_model(one, "Single limb ready — work on it by itself");
+            app.tab = if args.get(i + 1).map(|s| s.as_str()) == Some("cut") { Tab::Cut } else { Tab::Joints };
+            app.joint_panel = crate::body_map::JointPanel::Map;
+        }
+        // --limb-auto-cut-check: Auto Cut on a lone limb splits it in two watertight halves; Undo restores it.
+        if args.iter().any(|a| a == "--limb-auto-cut-check") {
+            let fig = mesh::test_figure();
+            let limb = fig.parts.iter().find(|p| p.name == "Forearm L").unwrap().clone();
+            let mut one = Model { name: "Forearm L (single limb, 140 mm)".into(), parts: vec![limb] };
+            one.normalize_height(FIGURE_HEIGHT_MM);
+            app.load_model(one, "Single limb");
+            app.tab = Tab::Cut;
+            app.auto_cut_now();
+            let parts = app.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
+            let watertight = app.model.as_ref().map(|m| m.manifold_report().is_watertight()).unwrap_or(false);
+            let names: Vec<String> = app.model.as_ref().map(|m| m.parts.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
+            app.tab = Tab::Joints;
+            app.ensure_body_map_joints();
+            let joints = app.suggestions.len();
+            app.do_undo();
+            let undo_parts = app.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
+            eprintln!("Limb Auto Cut check: after {parts} part(s) ({names:?}, watertight {watertight}), Joint Map {joints} joint(s); undo {undo_parts} part(s)");
+        }
+        // --body-map-check: scripted Joint Map check (discover, change type, move, delete, Complete).
+        if args.iter().any(|a| a == "--body-map-check") {
+            // Run without a background Blender job so the scripted check finishes quickly.
+            app.bridge = None;
+            app.blender_state = BlenderState::NotFound;
+            app.startup_check_pending = false;
+            app.tab = Tab::Joints;
+            app.load_model(mesh::test_figure(), "Joint Map check");
+            app.ensure_body_map_joints();
+            let found = app.suggestions.len();
+            if !app.suggestions.is_empty() {
+                app.suggestions[0].kind = JointKind::Ball;
+                app.suggestions[0].verified = false;
+                let n = app.suggestions[0].name();
+                app.good(format!("{} → {} (tick it again to verify)", n, JointKind::Ball.label()));
+            }
+            if app.suggestions.len() > 1 {
+                app.suggestions[1].point[0] += 0.5;
+                app.suggestions[1].verified = false;
+            }
+            if app.suggestions.len() > 2 {
+                app.delete_item(crate::xform::SelItem::Joint(2));
+            }
+            let remaining = app.suggestions.len();
+            let unchecked = app.suggestions.iter().filter(|s| !s.verified).count();
+            for s in &mut app.suggestions {
+                s.verified = true;
+                s.enabled = true;
+            }
+            app.complete_body_map();
+            let parts = app.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
+            let watertight = app.model.as_ref().map(|m| m.manifold_report().is_watertight()).unwrap_or(false);
+            let cleared = app.suggestions.is_empty();
+            eprintln!("Joint Map check: discovered {found}, after delete {remaining} ({unchecked} needing re-verify), Complete -> suggestions cleared {cleared}, model {parts} parts (watertight {watertight}), tab {:?}", app.tab);
+            // 2) standalone limb: one joint discovered, Complete cuts + joints it by itself
+            let fig = mesh::test_figure();
+            let mut limb = fig.parts.iter().find(|p| p.name == "Forearm L").unwrap().clone();
+            limb.parent = None;
+            let mut one = Model { name: "Forearm L (single limb, 140 mm)".into(), parts: vec![limb] };
+            one.normalize_height(FIGURE_HEIGHT_MM);
+            app.load_model(one, "Single limb Joint Map check");
+            app.tab = Tab::Joints;
+            app.ensure_body_map_joints();
+            let lone = app.suggestions.len();
+            let lone_name = app.suggestions.first().map(|s| s.name()).unwrap_or_default();
+            app.complete_body_map();
+            let lone_parts = app.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
+            let lone_watertight = app.model.as_ref().map(|m| m.manifold_report().is_watertight()).unwrap_or(false);
+            eprintln!("Joint Map solo check: discovered {lone} ({lone_name}), Complete -> {lone_parts} parts (watertight {lone_watertight}), tab {:?}", app.tab);
+        }
         if args.iter().any(|a| a == "--draw-demo") {
             app.draw_demo(args.iter().any(|a| a == "--apply"), args.iter().any(|a| a == "--curved"));
         }
@@ -549,6 +717,7 @@ impl App {
         }
         if args.iter().any(|a| a == "--section") {
             app.tab = Tab::Joints;
+            app.joint_panel = crate::body_map::JointPanel::Adjust;
             app.section_on = true;
             app.section_axis = 1;
         }
@@ -775,6 +944,8 @@ impl App {
         self.selected = None;
         self.collisions.clear();
         self.model = Some(model);
+        // A fresh model gets fresh joints discovered for its Joint Map.
+        self.map_seeded = false;
         self.good(msg.to_string());
     }
 

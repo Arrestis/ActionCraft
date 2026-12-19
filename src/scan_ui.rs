@@ -600,6 +600,7 @@ impl App {
                         s.template = None;
                         s.rom = s.default_rom();
                         s.rom2 = s.default_rom2();
+                        s.verified = false;
                     }
                 }
                 if !templates.is_empty() {
@@ -612,6 +613,7 @@ impl App {
                             s.kind = t.behaves_like();
                             s.rom = t.rom;
                             s.rom2 = s.default_rom2();
+                            s.verified = false;
                         }
                     }
                 }
@@ -845,6 +847,7 @@ impl App {
         if (s.point, s.normal, s.hinge_deg, s.cut_offset) != before {
             s.locked = true;
             s.source = "hand-placed";
+            s.verified = false;
         }
         if fit_now {
             if let Some(s) = self.suggestions.get_mut(i) {

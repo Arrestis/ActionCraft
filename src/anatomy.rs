@@ -132,6 +132,11 @@ pub struct Suggestion {
     pub normal: V3,
     pub diameter: f32,
     pub enabled: bool,
+    /// Tick in the Joint Map: the user has checked this joint and wants it built.
+    /// Any change to its type, place or size clears the tick until it is checked again.
+    pub verified: bool,
+    /// Optional friendly name for a joint on a standalone part (for example "Limb Joint").
+    pub custom_name: Option<String>,
     pub source: &'static str,
     /// Kept as-is when the anatomy is scanned again or the print profile changes.
     pub locked: bool,
@@ -207,6 +212,8 @@ impl Suggestion {
             normal: normalize(normal),
             diameter,
             enabled: true,
+            verified: true,
+            custom_name: None,
             source,
             locked: false,
             hinge_deg: 0.0,
@@ -293,6 +300,9 @@ impl Suggestion {
     }
 
     pub fn name(&self) -> String {
+        if let Some(n) = &self.custom_name {
+            return n.clone();
+        }
         match self.side {
             1 => format!("{} L", self.region.label()),
             -1 => format!("{} R", self.region.label()),

@@ -293,15 +293,7 @@ impl App {
         ui.label(RichText::new("Cut faces are filled in automatically, so every part stays solid.").size(12.0).color(Color32::from_gray(150)));
         section(ui, "Practise on a one-piece figure");
         if ui.button("👤 Load one-piece Test Figure").clicked() {
-            let mut fig = mesh::test_figure();
-            let mut one = Part::new("Figure", [200, 180, 160]);
-            for p in &fig.parts {
-                one.append(p);
-            }
-            fig.parts = vec![one];
-            fig.name = "Test Figure, one piece (140 mm)".into();
-            self.push_undo();
-            self.load_model(fig, "One-piece Test Figure ready: try the cut presets");
+            self.load_one_piece_test_figure();
         }
     }
 

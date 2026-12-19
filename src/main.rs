@@ -15,6 +15,7 @@ mod learn;
 mod draw_cut;
 mod vision;
 mod blender;
+mod body_map;
 mod icon;
 mod gpu;
 mod icons;

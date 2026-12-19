@@ -801,7 +801,7 @@ impl App {
                     self.manual_cuts.push(crate::xform::CutPlane { name: c.name.clone(), point: p, normal: normalize(c.normal), hinge_deg: 0.0, reach: (0.03 * h).clamp(2.0, 8.0), enabled: true, auto: true, role: crate::xform::CutRole::General });
                 }
                 self.tab = Tab::Cut;
-                self.good(format!("{} learned cut plane(s) placed on this figure. Check them, then click Separate Parts.", item.cuts.len()));
+                self.good(format!("{} learned cut plane(s) placed on this figure. Check them, then click ✂ Cut Parts Now.", item.cuts.len()));
             }
             LearnMode::Torso => {
                 if item.dims.get("clamshell").copied().unwrap_or(0.0) > 0.5 {

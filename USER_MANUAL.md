@@ -8,7 +8,7 @@ You don't need to know 3D modelling. This guide walks you through every step in 
 
 <!-- diagram: steps -->
 ```
- [1. Pics to 3D] > [2. Sculpt & Scale] > [3. Separate Parts] > [4. Place Joints] > [5. Relief, Pose & Export]
+ [1. Pics to 3D] > [2. Sculpt & Fix] > [3. Cut] > [4. Add Joints] > [5. Test & Export]
 ```
 
 ## Getting Started
@@ -161,22 +161,31 @@ Before any joint goes in, the figure is split into separate body parts:
 
 Each part is a closed, printable solid. Joints then go *between* these parts, so each joint can be centred inside its own part and sized from it.
 
-### Split the figure automatically (Offline Anatomical Auto-Splitter)
+### Split the figure automatically: the big Auto Cut button
 
-The auto-splitter is built into ActionCraft. It works completely offline: there is nothing to download, and it never stalls when you have no internet.
+The joint finder and cutter are built into ActionCraft. They work completely offline: there is nothing to download, and they never stall when you have no internet.
 
 1. Click **3. Cut**.
-2. Under **Offline Anatomical Auto-Splitter**, pick the **Body & outfit preset** that suits your figure (see below).
-3. In the **da Vinci Anatomy Guide** at the top of the tab, leave **Torso policy** on **🔒 Lock Torso** for a continuous front/back clamshell (the default), or explicitly pick **Diaphragm / Ab Crunch (63–65%)** or **Pelvic / Beltline (58–60%)**.
-4. Click **🔍 Auto-Detect Joints & Separate Limbs**. ActionCraft:
+2. Under **✨ Auto Cut**, pick the **Body & outfit preset** that suits your figure if the default Standard one isn't right (see below).
+3. Leave **Torso policy** on **🔒 Lock Torso** for a continuous front/back clamshell (the default), or open **🛠 More cut tools › 📐 da Vinci Anatomy Guide** and explicitly pick **Diaphragm / Ab Crunch (63–65%)** or **Pelvic / Beltline (58–60%)**. The da Vinci guide also guards the waist and shoulders and shows target heights for the selected cut.
+4. Click the big blue **✨ Auto Cut Body Parts** button. ActionCraft:
+   - joins the current figure into one body, so Auto Cut works the same on a fresh one-piece scan and on a figure that is already split,
    - stands the figure upright and turns it to face the front if it was lying down or facing away,
    - finds the line down the middle that splits left from right (the symmetry plane),
    - follows each limb out to the head, hands and feet,
    - looks for the narrow spots along each limb and checks them against normal body proportions,
-   - centres each joint inside the limb, and sorts it into a **Hinge**, **Ball-and-Socket**, **Swivel Peg** or **Clamshell Cavity**.
-5. Look at the preview. Every joint shows a coloured ring where the cut goes and a dot with a short line for its pivot. Green circles mark the head, hands and feet it found. The da Vinci overlay draws every landmark line and the target band / actual height of the selected cut. Nothing is cut yet.
-6. Change anything you like. Click a plane to move or tilt it (see "Select and move" in Step 4), switch one off, add your own with **➕ Add cut plane**, or click **Mirror L to R** to copy the left side's planes onto the right. The shoulder planes are vertical / angled axillary-to-acromion arm-socket cuts; a flat horizontal cut across the shoulders is blocked.
-7. Click **✂ Separate Parts**. Each plane cuts the figure, the cut faces are filled in, and each new piece gets its body-part name.
+   - centres each joint inside the limb, and sorts it into a **Hinge**, **Ball-and-Socket**, **Swivel Peg** or **Clamshell Cavity**,
+   - cuts along every plane, fills in each cut face, gives each new piece its body-part name and checks that every part is watertight.
+5. That's it! The status bar reports how many body parts are ready, the **Body Parts Tree** lists them, and **Next: Add Joints ▶** takes you to Step 4. Made a mistake? Press **Ctrl+Z** (Undo) to bring back the exact figure from before the click.
+
+### Preview and adjust the cuts first (optional)
+
+Want to see the cuts before making them? Use the smaller button right under Auto Cut.
+
+1. Click **👀 Preview cuts first**. ActionCraft finds every joint and shows colour-coded rings, cut planes and pivots; nothing is cut yet. If the figure was already split, the preview works on a joined copy, and Undo takes you back to the split figure.
+2. Look at the preview. Every joint shows a coloured ring where the cut goes and a dot with a short line for its pivot. Green circles mark the head, hands and feet it found. The da Vinci overlay draws every landmark line and the target band / actual height of the selected cut.
+3. Change anything you like. Click a plane to move or tilt it (see "Select and move" in Step 4), switch one off, add your own with **➕ Add cut plane**, or click **Mirror L to R** to copy the left side's planes onto the right. The shoulder planes are vertical / angled axillary-to-acromion arm-socket cuts; a flat horizontal cut across the shoulders is blocked.
+4. Click **✂ Cut N Parts Now**. Each plane cuts the figure, the cut faces are filled in, and each new piece gets its body-part name.
 
 If Blender is connected, it double-checks the joints with its own solver: it traces each limb across the surface and measures the cross-sections with rays. Where both agree, the joint moves to the point halfway between their two answers.
 
@@ -224,7 +233,7 @@ The full bone table (upper arm, forearm, hand, thigh, shin, ankle height and foo
 
 1. **Pics to 3D:** add reference pictures, optionally use a picture-to-3D generator, import the model (it's scaled to 5.5 in / 140 mm), pick a **material preset** (Resin ABS-Like or Filament PLA/PETG), a **pose / outfit preset** (Neutral / Arms Down, A-Pose / T-Pose, Armored / Bulky) and an **anatomy canon**.
 2. **Sculpt & Fix:** scale and stand the figure upright, smooth or reshape it with the brushes, then remesh or repair holes with Blender if needed.
-3. **Cut:** click **Auto-detect cuts & joints**, then separate the figure into body parts. Every cut line and joint is only a plan at this point: drag it in the view, tilt it, untick it to mute it, add new ones (**+ Cut**, **+ Ball**), mirror left ↔ right or delete it. Nothing touches the mesh yet.
+3. **Cut:** click the big **✨ Auto Cut Body Parts** button to find the joints and separate the figure into body parts in one click. Or click **👀 Preview cuts first** to see the plan before cutting: drag a cut line or joint in the view, tilt it, untick it to mute it, add new ones (**+ Cut**, **+ Ball**), mirror left ↔ right or delete it. Nothing touches the mesh until you click **✂ Cut N Parts Now**. Hand tools, presets, scanner, da Vinci guide and AI live under **🛠 More cut tools**.
 4. **Add Joints:** place or customise joints on the separated parts, then build them.
 5. **Test & Export:** test the pose, check the print profile and Blender's build progress (watch the progress bar, or click **Cancel**), then export. Exporting shows a **pre-flight checklist** first, then writes numbered STLs (01_Head.stl …). The *Check Clearances* page (second button under step 5) runs the wall check: click **Run the clearance check** for green (wall OK), amber (too close) or red (through the skin) rings, use **Auto-Fix Containment** to move and shrink joints until they fit, and slide **X-Ray / Ghost Mesh** to see the sockets and pins inside.
 
@@ -309,9 +318,22 @@ Click **Next: Place Joints ▶** when you're happy.
 
 ## Step 4 — Placing & Customizing Joints
 
+### The Joint Map tab: tick, choose the type, move or delete, then Complete
+
+Step 4 opens on the **🗺 Joint Map** tab. Next to it is **🛠 Adjust & Build**, which holds all the 3D placement tools described below.
+
+- **Small body picture:** a front picture of your figure appears at the top of the left panel, with a **checkbox at every discovered joint**. On the Test Figure that is all 15 seams (neck, shoulders, elbows, wrists, hips, knees and ankles).
+- **Check (verify) a joint:** click a box on the picture, or the checkbox beside its name in the **Discovered joints** list. A ticked box is coloured and ticked; an unticked box is grey. Use **✓ Verify all** or **◻ Untick all** for a quick pass.
+- **Choose the joint type:** every joint has its own **Type** dropdown, with all six built-in Character Options-style joints and any of your own **My Templates** (★). Changing the type clears that joint's tick so you can check it again.
+- **Move a joint:** drag its box on the picture, or select the joint and use the **← → ↑ ↓** nudge buttons (0.5 mm each). **✥ Move** selects the joint and opens the 3D handles. A moved joint clears its tick — tick it again when it is where you want it.
+- **Delete a joint:** click **🗑** on its row. **Ctrl+Z** brings it back.
+- **Complete:** the big green **✅ Complete — Build N Joints** button sits right under the picture. It builds every ticked joint and skips the unticked ones, then takes you to Step 5. A joint with no tick is never built by accident.
+
+> **Working on one limb or body part on its own?** You don't need the rest of the figure. Import the part, then in Step 3 use **🧍 Working on one body part? → ✂ Cut this part in half** to split it across its narrow middle into two closed, watertight halves. **✨ Auto Cut Body Parts** does the same thing on a lone limb. **⚙ Add a joint to this part** opens the Joint Map with one joint ready to check (or use **➕ Add joint to this part** inside Step 4). A selected part in a bigger figure can also be cut alone with **✂ Cut this part only**. Everything else — type dropdown, verify, drag to move, nudge, delete and the big Complete button — works the same way.
+
 ### Drop joints on the seams
 
-Click **🔩 4. Place Joints**, then either:
+Open **🛠 Adjust & Build**, then either:
 
 - **🔩 Suggest joints at every seam:** a joint on every seam at once, the right type for each body area.
 - Or turn on **➕ Click a part to place a joint**, then click a body part (or the seam between two parts) in the 3D view. A joint appears on the nearest seam.

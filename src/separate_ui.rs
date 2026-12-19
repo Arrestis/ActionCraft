@@ -186,13 +186,22 @@ fn part_colour(name: &str) -> Option<[u8; 3]> {
 impl App {
     /// True once the figure is in separate body parts that joints can link.
     pub fn is_separated(&self) -> bool {
-        self.model.as_ref().map(|m| m.parts.iter().filter(|p| p.parent.is_some()).count() >= 1).unwrap_or(false)
+        self.model
+            .as_ref()
+            .map(|m| m.parts.iter().enumerate().filter(|(i, p)| p.parent.map(|q| q < m.parts.len() && q != *i).unwrap_or(false)).count() >= 1)
+            .unwrap_or(false)
     }
 
     /// Auto-Detect Joints & Separate Limbs (preview): the offline Anatomical Auto-Splitter turns the
     /// figure upright if needed, finds every joint under the chosen outfit preset and shows named
     /// separation planes, rings, pivots and joint classes. Nothing is cut yet.
     pub fn auto_split_planes(&mut self) {
+        self.auto_split_planes_inner(true);
+    }
+
+    /// Same, with `ask_blender` off when Auto Cut is about to cut straight away (the preview-only
+    /// double check would arrive after the figure is already separated and only hide the result).
+    fn auto_split_planes_inner(&mut self, ask_blender: bool) {
         // pass 1: canonical orientation (stand it up, face it front) before anything is measured
         for _ in 0..2 {
             let Some(m) = &self.model else { return };
@@ -248,7 +257,7 @@ impl App {
                 }
                 let pockets = self.pending_garments.len();
                 let mut msg = format!(
-                    "{} {}: {n} cut planes and {} joints found offline ({}). Check the coloured rings, tweak or mirror any plane, then click Separate Parts.",
+                    "{} {}: {n} cut planes and {} joints found offline ({}). Check the coloured rings, tweak or mirror any plane, then click ✂ Cut Parts Now.",
                     self.outfit.short(),
                     "auto-split",
                     seg.suggestions.len(),
@@ -259,7 +268,7 @@ impl App {
                 }
                 self.autoseg = Some(seg);
                 self.show_autoseg = true;
-                if self.blender_ready() {
+                if ask_blender && self.blender_ready() {
                     let preset = self.outfit.key();
                     self.send_model_job(
                         "autosplit",
@@ -400,71 +409,296 @@ impl App {
         }
     }
 
-    /// The Offline Anatomical Auto-Splitter panel (Step 3).
+    /// The big, friendly Auto Cut card (Step 3) and the optional editable preview.
     pub fn auto_splitter_ui(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Offline Anatomical Auto-Splitter");
-        ui.label(RichText::new("Built in and 100% offline: no downloads. Finds the neck, shoulders, elbows, wrists, waist, hips, knees and ankles from body proportions and the narrow spots in the mesh.").size(12.0));
-        ui.label(RichText::new("Body & outfit preset").strong());
-        let before = self.outfit;
-        for pr in anatomy::OutfitPreset::ALL {
-            ui.radio_value(&mut self.outfit, pr, pr.label()).on_hover_text(pr.blurb());
+        let separated = self.is_separated();
+        let n_parts = self.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
+        let mut auto_cut = false;
+        let mut preview = false;
+        let mut load_one = false;
+        egui::Frame::new()
+            .fill(Color32::from_rgb(27, 39, 62))
+            .stroke(egui::Stroke::new(1.5_f32, Color32::from_rgb(70, 112, 182)))
+            .corner_radius(12.0)
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("✨ Auto Cut").size(20.0).strong().color(Color32::WHITE));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new("ONE CLICK").size(10.5).strong().color(Color32::from_rgb(150, 200, 255)));
+                    });
+                });
+                ui.label(RichText::new("Find the joints and cut your figure into separate, print-ready body parts — all in one click.").size(12.5).color(Color32::from_gray(215)));
+                ui.add_space(9.0);
+                let big = egui::Button::new(RichText::new("✨ Auto Cut Body Parts").size(18.5).strong().color(Color32::WHITE))
+                    .fill(Color32::from_rgb(48, 132, 246))
+                    .stroke(egui::Stroke::new(1.5_f32, Color32::from_rgb(140, 195, 255)))
+                    .corner_radius(12.0)
+                    .min_size(egui::vec2(ui.available_width(), 60.0));
+                if ui
+                    .add(big)
+                    .on_hover_text("One click: stands the figure up, finds the neck, shoulders, elbows, wrists, hips, knees and ankles, cuts the body into named parts, fills every cut face and keeps every piece watertight. Undo (Ctrl+Z) puts the figure back.")
+                    .clicked()
+                {
+                    auto_cut = true;
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new("The friendly one-click way: finds the joints, cuts the body parts and caps every cut face. Runs offline on this PC, and Undo (Ctrl+Z) brings the figure back.").size(11.5).color(Color32::from_gray(165)));
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    let can_preview = self.model.is_some();
+                    let preview_label = if self.autoseg.is_some() { "↻ Refresh preview" } else { "👀 Preview cuts first" };
+                    if ui
+                        .add_enabled(can_preview, egui::Button::new(preview_label))
+                        .on_hover_text("Show the colour-coded cut planes and joint rings in the 3D view before anything is cut. The preview stays editable, with a Cut button right below it.")
+                        .clicked()
+                    {
+                        preview = true;
+                    }
+                    if ui
+                        .button("👤 Try a one-piece Test Figure")
+                        .on_hover_text("Load the 140 mm Test Figure as one solid piece, ready for Auto Cut")
+                        .clicked()
+                    {
+                        load_one = true;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("Body & outfit preset").size(12.0).color(Color32::from_gray(180)));
+                let before = self.outfit;
+                egui::ComboBox::from_id_salt("auto_cut_outfit")
+                    .selected_text(self.outfit.label())
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for pr in anatomy::OutfitPreset::ALL {
+                            ui.selectable_value(&mut self.outfit, pr, pr.label()).on_hover_text(pr.blurb());
+                        }
+                    });
+                ui.label(RichText::new(self.outfit.blurb()).size(11.0).color(Color32::from_gray(155)));
+                if before != self.outfit {
+                    self.config.outfit = self.outfit;
+                    self.save_config();
+                }
+                if separated {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("✔ This figure is already cut into {n_parts} parts. Click Auto Cut to rebuild the cuts automatically.")).size(12.0).color(OK));
+                }
+            });
+        if load_one {
+            self.load_one_piece_test_figure();
+            return;
         }
-        ui.label(RichText::new(self.outfit.blurb()).size(11.5).color(Color32::from_gray(165)));
-        if before != self.outfit {
-            self.config.outfit = self.outfit;
-            self.save_config();
+        if preview {
+            self.auto_preview_now();
         }
-        if big_button(ui, "🔍 Auto-Detect Joints & Separate Limbs").on_hover_text("Stands the figure up and faces it front if needed, finds every joint and shows colour-coded rings, cut planes and pivots. Nothing is cut until you click Separate Parts").clicked() {
-            self.auto_split_planes();
+        if auto_cut {
+            self.auto_cut_now();
+            return;
         }
         let Some(seg) = self.autoseg.clone() else { return };
-        ui.horizontal_wrapped(|ui| {
-            for c in anatomy::JointClass::ALL {
-                let n = seg.suggestions.iter().filter(|s| anatomy::joint_class(s) == c).count();
-                if n > 0 {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 5.0, c.color());
-                    ui.label(RichText::new(format!("{} ×{n}", c.label())).size(11.5));
+        let n_planes = self.manual_cuts.iter().filter(|c| c.enabled).count();
+        let mut cut_now = false;
+        let mut mirror = false;
+        egui::Frame::new()
+            .fill(Color32::from_rgb(32, 36, 45))
+            .stroke(egui::Stroke::new(1.0_f32, Color32::from_gray(75)))
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.label(RichText::new("Preview ready — nothing cut yet").strong().size(14.5).color(ACCENT));
+                ui.label(RichText::new(format!("{n_planes} cut planes and {} joints found offline · {}", seg.suggestions.len(), seg.pose)).size(12.0));
+                ui.horizontal_wrapped(|ui| {
+                    for c in anatomy::JointClass::ALL {
+                        let n = seg.suggestions.iter().filter(|s| anatomy::joint_class(s) == c).count();
+                        if n > 0 {
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                            ui.painter().circle_filled(r.center(), 5.0, c.color());
+                            ui.label(RichText::new(format!("{} ×{n}", c.label())).size(11.5));
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.show_autoseg, "Show rings & pivots in 3D");
+                    if ui.small_button("Mirror L to R").on_hover_text("Copy every left-side cut plane onto the right side").clicked() {
+                        mirror = true;
+                    }
+                });
+                ui.add_space(4.0);
+                let cut_label = if n_planes > 0 { format!("✂ Cut {n_planes} Parts Now") } else { "✂ Cut Parts Now".to_string() };
+                let cut_btn = egui::Button::new(RichText::new(cut_label).size(15.0).strong().color(Color32::WHITE))
+                    .fill(Color32::from_rgb(40, 116, 216))
+                    .corner_radius(9.0)
+                    .min_size(egui::vec2(ui.available_width(), 40.0));
+                if ui
+                    .add_enabled(n_planes > 0, cut_btn)
+                    .on_hover_text("Apply the previewed cut planes and separate the figure into named, watertight body parts")
+                    .clicked()
+                {
+                    cut_now = true;
                 }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.show_autoseg, "Show rings & pivots");
-            if ui.small_button("Mirror L to R").on_hover_text("Copy every left-side cut plane onto the right side").clicked() {
-                self.mirror_planes_left_to_right();
-            }
-        });
-        let o = seg.orientation;
-        ui.label(RichText::new(format!("{} preset · upright, facing front · symmetry plane X = {:.1} mm ({:.0}% symmetric) · about {:.1} heads tall · {}", seg.preset.short(), o.sym_x, o.sym_score * 100.0, seg.heads, seg.pose)).size(11.0).color(Color32::from_gray(150)));
-        egui::CollapsingHeader::new(format!("Landmarks ({} fused)", seg.table.len())).id_salt("autoseg_table").default_open(false).show(ui, |ui| {
-            egui::Grid::new("autoseg_grid").striped(true).num_columns(3).show(ui, |ui| {
-                for f in &seg.table {
-                    ui.label(RichText::new(&f.joint).size(11.5));
-                    let lm = LANDMARKS.iter().find(|l| l.name == f.landmark);
-                    ui.label(RichText::new(f.landmark).size(11.0).color(Color32::from_gray(170)))
-                        .on_hover_text(lm.map(|l| format!("Surface landmark: {}
+                ui.label(RichText::new("Tip: tweak any coloured plane in the 3D view first (drag its handles or use Precision Transform below), or mute a plane, then cut.").size(11.0).color(Color32::from_gray(155)));
+                let o = seg.orientation;
+                ui.label(RichText::new(format!("{} preset · upright, facing front · symmetry plane X = {:.1} mm ({:.0}% symmetric) · about {:.1} heads tall · {}", seg.preset.short(), o.sym_x, o.sym_score * 100.0, seg.heads, seg.pose)).size(11.0).color(Color32::from_gray(150)));
+                for n in seg.notes.iter().take(3) {
+                    ui.label(RichText::new(format!("• {n}")).size(11.5).color(Color32::from_rgb(150, 200, 255)));
+                }
+                egui::CollapsingHeader::new(format!("Landmarks ({} fused)", seg.table.len())).id_salt("autoseg_table").default_open(false).show(ui, |ui| {
+                    egui::Grid::new("autoseg_grid").striped(true).num_columns(3).show(ui, |ui| {
+                        for f in &seg.table {
+                            ui.label(RichText::new(&f.joint).size(11.5));
+                            let lm = LANDMARKS.iter().find(|l| l.name == f.landmark);
+                            ui.label(RichText::new(f.landmark).size(11.0).color(Color32::from_gray(170)))
+                                .on_hover_text(lm.map(|l| format!("Surface landmark: {}
 Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
-                    ui.label(RichText::new(format!("{:.0}% → {:.0}% {} (window {:.0}–{:.0}%)", f.measured * 100.0, f.fused * 100.0, f.span.label(), f.window.0 * 100.0, f.window.1 * 100.0)).size(11.0))
-                        .on_hover_text("Where the narrowest spot in the mesh was → where it ended up after fusing with the body proportions");
-                    ui.end_row();
-                }
+                            ui.label(RichText::new(format!("{:.0}% → {:.0}% {} (window {:.0}–{:.0}%)", f.measured * 100.0, f.fused * 100.0, f.span.label(), f.window.0 * 100.0, f.window.1 * 100.0)).size(11.0))
+                                .on_hover_text("Where the narrowest spot in the mesh was → where it ended up after fusing with the body proportions");
+                            ui.end_row();
+                        }
+                    });
+                });
+                egui::CollapsingHeader::new("Skeleton knowledge (bone proportions)").id_salt("bones_table").default_open(false).show(ui, |ui| {
+                    ui.label(RichText::new("Joints sit where this figure's own bones meet, so they change from model to model. The wrist is found from three clues on each arm: the forearm bone ratio, the hand length and where the forearm flattens into the palm.").size(11.0).color(Color32::from_gray(165)));
+                    egui::Grid::new("bones_grid").striped(true).num_columns(3).show(ui, |ui| {
+                        for b in anatomy::BONES.iter() {
+                            ui.label(RichText::new(b.name).size(11.0));
+                            ui.label(RichText::new(format!("{:.1}% of height", b.of_height * 100.0)).size(11.0));
+                            ui.label(RichText::new(b.note).size(10.5).color(Color32::from_gray(160)));
+                            ui.end_row();
+                        }
+                    });
+                    ui.label(RichText::new(format!("Forearm / upper arm {:.2} · elbow at {:.0}% of the shoulder–wrist span", anatomy::BRACHIAL_INDEX, anatomy::ELBOW_OF_ARM * 100.0)).size(11.0));
+                });
             });
-        });
-        for n in &seg.notes {
-            ui.label(RichText::new(format!("• {n}")).size(11.5).color(Color32::from_rgb(150, 200, 255)));
+        if mirror {
+            self.mirror_planes_left_to_right();
         }
-        egui::CollapsingHeader::new("Skeleton knowledge (bone proportions)").id_salt("bones_table").default_open(false).show(ui, |ui| {
-            ui.label(RichText::new("Joints sit where this figure's own bones meet, so they change from model to model. The wrist is found from three clues on each arm: the forearm bone ratio, the hand length and where the forearm flattens into the palm.").size(11.0).color(Color32::from_gray(165)));
-            egui::Grid::new("bones_grid").striped(true).num_columns(3).show(ui, |ui| {
-                for b in anatomy::BONES.iter() {
-                    ui.label(RichText::new(b.name).size(11.0));
-                    ui.label(RichText::new(format!("{:.1}% of height", b.of_height * 100.0)).size(11.0));
-                    ui.label(RichText::new(b.note).size(10.5).color(Color32::from_gray(160)));
-                    ui.end_row();
+        if cut_now {
+            self.separate_now();
+        }
+    }
+
+    /// Combine every part of a model into one solid body for automatic cutting. This lets the big
+    /// Auto Cut button work the same way on a one-piece scan and on a figure that is already split.
+    pub fn merged_one_piece(model: &Model) -> Model {
+        let mut fig = model.clone();
+        let mut one = Part::new("Figure", [200, 180, 160]);
+        for p in &model.parts {
+            one.append(p);
+        }
+        fig.parts = vec![one];
+        fig
+    }
+
+    /// Load the 140 mm Test Figure as one solid piece, ready to try Auto Cut.
+    pub fn load_one_piece_test_figure(&mut self) {
+        let mut fig = Self::merged_one_piece(&test_figure());
+        fig.name = "Test Figure, one piece (140 mm)".into();
+        self.push_undo();
+        self.manual_cuts.clear();
+        self.suggestions.clear();
+        self.autoseg = None;
+        self.sel_item = None;
+        self.sugg_sel = None;
+        self.selected = None;
+        self.load_model(fig, "One-piece Test Figure ready — click the big Auto Cut button!");
+        self.tab = Tab::Cut;
+    }
+
+    /// Preview cuts first: find every joint and show the editable cut planes and rings. On a figure
+    /// that is already split, the preview works on a joined copy so the preview and the cut agree.
+    pub fn auto_preview_now(&mut self) {
+        let Some(current) = self.model.clone() else {
+            self.warn("Load a model first: use Import or + New in the Scene panel.");
+            return;
+        };
+        if self.is_separated() {
+            let fig = Self::merged_one_piece(&current);
+            self.history.push(&current);
+            self.note_model_undo();
+            self.model = Some(fig);
+            self.suggestions.clear();
+            self.manual_cuts.clear();
+            self.autoseg = None;
+            self.sel_item = None;
+            self.sugg_sel = None;
+            self.selected = None;
+            self.collisions.clear();
+        }
+        self.auto_split_planes();
+    }
+
+    /// The big friendly Auto Cut button: find the joints and separate the figure into watertight
+    /// body parts in one click. Works on a one-piece figure and on one that is already cut; Undo
+    /// brings back the exact figure from before the click.
+    pub fn auto_cut_now(&mut self) {
+        let Some(original) = self.model.clone() else {
+            self.warn("Load a model first: use Import or + New in the Scene panel.");
+            return;
+        };
+        // A limb or other single body part loaded on its own has no whole-body landmarks to find.
+        // Auto Cut handles it by cutting that part across its narrow middle into two closed halves,
+        // so it can be worked on by itself (add a joint on the new seam, or cut again).
+        if original.parts.len() == 1 {
+            let lone = match anatomy::auto_detect(&original, self.outfit) {
+                Ok(seg) => seg.suggestions.len() < 5 || seg.heads < 3.0,
+                Err(_) => true,
+            };
+            if lone {
+                self.cut_part_by_itself(0);
+                if self.model.as_ref().map(|m| m.parts.len()).unwrap_or(0) == 2 {
+                    self.good("✨ Auto Cut finished — this is one body part, so it was cut in half into 2 watertight parts. Next: add a joint on the seam in Step 4 (Ctrl+Z undoes)");
                 }
-            });
-            ui.label(RichText::new(format!("Forearm / upper arm {:.2} · elbow at {:.0}% of the shoulder–wrist span", anatomy::BRACHIAL_INDEX, anatomy::ELBOW_OF_ARM * 100.0)).size(11.0));
-        });
+                return;
+            }
+        }
+        let hist_len = self.history.undo.len();
+        // Work on one joined body, so the result is deterministic even when starting from 16 parts.
+        self.model = Some(Self::merged_one_piece(&original));
+        self.suggestions.clear();
+        self.manual_cuts.clear();
+        self.autoseg = None;
+        self.sel_item = None;
+        self.sugg_sel = None;
+        self.selected = None;
+        self.collisions.clear();
+        // Detect joints and cut planes (this also stands the model upright and faces it front).
+        self.auto_split_planes_inner(false);
+        let ready = self.autoseg.is_some() && self.manual_cuts.iter().any(|c| c.enabled);
+        if !ready {
+            // Detection failed (the warning is already in the status bar): put the figure back.
+            self.model = Some(original);
+            self.history.undo.truncate(hist_len);
+            while self.mouse.model_undo_times.len() > self.history.undo.len() {
+                self.mouse.model_undo_times.remove(0);
+            }
+            self.autoseg = None;
+            self.manual_cuts.clear();
+            return;
+        }
+        // One clean Undo step for the whole Auto Cut: the figure exactly as it was before the click.
+        // (Rotation snapshots taken while facing the figure are folded into this one step.)
+        self.history.undo.truncate(hist_len);
+        self.history.push(&original);
+        self.note_model_undo();
+        match self.separate_now_inner(false) {
+            Some(msg) => {
+                if self.log.last().map(|l| l.1 == msg).unwrap_or(false) {
+                    self.log.pop();
+                }
+                let n = self.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
+                self.good(format!("✨ Auto Cut finished — {n} body parts ready, all watertight! Next: Add Joints ▶ (Ctrl+Z undoes)"));
+            }
+            None => {
+                // Cutting missed every plane: restore the figure and forget the undo step.
+                self.history.undo.pop();
+                if self.mouse.model_undo_times.len() > self.history.undo.len() {
+                    self.mouse.model_undo_times.remove(0);
+                }
+                self.model = Some(original);
+                self.autoseg = None;
+                self.manual_cuts.clear();
+            }
+        }
     }
 
     /// Start the optional local vision helper on a front picture of the model.
@@ -569,22 +803,30 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
 
     /// Cut along every enabled plane and name the pieces.
     pub fn separate_now(&mut self) {
-        let Some((lo, hi)) = self.model.as_ref().map(|m| m.bounds()) else { return };
+        let _ = self.separate_now_inner(true);
+    }
+
+    /// Apply the pending cut planes. `record_undo` is false when Auto Cut already saved the figure
+    /// from before the click, so the whole automatic cut is a single Undo step.
+    fn separate_now_inner(&mut self, record_undo: bool) -> Option<String> {
+        let (lo, hi) = self.model.as_ref().map(|m| m.bounds())?;
         let cx = (lo[0] + hi[0]) * 0.5;
         // da Vinci guard: never slice flat across the deltoids / acromion, and keep the torso
         // clamshell continuous unless an explicit Diaphragm or Beltline split is enabled.
         let guard_notes = canon::guard_manual_cuts(&mut self.manual_cuts, lo, hi, self.steps.canon, self.steps.torso_split, cx);
         if self.manual_cuts.iter().all(|c| !c.enabled) {
-            self.warn("No cut planes yet: click Auto-Detect Joints & Separate Limbs, draw a cut line, or add a cut plane.");
-            return;
+            self.warn("No cut planes yet: click Auto Cut, preview the cuts first, draw a cut line, or add a cut plane.");
+            return None;
         }
-        let Some(m) = &self.model else { return };
+        let m = self.model.as_ref()?;
         let (sep, made, skipped) = separate_model(m, &self.manual_cuts);
         if made.is_empty() {
             self.warn("None of the cut planes passed through the model. Move them onto the figure and try again.");
-            return;
+            return None;
         }
-        self.push_undo();
+        if record_undo {
+            self.push_undo();
+        }
         self.manifold = Some(sep.manifold_report());
         self.model = Some(sep);
         self.manual_cuts.clear();
@@ -594,6 +836,8 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         self.sel_item = None;
         self.selected = None;
         self.part_thick.clear();
+        self.map_seeded = false;
+        self.joint_panel = crate::body_map::JointPanel::Map;
         let mut msg = format!("Separated into {} body parts: {}", self.model.as_ref().map(|m| m.parts.len()).unwrap_or(0), made.join(", "));
         if !skipped.is_empty() {
             msg += &format!(" ({} plane(s) missed: {})", skipped.len(), skipped.join(", "));
@@ -601,7 +845,8 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         if !guard_notes.is_empty() {
             msg += &format!(" · da Vinci guard: {}", guard_notes.join("; "));
         }
-        self.good(msg);
+        self.good(msg.clone());
+        Some(msg)
     }
 
     /// A part's measured local thickness, cached (recomputed when the part changes).
@@ -695,42 +940,51 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         });
     }
 
-    /// Step 3 panel.
+    /// Step 3 panel: the big friendly Auto Cut button comes first. Preview, manual cut planes,
+    /// freehand drawing, scanner and AI live in fold-out sections below so the main action stays obvious.
     pub fn tab_separate(&mut self, ui: &mut egui::Ui) {
         section(ui, "3 · Cut — separate body parts");
         ui.label(
-            RichText::new("Split the figure into separate body parts first: Head, Neck, Torso, Pelvis, Upper Arms, Forearms, Hands, Thighs, Shins and Feet. Joints are placed between these parts in the next step.")
+            RichText::new("Split the figure into separate body parts: Head, Neck, Torso, Pelvis, Upper Arms, Forearms, Hands, Thighs, Shins and Feet. Every cut face is filled in, so each part stays a closed, printable solid.")
                 .size(12.5),
         );
-        let n_parts = self.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
-        if self.is_separated() {
-            ui.label(RichText::new(format!("✔ The figure is in {n_parts} parts. Add more cut planes to split further, or go on to Add Joints.")).color(OK).size(12.5));
-        }
-        self.auto_splitter_ui(ui);
-        egui::CollapsingHeader::new("Landmark scanner & local helper").default_open(false).show(ui, |ui| {
-            self.scan_controls_ui(ui);
-        });
-        ui.add_space(4.0);
-        self.draw_cut_panel(ui);
-        ui.add_space(4.0);
-        self.precision_panel(ui);
-        self.pending_cuts_ui(ui);
-        ui.add_space(4.0);
-        let enabled = self.manual_cuts.iter().filter(|c| c.enabled).count();
-        if ui.add_enabled(enabled > 0, egui::Button::new(RichText::new(format!("✂ Separate Parts ({enabled} cut planes)")).strong()).min_size(egui::vec2(ui.available_width(), 30.0))).clicked() {
-            self.separate_now();
-        }
-        ui.label(RichText::new("Every cut face is filled in, so each part stays a closed, printable solid.").size(11.5).color(Color32::from_gray(150)));
-        ui.separator();
-        self.parts_tree(ui);
-        if self.is_separated() && ui.button("Next: Add Joints ▶").clicked() {
-            self.tab = Tab::Joints;
-        }
         ui.add_space(6.0);
-        let open = egui::CollapsingHeader::new("Advanced: preset cut planes & one-off cuts").default_open(false).show(ui, |ui| {
-            self.tab_cut(ui);
-        });
-        self.oneoff_open = open.body_returned.is_some();
+        self.auto_splitter_ui(ui);
+        ui.add_space(6.0);
+        self.single_part_tools_ui(ui);
+        ui.add_space(8.0);
+        if self.sel_item.is_some() || self.autoseg.is_some() {
+            self.precision_panel(ui);
+        }
+        let more = egui::CollapsingHeader::new("🛠 More cut tools")
+            .id_salt("manual_cut_tools")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label(RichText::new("Hand drawing, one-off cut presets, custom planes, scanner, da Vinci guide and AI — all optional.").size(11.5).color(Color32::from_gray(155)));
+                egui::CollapsingHeader::new("✏ Draw a cut line by hand").id_salt("manual_draw_tool").default_open(false).show(ui, |ui| {
+                    self.draw_cut_panel(ui);
+                });
+                egui::CollapsingHeader::new("📐 One-off cut presets & manual plane").id_salt("manual_cut_planes").default_open(false).show(ui, |ui| {
+                    self.tab_cut(ui);
+                });
+                self.pending_cuts_ui(ui);
+                self.davinci_guide_ui(ui);
+                ui.separator();
+                self.cut_lines_panel(ui);
+                egui::CollapsingHeader::new("Landmark scanner & local helper").id_salt("scan_controls").default_open(false).show(ui, |ui| {
+                    self.scan_controls_ui(ui);
+                });
+                self.ai_panel(ui);
+            });
+        self.oneoff_open = more.body_returned.is_some();
+        ui.add_space(4.0);
+        self.parts_tree(ui);
+        if self.is_separated() {
+            ui.add_space(4.0);
+            if big_button(ui, "Next: Add Joints ▶").on_hover_text("Continue to Step 4 to place and build joints between the body parts").clicked() {
+                self.tab = Tab::Joints;
+            }
+        }
     }
 
     /// Put a joint proxy on the seam of a separated part nearest to where the part was clicked (or
@@ -916,6 +1170,42 @@ mod tests {
         std::fs::create_dir_all(&dir16).unwrap();
         save_obj(&plan16.model, &dir16.join("figure.obj"), false).unwrap();
         std::fs::write(dir16.join("joints.json"), serde_json::to_string_pretty(&plan16.joints).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn auto_cut_works_from_a_whole_figure_and_from_an_already_split_one() {
+        // The big Auto Cut button joins the current parts into one body, detects the joints and cuts
+        // it in one click. Starting from the 16-part sample must give the same clean 16 parts back.
+        let split = test_figure();
+        let one = App::merged_one_piece(&split);
+        assert_eq!(one.parts.len(), 1, "auto cut works on one joined body");
+        assert_eq!(one.tri_count(), split.tri_count(), "joining keeps every triangle");
+        assert_eq!(one.bounds(), split.bounds(), "joining keeps the exact shape");
+        let seg = anatomy::auto_detect(&one, anatomy::OutfitPreset::Standard).expect("auto-detect joined figure");
+        assert_eq!(seg.suggestions.len(), 20);
+        let (lo, hi) = one.bounds();
+        let planes = separation_planes_guided(&seg.suggestions, lo, hi, CanonPreset::ClassicalAdult, TorsoSplit::Locked);
+        assert_eq!(planes.len(), 14, "locked torso: 14 separation planes");
+        assert!(planes.iter().any(|c| c.role == CutRole::ShoulderSocket));
+        let (sep, made, skipped) = separate_model(&one, &planes);
+        assert!(skipped.is_empty(), "every auto-cut plane should land: {skipped:?}");
+        assert_eq!(made.len(), 14, "{made:?}");
+        assert_eq!(sep.parts.len(), 15, "{:?}", sep.parts.iter().map(|p| &p.name).collect::<Vec<_>>());
+        for want in ["Head", "Neck", "Torso", "Upper Arm L", "Upper Arm R", "Forearm L", "Forearm R", "Hand L", "Hand R", "Thigh L", "Thigh R", "Shin L", "Shin R", "Foot L", "Foot R"] {
+            assert!(sep.parts.iter().any(|p| p.name == want), "missing {want}");
+        }
+        assert!(!sep.parts.iter().any(|p| p.name == "Pelvis"), "locked torso stays whole");
+        assert!(sep.manifold_report().is_watertight(), "auto cut parts stay closed");
+        // every limb ends up hanging from another part, ready for Step 4 joints
+        assert_eq!(sep.parts.iter().filter(|p| p.parent.is_some()).count(), 14);
+        // with the explicit Beltline split the same automatic cut makes 16 parts, including the Pelvis
+        let planes16 = separation_planes_guided(&seg.suggestions, lo, hi, CanonPreset::ClassicalAdult, TorsoSplit::Beltline);
+        let (sep16, made16, skipped16) = separate_model(&one, &planes16);
+        assert!(skipped16.is_empty(), "{skipped16:?}");
+        assert_eq!(made16.len(), 15, "{made16:?}");
+        assert_eq!(sep16.parts.len(), 16);
+        assert!(sep16.parts.iter().any(|p| p.name == "Pelvis"));
+        assert!(sep16.manifold_report().is_watertight());
     }
 
     #[test]

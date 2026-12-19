@@ -1,5 +1,19 @@
 ## What's new in v{{VERSION}}
 
+### Joint Map and single-part workflow (0.16.0)
+- **A separate Joint Map tab in Step 4:** a small front picture of the body sits in the left panel with a checkbox at every discovered joint.
+- **Per-joint type, verify, move and delete:** every joint has a **Type** dropdown (all six built-in joints plus My Templates). Tick a box on the picture or in the list to verify it. Drag a box on the picture (or use the nudge arrows / **Move** for the 3D handles) to move a joint. **🗑** deletes it (Undo brings it back). Changing a type or moving a joint clears its tick until it is checked again.
+- **One big Complete button:** **✅ Complete — Build N Joints** sits right under the picture. It builds every ticked joint, skips the unticked ones, and takes you to Step 5.
+- **Work on a limb alone:** a single imported body part opens a Step 3 card with **✂ Cut this part in half** and **⚙ Add a joint to this part**. Auto Cut on a lone limb cuts it into two watertight halves, and Step 4 shows that part by itself with its own joint, cut and Complete buttons. A selected part in a bigger figure can also be cut on its own.
+- **Everything from 0.15.0 is included:** the big **Auto Cut Body Parts** button, one-step Undo, preview cuts, the calmer Cut panel, and the movable icon toolbar and menus from 0.14.0.
+
+### Big, friendly Auto Cut (0.15.0)
+- **The obvious next step in Step 3:** **3. Cut** now opens with a bright, full-width **✨ Auto Cut Body Parts** button. One click finds the joints, separates the figure into named body parts, fills every cut face and keeps each part watertight, then shows how many parts are ready and points to **Next: Add Joints ▶**.
+- **One clean undo:** Auto Cut works on a whole figure or one that is already split, and **Ctrl+Z** brings back the exact figure from before the click.
+- **Preview still available:** **👀 Preview cuts first** shows editable colour-coded rings, pivots and cut planes with a **✂ Cut N Parts Now** button. **👤 Try a one-piece Test Figure** loads the 140 mm sample solid for a quick try.
+- **Calmer panel:** hand drawing, one-off cut presets, custom cut planes, scanner, da Vinci Anatomy Guide and AI assistant moved under **🛠 More cut tools**.
+- Includes the movable icon toolbar, menus and tidier panels from 0.14.0.
+
 ### A calmer window with movable icons (0.14.0)
 - **One slim icon toolbar in the 3D view:** the three rows of text buttons are replaced by a floating bar of clear painted icons — Solid, Wireframe, X-Ray, Frame All, Front / Side / Back / Top, Orbit, Pan, Move / Rotate / Scale, Draw Cut Line, Add Cut, Add Ball, Ghost (see-through joints), Symmetry, Frame Selected, Undo, Redo and Delete — with the Explode slider at its right end. Hover any icon for a plain-language tooltip; Undo, Redo and Delete grey out when there is nothing to act on.
 - **Move the icons like in Photoshop:** drag any icon onto another spot to move it there. Drag the dotted grip on the left to move the whole toolbar anywhere in the 3D view (double-click the grip to dock it back at the top-left). Right-click an icon to hide it. **View › Customize Toolbar…** (or right-click the grip or an icon) shows every icon: click one to show or hide it, drag to move it, and **Reset to Default** puts everything back. Your arrangement is saved and restored the next time you open ActionCraft.

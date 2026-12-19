@@ -65,6 +65,14 @@ impl eframe::App for App {
         self.poll_loading();
         self.poll_vision();
         self.poll_learning();
+        if self.auto_cut_demo_pending {
+            let blender_waiting = matches!(self.blender_state, BlenderState::Starting)
+                || (self.startup_check_pending && matches!(self.blender_state, BlenderState::Connected(_)));
+            if !blender_waiting {
+                self.auto_cut_demo_pending = false;
+                self.auto_cut_now();
+            }
+        }
         if self.draw_demo_pending && self.blender_ready() && !self.startup_check_pending {
             self.draw_demo_pending = false;
             self.apply_draw_cut();
@@ -117,19 +125,8 @@ impl eframe::App for App {
                             self.tab_pics(ui)
                         }
                         Tab::Sculpt => self.tab_sculpt(ui),
-                        Tab::Cut => {
-                            self.davinci_guide_ui(ui);
-                            ui.separator();
-                            self.cut_lines_panel(ui);
-                            self.ai_panel(ui);
-                            ui.separator();
-                            self.tab_separate(ui)
-                        }
-                        Tab::Joints => {
-                            self.davinci_guide_ui(ui);
-                            ui.separator();
-                            self.tab_place_joints(ui)
-                        }
+                        Tab::Cut => self.tab_separate(ui),
+                        Tab::Joints => self.joint_step_ui(ui),
                         Tab::Check => self.tab_check(ui),
                         Tab::Test => self.tab_test(ui),
                     }

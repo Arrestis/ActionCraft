@@ -132,6 +132,7 @@ impl App {
                     xform::set_joint_state(s, st);
                     s.locked = true;
                     s.source = "hand-placed";
+                    s.verified = false;
                 }
             }
             SelItem::Cut(i) => {
@@ -627,6 +628,7 @@ impl App {
         self.scan_method = crate::scan_ui::ScanMethod::BuiltIn;
         self.start_scan();
         self.tab = Tab::Joints;
+        self.joint_panel = crate::body_map::JointPanel::Adjust;
         let Some(l) = self.suggestions.iter().position(|s| s.name() == "Elbow L") else { return };
         let r = self.suggestions.iter().position(|s| s.name() == "Elbow R");
         self.select_item(Some(SelItem::Joint(l)));
