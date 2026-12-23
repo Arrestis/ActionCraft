@@ -350,6 +350,21 @@ impl App {
     // ------------------------------------------------------------ apply
 
     pub fn apply_suggestions(&mut self, joints: bool) {
+        // no Blender and the figure is already cut: build the joints in ActionCraft itself
+        #[cfg(feature = "manifold")]
+        if joints && !self.blender_ready() && self.is_separated() {
+            let mut list: Vec<anatomy::Suggestion> = self.suggestions.iter().filter(|s| s.enabled && s.parts.is_some()).cloned().collect();
+            if list.is_empty() {
+                if let Some(m) = &self.model {
+                    let st = self.settings().clone();
+                    list = anatomy::seam_joints(m, st.min_wall, st.swivel, fig_scale(m));
+                }
+            }
+            if !list.is_empty() {
+                self.start_native_joints(list);
+                return;
+            }
+        }
         // nothing is built sticking out of the figure: every joint (unless overridden) is checked through
         // its swing and pulled inside first
         let contained = self.enforce_containment(None);

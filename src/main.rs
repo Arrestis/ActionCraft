@@ -25,6 +25,7 @@ mod icon;
 mod gpu;
 mod joints_ui;
 mod e2e;
+mod joint_kb;
 #[cfg(feature = "wgpu")]
 mod gpu_view;
 
@@ -92,6 +93,38 @@ fn main() -> eframe::Result<()> {
                 std::process::exit(1);
             }
         }
+    }
+    // --ingest-joints <folder> [--out <file>]: add JointCraft joint profiles to the knowledge base
+    if let Some(k) = args.iter().position(|a| a == "--ingest-joints") {
+        let Some(dir) = args.get(k + 1) else {
+            println!("usage: actioncraft --ingest-joints <folder of *_joint_presets.json> [--out <file>]");
+            return Ok(());
+        };
+        let out = args.iter().position(|a| a == "--out").and_then(|j| args.get(j + 1)).map(PathBuf::from);
+        match out {
+            // a stand-alone knowledge file (used to make the built-in baseline)
+            Some(path) => {
+                let mut kb = joint_kb::JointKb::default();
+                let (files, joints, problems) = kb.ingest_folder(std::path::Path::new(dir));
+                for p in &problems {
+                    println!("  skipped: {p}");
+                }
+                let _ = std::fs::write(&path, serde_json::to_string_pretty(&kb).unwrap_or_default());
+                println!("{files} profiles, {joints} joints -> {}", path.display());
+                println!("{}", kb.summary());
+            }
+            None => match joint_kb::ingest_and_save(std::path::Path::new(dir)) {
+                Ok((files, joints, problems)) => {
+                    for p in &problems {
+                        println!("  skipped: {p}");
+                    }
+                    println!("{files} profiles read, {joints} new joints added to {}", joint_kb::user_path().display());
+                    println!("{}", joint_kb::get().summary());
+                }
+                Err(e) => println!("could not save the knowledge base: {e}"),
+            },
+        }
+        return Ok(());
     }
     if args.iter().any(|a| a == "--bench") {
         bench::run();

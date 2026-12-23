@@ -148,6 +148,8 @@ pub struct App {
     pub joint_job: Option<(std::sync::mpsc::Receiver<(Model, Vec<crate::engine::joints::JointReport>)>, std::time::Instant)>,
     /// Joint & clearance preview: see-through parts so pegs, sockets and gaps show.
     pub joint_preview: bool,
+    /// Name labels on the preview markers.
+    pub joint_labels: bool,
     /// Last built-in joint build report.
     pub joint_report: Vec<crate::engine::joints::JointReport>,
     /// The test stance being shown (None = neutral).
@@ -380,6 +382,7 @@ impl App {
             cam_goal: None,
             joint_job: None,
             joint_preview: false,
+            joint_labels: false,
             joint_report: Vec::new(),
             stance: None,
             shell_job: None,
@@ -1331,8 +1334,23 @@ impl App {
 
     pub fn build_joint(&mut self, joint: (usize, usize, V3, V3)) {
         if !self.blender_ready() {
-            self.warn("Building joints cuts sockets with Blender. Connect Blender first ('Find Blender…').");
-            return;
+            // no Blender: build this joint in ActionCraft itself
+            #[cfg(feature = "manifold")]
+            {
+                let Some(model) = &self.model else { return };
+                let st = self.settings().clone();
+                let fs = crate::scan_ui::fig_scale(model);
+                match crate::anatomy::seam_joint(model, joint.1, st.min_wall, st.swivel, fs) {
+                    Some(s) => self.start_native_joints(vec![s]),
+                    None => self.warn("This part isn't on a seam ActionCraft recognises — cut the figure with the red CUT button first."),
+                }
+                return;
+            }
+            #[cfg(not(feature = "manifold"))]
+            {
+                self.warn("Building joints cuts sockets with Blender. Connect Blender first ('Find Blender…').");
+                return;
+            }
         }
         let Some(model) = &self.model else { return };
         let (a, b, point, normal) = joint;
@@ -1775,8 +1793,21 @@ pub fn compute_collisions(model: &Model, xfs: &[Xf], vis: &[bool], parents: &[Op
         .par_iter()
         .filter(|&&(i, j)| {
             let step = (world[i].len() / 250).max(1);
-            let samples: Vec<V3> = world[i].iter().step_by(step).copied().collect();
-            samples.par_iter().any(|p| point_inside(&world[j], &model.parts[j].tris, *p))
+            // each test point is nudged 0.3 mm into its own part, so two parts that only touch on a
+            // shared cut face don't count as bumping; a real overlap still does
+            let (lo, hi) = boxes[i];
+            let c = scale(add(lo, hi), 0.5);
+            let samples: Vec<V3> = world[i]
+                .iter()
+                .step_by(step)
+                .map(|p| {
+                    let d = sub(c, *p);
+                    let l = length(d);
+                    if l > 1e-4 { add(*p, scale(d, 0.3 / l)) } else { *p }
+                })
+                .collect();
+            // two or more points inside: a single point on a shared, touching face isn't a bump
+            samples.par_iter().filter(|p| point_inside(&world[j], &model.parts[j].tris, **p)).count() >= 2
         })
         .flat_map_iter(|&(i, j)| [i, j])
         .collect();

@@ -398,6 +398,10 @@ This is an early version. In the current build:
 - The picture-to-3D AI agents need Python 3.10 or 3.11 and Git. TRELLIS is a heavy install; Linux works best for it. Finding joints needs none of this.
 - The collision check during posing is an estimate, so print the Tolerance Strip once to confirm gaps for your printer and material.
 
+## Credits
+
+The built-in **Captive Ball Peg** and **Knuckle Pin Hinge** joints follow the retaining joint designs of *NunnBreakable Figure Joints 1.1.150 (Retention Fix)*, a GPL-3.0-or-later Blender add-on: the ball/socket capture sizing (`solve_ball_center`, `_capture_target`), the four flex slits, the tilt relief round the stem, the three-knuckle pin hinge and its bend notches. A snap undercut is a geometric feature, not proof of a good material fit, so print one joint first.
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).

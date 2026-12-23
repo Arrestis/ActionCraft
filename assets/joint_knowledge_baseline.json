@@ -1,0 +1,1553 @@
+{
+  "sources": [
+    {
+      "file": "Accessory___Web_Gun_Arm_Rest_For_Flex_SLA_joint_presets.json",
+      "part": "Accessory Web Gun Arm Rest For Flex SLA",
+      "hash": "2ef0743ca4fa7bc6",
+      "height_mm": 23.151308,
+      "joints": 0
+    },
+    {
+      "file": "Accessory___Web_Gun_Arm_Rest_For_PLA_joint_presets.json",
+      "part": "Accessory Web Gun Arm Rest For PLA",
+      "hash": "49bce25203e04232",
+      "height_mm": 19.6833,
+      "joints": 0
+    },
+    {
+      "file": "Accessory___Web_Gun_joint_presets.json",
+      "part": "Accessory Web Gun",
+      "hash": "0ad7be17b6a4406b",
+      "height_mm": 22.33773,
+      "joints": 1
+    },
+    {
+      "file": "Accessory___Yeti_Remote_Control_joint_presets.json",
+      "part": "Accessory Yeti Remote Control",
+      "hash": "3b161e073860a2d7",
+      "height_mm": 14.335999,
+      "joints": 0
+    },
+    {
+      "file": "Accessory___Yeti_Statue_joint_presets.json",
+      "part": "Accessory Yeti Statue",
+      "hash": "286ecdcfe3719041",
+      "height_mm": 4.75,
+      "joints": 0
+    },
+    {
+      "file": "Bandril_Flat_Base_joint_presets.json",
+      "part": "Bandril Flat Base",
+      "hash": "f8852b08f63663d7",
+      "height_mm": 32.991142,
+      "joints": 0
+    },
+    {
+      "file": "Bandril_Head_joint_presets.json",
+      "part": "Bandril Head",
+      "hash": "28e4c4ef12200702",
+      "height_mm": 37.221996,
+      "joints": 0
+    },
+    {
+      "file": "Bandril_Tail_Base_joint_presets.json",
+      "part": "Bandril Tail Base",
+      "hash": "81e1ca96c8733cbf",
+      "height_mm": 85.501236,
+      "joints": 0
+    },
+    {
+      "file": "Karfel_Android_Head_joint_presets.json",
+      "part": "Karfel Android Head",
+      "hash": "bc6311df3ad89da7",
+      "height_mm": 20.028002,
+      "joints": 0
+    },
+    {
+      "file": "Karfel_Android_L_Lower_Arm_joint_presets.json",
+      "part": "Karfel Android L Lower Arm",
+      "hash": "4bfc5f96b5c88a99",
+      "height_mm": 16.236326,
+      "joints": 1
+    },
+    {
+      "file": "Karfel_Android_L_Lower_Leg_joint_presets.json",
+      "part": "Karfel Android L Lower Leg",
+      "hash": "7129550a1d06edb5",
+      "height_mm": 23.352283,
+      "joints": 0
+    },
+    {
+      "file": "Karfel_Android_L_Shoulder__Separate_Arm_Tube_joint_presets.json",
+      "part": "Karfel Android L Shoulder (Separate Arm Tube)",
+      "hash": "7663903a4139fb3b",
+      "height_mm": 14.714783,
+      "joints": 0
+    },
+    {
+      "file": "Karfel_Android_L_Shoulder__With_notch_for_Arm_Tube_joint_presets.json",
+      "part": "Karfel Android L Shoulder (With notch for Arm Tube)",
+      "hash": "c84a2dbbca5885d3",
+      "height_mm": 13.493925,
+      "joints": 1
+    },
+    {
+      "file": "Karfel_Android_L_Shoulder__single_piece_with_tube_joint_presets.json",
+      "part": "Karfel Android L Shoulder (single piece with tube)",
+      "hash": "b9691301a4d171ce",
+      "height_mm": 16.831188,
+      "joints": 1
+    },
+    {
+      "file": "Karfel_Android_L_Upper_Arm_joint_presets.json",
+      "part": "Karfel Android L Upper Arm",
+      "hash": "7479384d61765c78",
+      "height_mm": 18.422123,
+      "joints": 2
+    },
+    {
+      "file": "Karfel_Android_L_Upper_Leg_joint_presets.json",
+      "part": "Karfel Android L Upper Leg",
+      "hash": "16e6e6795aae439f",
+      "height_mm": 22.882002,
+      "joints": 1
+    },
+    {
+      "file": "Karfel_Android_Lower_Torso_joint_presets.json",
+      "part": "Karfel Android Lower Torso",
+      "hash": "96e1bef311459830",
+      "height_mm": 26.604,
+      "joints": 2
+    },
+    {
+      "file": "Karfel_Android_R_Lower_Arm_joint_presets.json",
+      "part": "Karfel Android R Lower Arm",
+      "hash": "ab4a544687e4a72c",
+      "height_mm": 16.236324,
+      "joints": 1
+    },
+    {
+      "file": "Karfel_Android_R_Lower_Leg_joint_presets.json",
+      "part": "Karfel Android R Lower Leg",
+      "hash": "3ae7f22ebc19e2b0",
+      "height_mm": 23.34996,
+      "joints": 0
+    },
+    {
+      "file": "Karfel_Android_R_Shoulder__Separate_Arm_Tube_joint_presets.json",
+      "part": "Karfel Android R Shoulder (Separate Arm Tube)",
+      "hash": "15743a2274f0d6d0",
+      "height_mm": 14.714783,
+      "joints": 0
+    },
+    {
+      "file": "Karfel_Android_R_Shoulder__With_notch_for_Arm_Tube_joint_presets.json",
+      "part": "Karfel Android R Shoulder (With notch for Arm Tube)",
+      "hash": "b6fcd97e2ca38c5d",
+      "height_mm": 13.493926,
+      "joints": 0
+    },
+    {
+      "file": "Karfel_Android_R_Shoulder__single_piece_with_tube_joint_presets.json",
+      "part": "Karfel Android R Shoulder (single piece with tube)",
+      "hash": "40c4f5fbb1703c1b",
+      "height_mm": 16.83119,
+      "joints": 1
+    },
+    {
+      "file": "Karfel_Android_R_Upper_Arm_joint_presets.json",
+      "part": "Karfel Android R Upper Arm",
+      "hash": "da9c0a5ad6d9dbc9",
+      "height_mm": 18.422123,
+      "joints": 1
+    },
+    {
+      "file": "Karfel_Android_R_Upper_Leg_joint_presets.json",
+      "part": "Karfel Android R Upper Leg",
+      "hash": "6c2dbab72c70556c",
+      "height_mm": 23.158878,
+      "joints": 0
+    },
+    {
+      "file": "Karfel_Android_Upper_Torso_joint_presets.json",
+      "part": "Karfel Android Upper Torso",
+      "hash": "d428511e52f8ddec",
+      "height_mm": 25.412,
+      "joints": 3
+    },
+    {
+      "file": "Karfel_Android_Weapon_joint_presets.json",
+      "part": "Karfel Android Weapon",
+      "hash": "d291b0cf78ce62ff",
+      "height_mm": 13.996,
+      "joints": 0
+    },
+    {
+      "file": "Marshman_Crotch_Pivots_joint_presets.json",
+      "part": "Marshman Crotch Pivots",
+      "hash": "e3b32aec176df75e",
+      "height_mm": 13.872002,
+      "joints": 0
+    },
+    {
+      "file": "Marshman_Crotch_joint_presets.json",
+      "part": "Marshman Crotch",
+      "hash": "8deffe465060a0f1",
+      "height_mm": 23.506882,
+      "joints": 0
+    },
+    {
+      "file": "Marshman_Head_joint_presets.json",
+      "part": "Marshman Head",
+      "hash": "5398cbd7ed8c6681",
+      "height_mm": 20.684256,
+      "joints": 1
+    },
+    {
+      "file": "Marshman_Left_Foot_joint_presets.json",
+      "part": "Marshman Left Foot",
+      "hash": "cb7f832d5d9208f7",
+      "height_mm": 24.053436,
+      "joints": 1
+    },
+    {
+      "file": "Marshman_Left_Forearm_joint_presets.json",
+      "part": "Marshman Left Forearm",
+      "hash": "6b5a9d0fa573a994",
+      "height_mm": 21.823597,
+      "joints": 0
+    },
+    {
+      "file": "Marshman_Left_Shoulder_joint_presets.json",
+      "part": "Marshman Left Shoulder",
+      "hash": "c8bead0a2d4edc24",
+      "height_mm": 12.592581,
+      "joints": 0
+    },
+    {
+      "file": "Marshman_Left_Thigh_joint_presets.json",
+      "part": "Marshman Left Thigh",
+      "hash": "485fbf45bab3dbad",
+      "height_mm": 19.636105,
+      "joints": 1
+    },
+    {
+      "file": "Marshman_Right_Foot_joint_presets.json",
+      "part": "Marshman Right Foot",
+      "hash": "164b499f48bea878",
+      "height_mm": 24.053436,
+      "joints": 1
+    },
+    {
+      "file": "Marshman_Right_Forearm_joint_presets.json",
+      "part": "Marshman Right Forearm",
+      "hash": "d566b7473f65f024",
+      "height_mm": 21.823593,
+      "joints": 0
+    },
+    {
+      "file": "Marshman_Right_Shoulder_joint_presets.json",
+      "part": "Marshman Right Shoulder",
+      "hash": "347c22005759f562",
+      "height_mm": 12.592581,
+      "joints": 1
+    },
+    {
+      "file": "Marshman_Right_Thigh_joint_presets.json",
+      "part": "Marshman Right Thigh",
+      "hash": "4a51aba1a26b09f7",
+      "height_mm": 19.636105,
+      "joints": 1
+    },
+    {
+      "file": "Marshman_Shoulder_pivot_X2_joint_presets.json",
+      "part": "Marshman Shoulder pivot X2",
+      "hash": "75fbfa035d48b027",
+      "height_mm": 7.9252872,
+      "joints": 1
+    },
+    {
+      "file": "Marshman_Torso_Back_joint_presets.json",
+      "part": "Marshman Torso Back",
+      "hash": "59f9ef15dd84761d",
+      "height_mm": 15.95258,
+      "joints": 0
+    },
+    {
+      "file": "Marshman_Torso_Front_joint_presets.json",
+      "part": "Marshman Torso Front",
+      "hash": "58e497aa17fd0de3",
+      "height_mm": 17.220707,
+      "joints": 0
+    },
+    {
+      "file": "Meddling_Monk_Back_Chest_joint_presets.json",
+      "part": "Meddling Monk Back Chest",
+      "hash": "d350832c77f87b34",
+      "height_mm": 16.448471,
+      "joints": 0
+    },
+    {
+      "file": "Meddling_Monk_Crotch_joint_presets.json",
+      "part": "Meddling Monk Crotch",
+      "hash": "f1996a61bae63ef9",
+      "height_mm": 22.866287,
+      "joints": 4
+    },
+    {
+      "file": "Meddling_Monk_Front_Chest_joint_presets.json",
+      "part": "Meddling Monk Front Chest",
+      "hash": "9fea9b4ec69c2ebe",
+      "height_mm": 17.723255,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Back_Body_joint_presets.json",
+      "part": "Ogron Back Body",
+      "hash": "505e2fab43cf21b9",
+      "height_mm": 17.028028,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Front_Body_joint_presets.json",
+      "part": "Ogron Front Body",
+      "hash": "927f7956768889d6",
+      "height_mm": 22.962479,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Gun_Accessory__For_flex_SLA_only_joint_presets.json",
+      "part": "Ogron Gun Accessory (For flex SLA only)",
+      "hash": "a70bfaa45dbe508f",
+      "height_mm": 7.194948,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Head_1_joint_presets.json",
+      "part": "Ogron Head 1",
+      "hash": "f8229dff3f6ebffe",
+      "height_mm": 24.658,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Head_2_joint_presets.json",
+      "part": "Ogron Head 2",
+      "hash": "928b9cf3a8d8f882",
+      "height_mm": 25.152,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Left_Foot_joint_presets.json",
+      "part": "Ogron Left Foot",
+      "hash": "73eedd52403bff69",
+      "height_mm": 22.923573,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Left_Hip_Joint_joint_presets.json",
+      "part": "Ogron Left Hip Joint",
+      "hash": "6e58f98599feaaaf",
+      "height_mm": 18.083586,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Left_Lower_Arm_joint_presets.json",
+      "part": "Ogron Left Lower Arm",
+      "hash": "f0f48b32e40d9fe7",
+      "height_mm": 22.55681,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Left_Shoulder_joint_presets.json",
+      "part": "Ogron Left Shoulder",
+      "hash": "27a923c9bc441011",
+      "height_mm": 14.026427,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Left_Thigh_joint_presets.json",
+      "part": "Ogron Left Thigh",
+      "hash": "b5ed7cfa4746a8c7",
+      "height_mm": 18.342552,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Left_Upper_Arm_joint_presets.json",
+      "part": "Ogron Left Upper Arm",
+      "hash": "a75263d5e1c516ec",
+      "height_mm": 17.710897,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Right_Foot_joint_presets.json",
+      "part": "Ogron Right Foot",
+      "hash": "9e25f7432c86de2c",
+      "height_mm": 22.924042,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Right_Lower_Arm_joint_presets.json",
+      "part": "Ogron Right Lower Arm",
+      "hash": "68ecae63433505e6",
+      "height_mm": 22.556957,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Right_Shoulder_joint_presets.json",
+      "part": "Ogron Right Shoulder",
+      "hash": "e79be1e44bb1564d",
+      "height_mm": 14.026449,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Right_Thigh_joint_presets.json",
+      "part": "Ogron Right Thigh",
+      "hash": "964e19b75afde067",
+      "height_mm": 18.342552,
+      "joints": 0
+    },
+    {
+      "file": "Ogron____Right_Upper_Arm_joint_presets.json",
+      "part": "Ogron Right Upper Arm",
+      "hash": "ef4d573702d130b3",
+      "height_mm": 17.70626,
+      "joints": 0
+    },
+    {
+      "file": "Uninfected_Noah_Head_OPTIONAL_joint_presets.json",
+      "part": "Uninfected Noah Head OPTIONAL",
+      "hash": "4bbff6632d6d054e",
+      "height_mm": 18.864727,
+      "joints": 1
+    },
+    {
+      "file": "Wirrn_Infected_Noah_Gun_OPTIONAL_joint_presets.json",
+      "part": "Wirrn Infected Noah Gun OPTIONAL",
+      "hash": "b4836efdbb88e6ac",
+      "height_mm": 17.041147,
+      "joints": 1
+    },
+    {
+      "file": "Wirrn_Infected_Noah___Back_Belt_half_joint_presets.json",
+      "part": "Wirrn Infected Noah Back Belt half",
+      "hash": "e0697ab4282b42bc",
+      "height_mm": 20.342026,
+      "joints": 0
+    },
+    {
+      "file": "Wirrn_Infected_Noah___Front_Belt_half_joint_presets.json",
+      "part": "Wirrn Infected Noah Front Belt half",
+      "hash": "b0f57cf3461c5406",
+      "height_mm": 16.079155,
+      "joints": 1
+    },
+    {
+      "file": "Wirrn_Infected_Noah___Hip_Joint_Sheaths_joint_presets.json",
+      "part": "Wirrn Infected Noah Hip Joint Sheaths",
+      "hash": "ce457377d1ff692f",
+      "height_mm": 4.9360504,
+      "joints": 0
+    },
+    {
+      "file": "Wirrn_Infected_Noah___Infected_Head_joint_presets.json",
+      "part": "Wirrn Infected Noah Infected Head",
+      "hash": "e5bee3409db7dd51",
+      "height_mm": 21.43124,
+      "joints": 1
+    },
+    {
+      "file": "Wirrn_Infected_Noah___Infected_Shoulder_Insert_joint_presets.json",
+      "part": "Wirrn Infected Noah Infected Shoulder Insert",
+      "hash": "de931fdeadfdad8e",
+      "height_mm": 31.321423,
+      "joints": 0
+    },
+    {
+      "file": "Wirrn_Infected_Noah___L_Infected_hand_joint_presets.json",
+      "part": "Wirrn Infected Noah L Infected hand",
+      "hash": "023ba4463a8f9851",
+      "height_mm": 20.902485,
+      "joints": 1
+    },
+    {
+      "file": "Wirrn_Infected_Noah___L_Leg_joint_presets.json",
+      "part": "Wirrn Infected Noah L Leg",
+      "hash": "8e119cdd27409a5c",
+      "height_mm": 39.201485,
+      "joints": 0
+    },
+    {
+      "file": "Wirrn_Infected_Noah___L_Shoulder_Plug_joint_presets.json",
+      "part": "Wirrn Infected Noah L Shoulder Plug",
+      "hash": "5896cef7941dbd31",
+      "height_mm": 7.3499985,
+      "joints": 2
+    },
+    {
+      "file": "Wirrn_Infected_Noah___L_Thigh_joint_presets.json",
+      "part": "Wirrn Infected Noah L Thigh",
+      "hash": "fab23e311538240e",
+      "height_mm": 26.68975,
+      "joints": 2
+    },
+    {
+      "file": "Wirrn_Infected_Noah___L_Upper_Shoulder_joint_presets.json",
+      "part": "Wirrn Infected Noah L Upper Shoulder",
+      "hash": "14243bd7ced56ceb",
+      "height_mm": 24.926643,
+      "joints": 3
+    },
+    {
+      "file": "Wirrn_Infected_Noah___L_hand_joint_presets.json",
+      "part": "Wirrn Infected Noah L hand",
+      "hash": "6b43546483c39fc4",
+      "height_mm": 23.270294,
+      "joints": 1
+    },
+    {
+      "file": "Wirrn_Infected_Noah___R_Leg_joint_presets.json",
+      "part": "Wirrn Infected Noah R Leg",
+      "hash": "1b25e7af06084ee6",
+      "height_mm": 38.063026,
+      "joints": 1
+    },
+    {
+      "file": "Wirrn_Infected_Noah___R_Shoulder_Plug_joint_presets.json",
+      "part": "Wirrn Infected Noah R Shoulder Plug",
+      "hash": "965d7ce91a3d7e4d",
+      "height_mm": 7.3499985,
+      "joints": 2
+    },
+    {
+      "file": "Wirrn_Infected_Noah___R_Thigh_joint_presets.json",
+      "part": "Wirrn Infected Noah R Thigh",
+      "hash": "0681408cce789c91",
+      "height_mm": 25.953468,
+      "joints": 1
+    },
+    {
+      "file": "Wirrn_Infected_Noah___R_Upper_Shoulder_joint_presets.json",
+      "part": "Wirrn Infected Noah R Upper Shoulder",
+      "hash": "da9a96a630c51ec4",
+      "height_mm": 24.926643,
+      "joints": 2
+    },
+    {
+      "file": "Wirrn_Infected_Noah___R_hand_joint_presets.json",
+      "part": "Wirrn Infected Noah R hand",
+      "hash": "dbc1823262d0d6ef",
+      "height_mm": 23.850948,
+      "joints": 1
+    },
+    {
+      "file": "Wirrn_Infected_Noah___Shoulder_Joint_Sheaths_joint_presets.json",
+      "part": "Wirrn Infected Noah Shoulder Joint Sheaths",
+      "hash": "908df0ba885bc523",
+      "height_mm": 6.1215057,
+      "joints": 0
+    },
+    {
+      "file": "Wirrn_Infected_Noah___Tunic_joint_presets.json",
+      "part": "Wirrn Infected Noah Tunic",
+      "hash": "dfaa44a2392709ac",
+      "height_mm": 48.621086,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Ankle_Sheaths_joint_presets.json",
+      "part": "Yeti Mk II Ankle Sheaths",
+      "hash": "65dc08362a00d5e0",
+      "height_mm": 7.3011627,
+      "joints": 0
+    },
+    {
+      "file": "Yeti_Mk_II___Back_Body_joint_presets.json",
+      "part": "Yeti Mk II Back Body",
+      "hash": "e1c05c40689393f1",
+      "height_mm": 27.22084,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Button_For_LED_Brick_joint_presets.json",
+      "part": "Yeti Mk II Button For LED Brick",
+      "hash": "a743ab95e3073edd",
+      "height_mm": 10.566101,
+      "joints": 0
+    },
+    {
+      "file": "Yeti_Mk_II___Chest_Flap_joint_presets.json",
+      "part": "Yeti Mk II Chest Flap",
+      "hash": "6d6ab64e6e63e992",
+      "height_mm": 12.079445,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Crotch_joint_presets.json",
+      "part": "Yeti Mk II Crotch",
+      "hash": "78c405b2c7e67126",
+      "height_mm": 50.787243,
+      "joints": 3
+    },
+    {
+      "file": "Yeti_Mk_II___Front_Body_joint_presets.json",
+      "part": "Yeti Mk II Front Body",
+      "hash": "420a11f7e29b79e4",
+      "height_mm": 30.829956,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Head_joint_presets.json",
+      "part": "Yeti Mk II Head",
+      "hash": "f8ddd3051a838860",
+      "height_mm": 45.822853,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Left_Foot_joint_presets.json",
+      "part": "Yeti Mk II Left Foot",
+      "hash": "5d157d995bfe83b8",
+      "height_mm": 29.061005,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Left_Hand_joint_presets.json",
+      "part": "Yeti Mk II Left Hand",
+      "hash": "f42eca1672749bcb",
+      "height_mm": 18.873993,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Left_Leg_joint_presets.json",
+      "part": "Yeti Mk II Left Leg",
+      "hash": "d81f8e87d9bedaf3",
+      "height_mm": 36.96489,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Left_Upper_Arm_joint_presets.json",
+      "part": "Yeti Mk II Left Upper Arm",
+      "hash": "5b4a46d4b2afed93",
+      "height_mm": 28.13865,
+      "joints": 0
+    },
+    {
+      "file": "Yeti_Mk_II___Left_shoulder_joint_presets.json",
+      "part": "Yeti Mk II Left shoulder",
+      "hash": "35db8b7825bf736a",
+      "height_mm": 18.709953,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Right_Foot_joint_presets.json",
+      "part": "Yeti Mk II Right Foot",
+      "hash": "c953b26e5f0b52a3",
+      "height_mm": 29.773453,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Right_Hand_joint_presets.json",
+      "part": "Yeti Mk II Right Hand",
+      "hash": "957b0678276013ae",
+      "height_mm": 18.873993,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Right_Leg_joint_presets.json",
+      "part": "Yeti Mk II Right Leg",
+      "hash": "f67469b063bffc75",
+      "height_mm": 36.983902,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Right_Upper_Arm_joint_presets.json",
+      "part": "Yeti Mk II Right Upper Arm",
+      "hash": "8616a4256ae61e32",
+      "height_mm": 28.13865,
+      "joints": 1
+    },
+    {
+      "file": "Yeti_Mk_II___Right_shoulder_joint_presets.json",
+      "part": "Yeti Mk II Right shoulder",
+      "hash": "62a79253c3d17f15",
+      "height_mm": 18.709953,
+      "joints": 2
+    },
+    {
+      "file": "Yeti_Mk_II___Sphere_joint_presets.json",
+      "part": "Yeti Mk II Sphere",
+      "hash": "2a3a8eecc0479d41",
+      "height_mm": 9.349564,
+      "joints": 1
+    }
+  ],
+  "hinges": [
+    {
+      "part": "Accessory Web Gun",
+      "area": "accessory",
+      "knuckles": 2,
+      "pin_d": 1.75,
+      "hole_d": 1.8751884,
+      "radial_clearance": 0.062594175,
+      "collar_wall": 0.43395308,
+      "knuckle_od": 2.7430944,
+      "span": 1.0,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.6321332
+    },
+    {
+      "part": "Karfel Android L Lower Arm",
+      "area": "forearm",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.975027,
+      "radial_clearance": 0.11251348,
+      "collar_wall": 0.13815233,
+      "knuckle_od": 2.2513316,
+      "span": 1.25,
+      "fit": "running clearance",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.6878139
+    },
+    {
+      "part": "Karfel Android L Shoulder (With notch for Arm Tube)",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.0477836,
+      "radial_clearance": 0.023891807,
+      "collar_wall": 0.06600309,
+      "knuckle_od": 2.1797898,
+      "span": 1.75,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.73625803
+    },
+    {
+      "part": "Karfel Android L Shoulder (single piece with tube)",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.1612449,
+      "radial_clearance": 0.080622435,
+      "collar_wall": 6.9095774,
+      "knuckle_od": 15.9804,
+      "span": 1.25,
+      "fit": "running clearance",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.618262
+    },
+    {
+      "part": "Karfel Android L Upper Arm",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.9838712,
+      "radial_clearance": 0.11693561,
+      "collar_wall": 3.1582215,
+      "knuckle_od": 8.300314,
+      "span": 4.25,
+      "fit": "running clearance",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.8144718
+    },
+    {
+      "part": "Karfel Android L Upper Arm",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.9968507,
+      "radial_clearance": 0.123425364,
+      "collar_wall": 0.43375015,
+      "knuckle_od": 2.864351,
+      "span": 1.5,
+      "fit": "running clearance",
+      "tag": "ABS-Like + Tenacious",
+      "confidence": 0.67
+    },
+    {
+      "part": "Karfel Android L Upper Leg",
+      "area": "thigh",
+      "knuckles": 1,
+      "pin_d": 2.5,
+      "hole_d": 2.614469,
+      "radial_clearance": 0.057234526,
+      "collar_wall": 6.077801,
+      "knuckle_od": 14.770071,
+      "span": 5.365725,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.6797563
+    },
+    {
+      "part": "Karfel Android Lower Torso",
+      "area": "hips / crotch",
+      "knuckles": 1,
+      "pin_d": 2.3813,
+      "hole_d": 2.491322,
+      "radial_clearance": 0.055011034,
+      "collar_wall": 3.1051228,
+      "knuckle_od": 8.701568,
+      "span": 3.75,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.67
+    },
+    {
+      "part": "Karfel Android Lower Torso",
+      "area": "hips / crotch",
+      "knuckles": 1,
+      "pin_d": 2.5,
+      "hole_d": 2.6861396,
+      "radial_clearance": 0.09306979,
+      "collar_wall": 0.10265517,
+      "knuckle_od": 2.89145,
+      "span": 9.682922,
+      "fit": "running clearance",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.64
+    },
+    {
+      "part": "Karfel Android R Lower Arm",
+      "area": "forearm",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 2.0030642,
+      "radial_clearance": 0.12653208,
+      "collar_wall": 3.6130862,
+      "knuckle_od": 9.229237,
+      "span": 3.0,
+      "fit": "running clearance",
+      "tag": "ABS-Like + Tenacious",
+      "confidence": 0.70697725
+    },
+    {
+      "part": "Karfel Android R Shoulder (single piece with tube)",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.1447952,
+      "radial_clearance": 0.07239759,
+      "collar_wall": 7.0336995,
+      "knuckle_od": 16.212194,
+      "span": 1.0,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.6075814
+    },
+    {
+      "part": "Karfel Android R Upper Arm",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 2.0049932,
+      "radial_clearance": 0.1274966,
+      "collar_wall": 3.727108,
+      "knuckle_od": 9.459209,
+      "span": 3.25,
+      "fit": "running clearance",
+      "tag": "ABS-Like + Tenacious",
+      "confidence": 0.8543031
+    },
+    {
+      "part": "Karfel Android Upper Torso",
+      "area": "torso",
+      "knuckles": 1,
+      "pin_d": 1.2,
+      "hole_d": 1.511458,
+      "radial_clearance": 0.155729,
+      "collar_wall": 3.3219333,
+      "knuckle_od": 8.155325,
+      "span": 7.25,
+      "fit": "running clearance",
+      "tag": "ABS-Like + Tenacious",
+      "confidence": 0.690245
+    },
+    {
+      "part": "Karfel Android Upper Torso",
+      "area": "torso",
+      "knuckles": 1,
+      "pin_d": 1.2,
+      "hole_d": 1.4597234,
+      "radial_clearance": 0.12986165,
+      "collar_wall": 0.3632871,
+      "knuckle_od": 2.1862974,
+      "span": 1.0,
+      "fit": "running clearance",
+      "tag": "ABS-Like + Tenacious",
+      "confidence": 0.6504597
+    },
+    {
+      "part": "Karfel Android Upper Torso",
+      "area": "torso",
+      "knuckles": 1,
+      "pin_d": 1.5,
+      "hole_d": 1.5420955,
+      "radial_clearance": 0.021047771,
+      "collar_wall": 0.42246076,
+      "knuckle_od": 2.387017,
+      "span": 1.1456599,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.64
+    },
+    {
+      "part": "Marshman Head",
+      "area": "head",
+      "knuckles": 1,
+      "pin_d": 1.2,
+      "hole_d": 1.2976539,
+      "radial_clearance": 0.048826933,
+      "collar_wall": 4.4383225,
+      "knuckle_od": 10.174299,
+      "span": 0.5,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.61
+    },
+    {
+      "part": "Marshman Left Foot",
+      "area": "foot",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.2978706,
+      "radial_clearance": 0.14893532,
+      "collar_wall": 3.277334,
+      "knuckle_od": 8.852539,
+      "span": 4.404959,
+      "fit": "running clearance",
+      "tag": "ABS-Like + Tenacious",
+      "confidence": 0.88309723
+    },
+    {
+      "part": "Marshman Left Thigh",
+      "area": "thigh",
+      "knuckles": 1,
+      "pin_d": 7.088626,
+      "hole_d": 7.238626,
+      "radial_clearance": 0.07500005,
+      "collar_wall": 5.1847067,
+      "knuckle_od": 17.60804,
+      "span": 7.5,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.8319795
+    },
+    {
+      "part": "Marshman Right Foot",
+      "area": "foot",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.3003743,
+      "radial_clearance": 0.15018713,
+      "collar_wall": 3.2562509,
+      "knuckle_od": 8.812876,
+      "span": 4.4056425,
+      "fit": "running clearance",
+      "tag": "ABS-Like + Tenacious",
+      "confidence": 0.883185
+    },
+    {
+      "part": "Marshman Right Shoulder",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 2.5,
+      "hole_d": 2.752283,
+      "radial_clearance": 0.12614155,
+      "collar_wall": 0.2135821,
+      "knuckle_od": 3.1794472,
+      "span": 1.75,
+      "fit": "running clearance",
+      "tag": "ABS-Like + Tenacious",
+      "confidence": 0.67
+    },
+    {
+      "part": "Marshman Right Thigh",
+      "area": "thigh",
+      "knuckles": 1,
+      "pin_d": 7.0884223,
+      "hole_d": 7.2384224,
+      "radial_clearance": 0.07500005,
+      "collar_wall": 5.1904473,
+      "knuckle_od": 17.619316,
+      "span": 7.5,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.8276402
+    },
+    {
+      "part": "Marshman Shoulder pivot X2",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 2.3813,
+      "hole_d": 2.4917376,
+      "radial_clearance": 0.055218816,
+      "collar_wall": 4.035433,
+      "knuckle_od": 10.562603,
+      "span": 4.25,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.7364521
+    },
+    {
+      "part": "Meddling Monk Crotch",
+      "area": "hips / crotch",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.3391376,
+      "radial_clearance": 0.16956878,
+      "collar_wall": 6.2023163,
+      "knuckle_od": 14.743771,
+      "span": 11.5,
+      "fit": "running clearance",
+      "tag": "ABS-Like + Tenacious",
+      "confidence": 0.9058068
+    },
+    {
+      "part": "Meddling Monk Crotch",
+      "area": "hips / crotch",
+      "knuckles": 1,
+      "pin_d": 3.175,
+      "hole_d": 3.2863922,
+      "radial_clearance": 0.05569613,
+      "collar_wall": 0.57818174,
+      "knuckle_od": 4.4427557,
+      "span": 2.5,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.68956625
+    },
+    {
+      "part": "Uninfected Noah Head OPTIONAL",
+      "area": "head",
+      "knuckles": 1,
+      "pin_d": 5.6525803,
+      "hole_d": 5.8025804,
+      "radial_clearance": 0.07500005,
+      "collar_wall": 3.1385949,
+      "knuckle_od": 12.07977,
+      "span": 4.491776,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.8370942
+    },
+    {
+      "part": "Wirrn Infected Noah Front Belt half",
+      "area": "hips / crotch",
+      "knuckles": 1,
+      "pin_d": 0.66462266,
+      "hole_d": 0.8146227,
+      "radial_clearance": 0.07500002,
+      "collar_wall": 0.9145901,
+      "knuckle_od": 2.643803,
+      "span": 0.75,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.67
+    },
+    {
+      "part": "Wirrn Infected Noah Infected Head",
+      "area": "head",
+      "knuckles": 1,
+      "pin_d": 5.8530626,
+      "hole_d": 6.0030627,
+      "radial_clearance": 0.07500005,
+      "collar_wall": 5.2292514,
+      "knuckle_od": 16.461565,
+      "span": 16.5,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.8015034
+    },
+    {
+      "part": "Wirrn Infected Noah L Infected hand",
+      "area": "hand",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.8979074,
+      "radial_clearance": 0.07395369,
+      "collar_wall": 0.06794297,
+      "knuckle_od": 2.0337932,
+      "span": 2.25,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.67260677
+    },
+    {
+      "part": "Wirrn Infected Noah L Shoulder Plug",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.1057427,
+      "radial_clearance": 0.052871346,
+      "collar_wall": 4.4731784,
+      "knuckle_od": 11.052099,
+      "span": 4.25,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.8213636
+    },
+    {
+      "part": "Wirrn Infected Noah L Thigh",
+      "area": "thigh",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.1767416,
+      "radial_clearance": 0.0883708,
+      "collar_wall": 4.7915206,
+      "knuckle_od": 11.759783,
+      "span": 2.7993479,
+      "fit": "running clearance",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.8519999
+    },
+    {
+      "part": "Wirrn Infected Noah L Thigh",
+      "area": "thigh",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.1690128,
+      "radial_clearance": 0.08450639,
+      "collar_wall": 4.838901,
+      "knuckle_od": 11.846815,
+      "span": 1.75,
+      "fit": "running clearance",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.7926587
+    },
+    {
+      "part": "Wirrn Infected Noah L Upper Shoulder",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.0490062,
+      "radial_clearance": 0.024503112,
+      "collar_wall": 3.2836287,
+      "knuckle_od": 8.616263,
+      "span": 2.0,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.746834
+    },
+    {
+      "part": "Wirrn Infected Noah L Upper Shoulder",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.9101769,
+      "radial_clearance": 0.08008844,
+      "collar_wall": 2.281787,
+      "knuckle_od": 6.4737506,
+      "span": 3.25,
+      "fit": "running clearance",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.7053008
+    },
+    {
+      "part": "Wirrn Infected Noah L Upper Shoulder",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.0660338,
+      "radial_clearance": 0.03301692,
+      "collar_wall": 1.6139793,
+      "knuckle_od": 5.2939925,
+      "span": 2.25,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.6991245
+    },
+    {
+      "part": "Wirrn Infected Noah L hand",
+      "area": "hand",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.9482594,
+      "radial_clearance": 0.09912968,
+      "collar_wall": 0.17588453,
+      "knuckle_od": 2.3000283,
+      "span": 1.5,
+      "fit": "running clearance",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.6747572
+    },
+    {
+      "part": "Wirrn Infected Noah R Leg",
+      "area": "lower leg",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.152817,
+      "radial_clearance": 0.076408505,
+      "collar_wall": 0.22777742,
+      "knuckle_od": 2.6083717,
+      "span": 1.5,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.67
+    },
+    {
+      "part": "Wirrn Infected Noah R Shoulder Plug",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.1078331,
+      "radial_clearance": 0.053916574,
+      "collar_wall": 4.4687033,
+      "knuckle_od": 11.045239,
+      "span": 4.5,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.74098516
+    },
+    {
+      "part": "Wirrn Infected Noah R Thigh",
+      "area": "thigh",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.167178,
+      "radial_clearance": 0.08358896,
+      "collar_wall": 4.087343,
+      "knuckle_od": 10.341865,
+      "span": 4.9040475,
+      "fit": "running clearance",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.7758813
+    },
+    {
+      "part": "Wirrn Infected Noah R Upper Shoulder",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.1281414,
+      "radial_clearance": 0.0640707,
+      "collar_wall": 2.7308052,
+      "knuckle_od": 7.5897517,
+      "span": 3.25,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.7939635
+    },
+    {
+      "part": "Wirrn Infected Noah R Upper Shoulder",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 2.0,
+      "hole_d": 2.0486007,
+      "radial_clearance": 0.024300337,
+      "collar_wall": 3.2476509,
+      "knuckle_od": 8.543902,
+      "span": 2.0,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.76750624
+    },
+    {
+      "part": "Wirrn Infected Noah R hand",
+      "area": "hand",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.9430987,
+      "radial_clearance": 0.09654933,
+      "collar_wall": 3.3369734,
+      "knuckle_od": 8.617045,
+      "span": 3.585596,
+      "fit": "running clearance",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.6930635
+    },
+    {
+      "part": "Wirrn Infected Noah Tunic",
+      "area": "torso",
+      "knuckles": 2,
+      "pin_d": 2.0,
+      "hole_d": 2.3081868,
+      "radial_clearance": 0.15409338,
+      "collar_wall": 6.3679566,
+      "knuckle_od": 15.0441,
+      "span": 4.5,
+      "fit": "running clearance",
+      "tag": "ABS-Like + Tenacious",
+      "confidence": 0.8294153
+    },
+    {
+      "part": "Yeti Mk II Back Body",
+      "area": "torso",
+      "knuckles": 1,
+      "pin_d": 3.175,
+      "hole_d": 3.7031372,
+      "radial_clearance": 0.2640686,
+      "collar_wall": 1.9995815,
+      "knuckle_od": 7.7023,
+      "span": 1.75,
+      "fit": "loose fit",
+      "tag": "FDM Loose",
+      "confidence": 0.61
+    },
+    {
+      "part": "Yeti Mk II Chest Flap",
+      "area": "torso",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.8803831,
+      "radial_clearance": 0.06519157,
+      "collar_wall": 3.6380646,
+      "knuckle_od": 9.156512,
+      "span": 19.0,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.8286585
+    },
+    {
+      "part": "Yeti Mk II Crotch",
+      "area": "hips / crotch",
+      "knuckles": 3,
+      "pin_d": 2.5,
+      "hole_d": 2.5835495,
+      "radial_clearance": 0.04177475,
+      "collar_wall": 7.3429775,
+      "knuckle_od": 17.269505,
+      "span": 12.0,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.80042255
+    },
+    {
+      "part": "Yeti Mk II Crotch",
+      "area": "hips / crotch",
+      "knuckles": 1,
+      "pin_d": 0.8621974,
+      "hole_d": 1.0121974,
+      "radial_clearance": 0.07499999,
+      "collar_wall": 4.1259046,
+      "knuckle_od": 9.264007,
+      "span": 8.396113,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.6924741
+    },
+    {
+      "part": "Yeti Mk II Crotch",
+      "area": "hips / crotch",
+      "knuckles": 1,
+      "pin_d": 2.5,
+      "hole_d": 2.574291,
+      "radial_clearance": 0.037145495,
+      "collar_wall": 0.110879585,
+      "knuckle_od": 2.79605,
+      "span": 1.75,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.67
+    },
+    {
+      "part": "Yeti Mk II Front Body",
+      "area": "torso",
+      "knuckles": 1,
+      "pin_d": 1.5,
+      "hole_d": 1.6024288,
+      "radial_clearance": 0.051214397,
+      "collar_wall": 0.2736338,
+      "knuckle_od": 2.1496964,
+      "span": 2.0,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.6448656
+    },
+    {
+      "part": "Yeti Mk II Head",
+      "area": "head",
+      "knuckles": 1,
+      "pin_d": 6.787725,
+      "hole_d": 6.937725,
+      "radial_clearance": 0.07500005,
+      "collar_wall": 0.30725655,
+      "knuckle_od": 7.552238,
+      "span": 6.5,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.67
+    },
+    {
+      "part": "Yeti Mk II Left Leg",
+      "area": "lower leg",
+      "knuckles": 1,
+      "pin_d": 2.5,
+      "hole_d": 2.567068,
+      "radial_clearance": 0.03353405,
+      "collar_wall": 11.838409,
+      "knuckle_od": 26.243887,
+      "span": 5.5,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.91046786
+    },
+    {
+      "part": "Yeti Mk II Left shoulder",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.8948689,
+      "radial_clearance": 0.072434425,
+      "collar_wall": 11.902127,
+      "knuckle_od": 25.699123,
+      "span": 6.334939,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.67117316
+    },
+    {
+      "part": "Yeti Mk II Right Leg",
+      "area": "lower leg",
+      "knuckles": 1,
+      "pin_d": 2.5,
+      "hole_d": 2.538405,
+      "radial_clearance": 0.01920247,
+      "collar_wall": 11.865033,
+      "knuckle_od": 26.26847,
+      "span": 8.5,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.8646582
+    },
+    {
+      "part": "Yeti Mk II Right Upper Arm",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.9236113,
+      "radial_clearance": 0.08680564,
+      "collar_wall": 5.707908,
+      "knuckle_od": 13.339428,
+      "span": 2.75,
+      "fit": "running clearance",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.67391557
+    },
+    {
+      "part": "Yeti Mk II Right shoulder",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.8978292,
+      "radial_clearance": 0.07391459,
+      "collar_wall": 11.714823,
+      "knuckle_od": 25.327475,
+      "span": 6.25,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.68855536
+    },
+    {
+      "part": "Yeti Mk II Right shoulder",
+      "area": "shoulder / upper arm",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.8890283,
+      "radial_clearance": 0.069514155,
+      "collar_wall": 11.418298,
+      "knuckle_od": 24.725624,
+      "span": 2.75,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.68351793
+    },
+    {
+      "part": "Yeti Mk II Sphere",
+      "area": "other",
+      "knuckles": 1,
+      "pin_d": 1.75,
+      "hole_d": 1.8599894,
+      "radial_clearance": 0.054994702,
+      "collar_wall": 2.5117326,
+      "knuckle_od": 6.8834543,
+      "span": 2.0464501,
+      "fit": "snap fit",
+      "tag": "Resin Snap-Fit",
+      "confidence": 0.87412035
+    }
+  ],
+  "pegs": [
+    {
+      "part": "Meddling Monk Crotch",
+      "area": "hips / crotch",
+      "shaft_d": 4.607438,
+      "shaft_len": 9.5,
+      "flange": 0.0,
+      "bore_clearance": 0.0,
+      "over_limb": 3.6635418
+    },
+    {
+      "part": "Meddling Monk Crotch",
+      "area": "hips / crotch",
+      "shaft_d": 4.6000633,
+      "shaft_len": 9.625507,
+      "flange": 0.0,
+      "bore_clearance": 0.0,
+      "over_limb": 3.657678
+    },
+    {
+      "part": "Wirrn Infected Noah Gun OPTIONAL",
+      "area": "accessory",
+      "shaft_d": 2.1764052,
+      "shaft_len": 8.037577,
+      "flange": 0.0,
+      "bore_clearance": 0.0,
+      "over_limb": 2.3220856
+    },
+    {
+      "part": "Wirrn Infected Noah L Shoulder Plug",
+      "area": "shoulder / upper arm",
+      "shaft_d": 4.191079,
+      "shaft_len": 3.5437756,
+      "flange": 0.0,
+      "bore_clearance": 0.0,
+      "over_limb": 10.367545
+    },
+    {
+      "part": "Wirrn Infected Noah R Shoulder Plug",
+      "area": "shoulder / upper arm",
+      "shaft_d": 4.191079,
+      "shaft_len": 3.5437617,
+      "flange": 0.0,
+      "bore_clearance": 0.0,
+      "over_limb": 10.367545
+    },
+    {
+      "part": "Yeti Mk II Left Foot",
+      "area": "foot",
+      "shaft_d": 6.523024,
+      "shaft_len": 5.5,
+      "flange": 0.0,
+      "bore_clearance": 0.0,
+      "over_limb": 4.081085
+    },
+    {
+      "part": "Yeti Mk II Left Hand",
+      "area": "hand",
+      "shaft_d": 1.5862337,
+      "shaft_len": 1.7568772,
+      "flange": 0.0,
+      "bore_clearance": 0.0,
+      "over_limb": 1.528061
+    },
+    {
+      "part": "Yeti Mk II Right Foot",
+      "area": "foot",
+      "shaft_d": 6.526532,
+      "shaft_len": 5.5,
+      "flange": 0.0,
+      "bore_clearance": 0.0,
+      "over_limb": 3.9855714
+    },
+    {
+      "part": "Yeti Mk II Right Hand",
+      "area": "hand",
+      "shaft_d": 1.5650641,
+      "shaft_len": 1.7728697,
+      "flange": 0.0,
+      "bore_clearance": 0.0,
+      "over_limb": 1.5076678
+    }
+  ],
+  "balls": []
+}

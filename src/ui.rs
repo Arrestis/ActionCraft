@@ -96,6 +96,13 @@ impl eframe::App for App {
                 self.start_native_joints(joints);
             }
         }
+        if cutting && self.cut_job.is_none() && std::env::var_os("ACTIONCRAFT_COMPLETE_TEST").is_some() {
+            // check: the real buttons — open Add Joints (the Joint Map finds the joints) and press Complete
+            self.tab = Tab::Joints;
+            self.joint_panel = crate::body_map::JointPanel::Map;
+            self.ensure_body_map_joints();
+            self.complete_body_map();
+        }
         let jointing = self.joint_job.is_some();
         self.poll_joints();
         if jointing && self.joint_job.is_none() {

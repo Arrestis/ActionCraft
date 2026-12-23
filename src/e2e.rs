@@ -47,10 +47,12 @@ pub fn run_model(mut model: Model, out: Option<&Path>) -> Result<E2eReport, Stri
     let scan = crate::scan_ui::compute_scan(&input)?;
     lines.push(format!("scan: {} cut points found ({})", scan.fresh.len(), scan.pose));
     // Classic 5.5" cut style: head, shoulders, elbows, leg openings, knees
+    // ACTIONCRAFT_E2E_STYLE=all ticks every scanned spot (the most joints)
+    let all = std::env::var("ACTIONCRAFT_E2E_STYLE").map(|s| s == "all").unwrap_or(false);
     let approved: Vec<anatomy::Suggestion> = scan
         .fresh
         .iter()
-        .filter(|s| matches!(s.region, anatomy::Region::Neck | anatomy::Region::Shoulder | anatomy::Region::Elbow | anatomy::Region::Hip | anatomy::Region::Knee))
+        .filter(|s| all || matches!(s.region, anatomy::Region::Neck | anatomy::Region::Shoulder | anatomy::Region::Elbow | anatomy::Region::Hip | anatomy::Region::Knee))
         .cloned()
         .map(|mut s| {
             s.enabled = true;
@@ -86,13 +88,16 @@ pub fn run_model(mut model: Model, out: Option<&Path>) -> Result<E2eReport, Stri
             lines.push(format!("  ✖ {}: {}", r.name, r.note));
             continue;
         }
-        let child = joints.iter().find(|s| s.name() == r.name).and_then(|s| s.parts.as_ref()).and_then(|(_, c)| jointed.parts.iter().find(|p| &p.name == c));
-        let reach = child.map(|c| c.positions.iter().map(|q| dot(sub(*q, r.at), r.dir)).fold(f32::MIN, f32::max)).unwrap_or(0.0);
+        // the hardware (ball, knuckle barrel or peg) must really stick out past the seam into the
+        // other part by most of its size
+        let host = jointed.parts.iter().find(|p| p.name == r.host);
+        let reach = host.map(|c| c.positions.iter().map(|q| dot(sub(*q, r.at), r.dir)).fold(f32::MIN, f32::max)).unwrap_or(0.0);
         let ok = reach >= 0.8 * r.sizes[2];
         if ok {
             pegs_verified += 1;
         }
-        lines.push(format!("  {} {}: {} (peg reaches {:.1} mm into the body)", if ok { "✔" } else { "?" }, r.name, r.note, reach));
+        let _ = &joints;
+        lines.push(format!("  {} {} [{}]: {} (hardware reaches {:.1} mm past the seam)", if ok { "✔" } else { "?" }, r.name, r.design, r.note, reach));
     }
     // watertight per part
     let mut watertight = 0;
@@ -106,6 +111,19 @@ pub fn run_model(mut model: Model, out: Option<&Path>) -> Result<E2eReport, Stri
         }
     }
     lines.push(format!("watertight: {watertight} of {} parts", jointed.parts.len()));
+    // diagnosis (ACTIONCRAFT_E2E_DIAG): where two pieces overlap at rest
+    if std::env::var_os("ACTIONCRAFT_E2E_DIAG").is_some() {
+        let names: Vec<&str> = jointed.parts.iter().map(|p| p.name.as_str()).collect();
+        for (a, b) in [("Bicep L", "Torso"), ("Torso", "Bicep L"), ("Lower Thigh L", "Pelvis"), ("Pelvis", "Lower Thigh L")] {
+            let (Some(ia), Some(ib)) = (names.iter().position(|n| *n == a), names.iter().position(|n| *n == b)) else { continue };
+            let pa = &jointed.parts[ia];
+            let pb = &jointed.parts[ib];
+            let step = (pa.positions.len() / 2000).max(1);
+            let inside: Vec<V3> = pa.positions.iter().step_by(step).copied().filter(|q| crate::app::point_inside(&pb.positions, &pb.tris, *q)).collect();
+            let (lo, hi) = pa.bounds();
+            lines.push(format!("  diag: {} of {} sampled {a} points are inside {b}; {a} box {:?}..{:?}; first {:?}", inside.len(), pa.positions.len() / step, lo, hi, inside.first()));
+        }
+    }
     // stances
     let mut stances = Vec::new();
     for (i, stance) in STANCES.iter().enumerate() {

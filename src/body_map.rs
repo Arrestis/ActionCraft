@@ -402,7 +402,11 @@ impl App {
         });
         ui.add_space(2.0);
         match self.joint_panel {
-            JointPanel::Map => self.joint_map_ui(ui),
+            JointPanel::Map => {
+                self.joint_map_ui(ui);
+                ui.add_space(6.0);
+                self.joint_knowledge_ui(ui);
+            }
             JointPanel::Adjust => {
                 self.davinci_guide_ui(ui);
                 ui.separator();
@@ -889,7 +893,12 @@ impl App {
         // no Blender: build the joints in ActionCraft itself (pegs, sockets, gaps, hinge pins)
         #[cfg(feature = "manifold")]
         if !blender_ready && self.is_separated() {
-            let joints: Vec<crate::anatomy::Suggestion> = self.suggestions.iter().filter(|s| s.enabled && s.parts.is_some()).cloned().collect();
+            let mut joints: Vec<crate::anatomy::Suggestion> = self.suggestions.iter().filter(|s| s.enabled && s.parts.is_some()).cloned().collect();
+            if joints.is_empty() {
+                // ticked spots that aren't tied to cut parts: use the joints found on the seams
+                let st = self.settings().clone();
+                joints = crate::anatomy::seam_joints(&model, st.min_wall, st.swivel, crate::scan_ui::fig_scale(&model));
+            }
             if !joints.is_empty() {
                 self.start_native_joints(joints);
                 return;

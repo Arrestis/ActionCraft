@@ -76,8 +76,12 @@ impl App {
     /// Joint & Clearance Preview toggle and the last build report.
     pub fn joint_preview_ui(&mut self, ui: &mut egui::Ui) {
         section(ui, "🔩 Joint & clearance preview");
-        ui.checkbox(&mut self.joint_preview, "Show pegs, sockets and gaps (see-through parts)")
-            .on_hover_text("Parts turn see-through, and every built joint shows its peg (green), socket clearance (orange) and hinge pin (yellow)");
+        self.joint_knowledge_ui(ui);
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.joint_preview, "Show pegs, sockets and gaps (see-through parts)")
+                .on_hover_text("Parts turn see-through, and every built joint shows thin rings for its hardware (green) and socket clearance (orange), and its hinge pin (yellow)");
+            ui.checkbox(&mut self.joint_labels, "Labels");
+        });
         if let Some((_, t)) = &self.joint_job {
             ui.label(RichText::new(format!("Building joints… {:.0} s", t.elapsed().as_secs_f32())).color(ACCENT));
         }
@@ -90,6 +94,56 @@ impl App {
                 }
             });
         }
+    }
+
+    /// The Joint Knowledge Base: what the joint builder has learned from real kit joints, and a button
+    /// to add more JointCraft profiles.
+    pub fn joint_knowledge_ui(&mut self, ui: &mut egui::Ui) {
+        let kb = crate::joint_kb::get();
+        let t = kb.tuning();
+        egui::CollapsingHeader::new(RichText::new(format!("📚 Joint knowledge base · {} kit parts, {} joints", kb.sources.len(), t.samples)).strong())
+            .id_salt("joint_kb")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label(RichText::new("Measured joints from real printed figure kits. The joint builder uses what they teach: the pin-hole fits, knuckle size and swivel-peg length.").size(11.5).color(Color32::from_gray(170)));
+                let f = |v: Option<f32>| v.map(|x| format!("{x:.3} mm")).unwrap_or_else(|| "not enough samples".into());
+                egui::Grid::new("kb_rules").num_columns(2).show(ui, |ui| {
+                    ui.label("Snap / snug pin fit (radial)");
+                    ui.label(f(t.snap_radial));
+                    ui.end_row();
+                    ui.label("Running pin fit (radial)");
+                    ui.label(f(t.running_radial));
+                    ui.end_row();
+                    ui.label("Thinnest pin collar");
+                    ui.label(f(t.min_collar_wall));
+                    ui.end_row();
+                    ui.label("Knuckle Ø / bore Ø");
+                    ui.label(t.od_over_hole.map(|x| format!("{x:.2}×")).unwrap_or_else(|| "—".into()));
+                    ui.end_row();
+                    ui.label("Swivel peg length / Ø");
+                    ui.label(t.peg_len_over_d.map(|x| format!("{x:.2}×")).unwrap_or_else(|| "—".into()));
+                    ui.end_row();
+                    ui.label("Rods the kits use");
+                    ui.label(t.rods.iter().take(5).map(|(d, n)| format!("Ø{d:.2} ×{n}")).collect::<Vec<_>>().join(", "));
+                    ui.end_row();
+                });
+                egui::CollapsingHeader::new("Construction techniques by body area").id_salt("kb_tech").default_open(false).show(ui, |ui| {
+                    for (area, kinds) in kb.techniques() {
+                        ui.label(RichText::new(format!("{area}: {}", kinds.iter().map(|(k, n)| format!("{k} ×{n}")).collect::<Vec<_>>().join(", "))).size(11.5));
+                    }
+                });
+                if ui.button("➕ Add JointCraft profiles… (a folder of *_joint_presets.json)").clicked() {
+                    if let Some(dir) = rfd::FileDialog::new().set_title("Folder of JointCraft joint profiles").pick_folder() {
+                        match crate::joint_kb::ingest_and_save(&dir) {
+                            Ok((files, added, problems)) => {
+                                let msg = format!("📚 {files} profiles read, {added} new joints learned{}", if problems.is_empty() { String::new() } else { format!(" ({} files skipped)", problems.len()) });
+                                self.good(msg);
+                            }
+                            Err(e) => self.warn(format!("Couldn't save the joint knowledge base: {e}")),
+                        }
+                    }
+                }
+            });
     }
 
     /// Build the ticked joints in ActionCraft itself (no Blender), on a background thread.
@@ -131,10 +185,17 @@ impl App {
             self.suggestions.clear();
             self.map_seeded = true;
             self.joint_preview = true;
+            // spread the parts a little so the balls, pegs and knuckles are plainly visible
+            self.explode = self.explode.max(0.3);
             self.tab = Tab::Test;
         }
         let failed: Vec<String> = report.iter().filter(|r| !r.ok).map(|r| format!("{}: {}", r.name, r.note)).collect();
         let msg = format!("🔩 {ok} of {} joints built in {secs:.1} s (pegs, sockets, gaps{}). Preview is on — try a test stance.", report.len(), if report.iter().any(|r| r.hinge != [0.0; 3]) { ", hinge pins" } else { "" });
+        if std::env::var_os("ACTIONCRAFT_COMPLETE_TEST").is_some() {
+            for r in &report {
+                eprintln!("ActionCraft joint: {} {} — {}", if r.ok { "OK" } else { "FAILED" }, r.name, r.note);
+            }
+        }
         self.joint_report = report;
         if failed.is_empty() {
             self.good(msg);
@@ -157,18 +218,23 @@ impl App {
             let [rp, rs, depth, gap] = r.sizes;
             let a = xf.apply(r.at);
             let b = xf.apply(add(r.at, scale(r.dir, depth)));
-            if let (Some((pa, _)), Some((pb, za))) = (view.project(a), view.project(b)) {
+            // thin outlines only, so the joint itself stays visible through them: the socket ring
+            // (orange), the hardware ring (green), the axis and a centre dot
+            if let (Some((pa, za)), Some((pb, _))) = (view.project(a), view.project(b)) {
                 let px_per_mm = view.focal / za.max(1.0);
-                painter.line_segment([pa, pb], egui::Stroke::new((2.0 * rs * px_per_mm).max(2.0), Color32::from_rgba_unmultiplied(255, 150, 60, 90)));
-                painter.line_segment([pa, pb], egui::Stroke::new((2.0 * rp * px_per_mm).max(1.5), Color32::from_rgba_unmultiplied(80, 230, 120, 170)));
-                painter.circle_stroke(pa, (rs * px_per_mm).max(3.0), egui::Stroke::new(1.0_f32, Color32::from_rgb(255, 170, 80)));
-                painter.text(pa + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, format!("{} · gap {:.2}", r.name, gap), egui::FontId::proportional(10.5), Color32::from_gray(230));
+                painter.circle_stroke(pa, (rs * px_per_mm).max(3.0), egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 170, 80, 200)));
+                painter.circle_stroke(pa, (rp * px_per_mm).max(2.0), egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(90, 235, 130, 200)));
+                painter.line_segment([pa, pb], egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(90, 235, 130, 160)));
+                painter.circle_filled(pa, 1.8, Color32::from_rgb(90, 235, 130));
+                if self.joint_labels {
+                    painter.text(pa + egui::vec2(6.0, -6.0), egui::Align2::LEFT_BOTTOM, format!("{} · {:.2}", r.name, gap), egui::FontId::proportional(10.0), Color32::from_rgba_unmultiplied(230, 230, 230, 200));
+                }
             }
             if r.hinge != [0.0; 3] {
                 let mid = add(r.at, scale(r.dir, 0.5 * depth));
                 let (h0, h1) = (xf.apply(sub(mid, scale(r.hinge, 6.0))), xf.apply(add(mid, scale(r.hinge, 6.0))));
                 if let (Some((p0, _)), Some((p1, _))) = (view.project(h0), view.project(h1)) {
-                    painter.line_segment([p0, p1], egui::Stroke::new(2.5_f32, Color32::from_rgb(255, 225, 90)));
+                    painter.line_segment([p0, p1], egui::Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(255, 225, 90, 210)));
                 }
             }
         }

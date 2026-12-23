@@ -651,6 +651,13 @@ pub fn seam_region(child_name: &str) -> Option<(Region, JointKind)> {
         (Region::Neck, JointKind::Ball)
     } else if has("neck") {
         (Region::NeckBase, JointKind::Peg)
+    // swivel pieces cut inside a limb (bicep, lower thigh, lower leg / sock top): twist pegs
+    } else if has("bicep") {
+        (Region::Bicep, Region::Bicep.joint())
+    } else if has("lower thigh") || has("upper thigh") {
+        (Region::Thigh, Region::Thigh.joint())
+    } else if has("lower leg") || has("sock") {
+        (Region::Boot, Region::Boot.joint())
     } else if has("upper arm") || has("upper_arm") || has("shoulder") {
         (Region::Shoulder, Region::Shoulder.joint())
     } else if has("forearm") || has("elbow") {
