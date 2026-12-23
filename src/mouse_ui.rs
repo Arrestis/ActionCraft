@@ -67,6 +67,11 @@ pub enum CtxTarget {
 pub struct EditSnap {
     suggestions: Vec<Suggestion>,
     manual_cuts: Vec<CutPlane>,
+    /// limb poses (test stances) and the clearance / print settings, so those undo too
+    poses: Vec<crate::mesh::V3>,
+    resin: crate::settings::PrintSettings,
+    filament: crate::settings::PrintSettings,
+    stance: Option<usize>,
 }
 
 #[derive(Default)]
@@ -175,7 +180,20 @@ impl App {
 
     /// Remember joints and cut planes before an edit, so Undo brings them back.
     pub fn snapshot_edit(&mut self) {
-        let snap = EditSnap { suggestions: self.suggestions.clone(), manual_cuts: self.manual_cuts.clone() };
+        let snap = self.current_edit();
+        self.mouse.edit_undo.push((Instant::now(), snap));
+        if self.mouse.edit_undo.len() > EDIT_UNDO_MAX {
+            self.mouse.edit_undo.remove(0);
+        }
+        self.mouse.edit_redo.clear();
+    }
+
+    /// Undo step for a print-profile / clearance edit: today's joints and poses, the settings from
+    /// before the edit.
+    pub fn snapshot_edit_with_settings(&mut self, resin: crate::settings::PrintSettings, filament: crate::settings::PrintSettings) {
+        let mut snap = self.current_edit();
+        snap.resin = resin;
+        snap.filament = filament;
         self.mouse.edit_undo.push((Instant::now(), snap));
         if self.mouse.edit_undo.len() > EDIT_UNDO_MAX {
             self.mouse.edit_undo.remove(0);
@@ -184,12 +202,30 @@ impl App {
     }
 
     fn current_edit(&self) -> EditSnap {
-        EditSnap { suggestions: self.suggestions.clone(), manual_cuts: self.manual_cuts.clone() }
+        EditSnap {
+            suggestions: self.suggestions.clone(),
+            manual_cuts: self.manual_cuts.clone(),
+            poses: self.model.as_ref().map(|m| m.parts.iter().map(|p| p.pose).collect()).unwrap_or_default(),
+            resin: self.resin.clone(),
+            filament: self.filament.clone(),
+            stance: self.stance,
+        }
     }
 
     fn restore_edit(&mut self, s: EditSnap) {
         self.suggestions = s.suggestions;
         self.manual_cuts = s.manual_cuts;
+        if let Some(m) = self.model.as_mut() {
+            if m.parts.len() == s.poses.len() {
+                for (p, a) in m.parts.iter_mut().zip(&s.poses) {
+                    p.pose = *a;
+                }
+            }
+        }
+        self.resin = s.resin;
+        self.filament = s.filament;
+        self.stance = s.stance;
+        self.collide_dirty = Some(std::time::Instant::now());
         self.sel_item = None;
         self.sugg_sel = None;
         self.contain_cache.clear();

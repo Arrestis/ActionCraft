@@ -1,6 +1,6 @@
 [package]
 name = "actioncraft"
-version = "0.16.0"
+version = "0.20.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Turn reference pictures into articulated, print-ready 5.5-inch (140 mm) action figures for resin and filament 3D printing."
@@ -8,7 +8,7 @@ repository = "https://github.com/Arrestis/ActionCraft"
 homepage = "https://github.com/Arrestis/ActionCraft"
 readme = "README.md"
 authors = ["ActionCraft contributors"]
-keywords = ["3d-printing", "action-figure", "blender", "articulation", "resin"]
+keywords = ["3d-printing", "action-figure", "blender", "articulation", "resin", "manifold", "csg"]
 categories = ["graphics", "multimedia"]
 build = "build.rs"
 
@@ -22,6 +22,31 @@ serde_json = "1"
 rayon = "1"
 # .3mf files are zip archives
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# Optional native-engine accelerators (see [features]): the Manifold CSG kernel is ON
+# by default; the rest stay off so the build only pulls in what it needs.
+parry3d = { version = "0.16", optional = true }
+manifold-csg = { version = "0.4.2", optional = true }
+
+# ------------------------------------------------------------------- Feature flags
+# `manifold` is ON by default: the shipped engine does watertight CSG booleans
+# (ball sockets, range-of-motion relief, pin channels) through the Manifold kernel
+# (manifold3d, C++17 — built with CMake + a C++17 compiler). The other backends are opt-in:
+#   parry3d  -> parry3d's Qbvh/TriMesh for spatial ray queries (pure Rust, no C++)
+#   wgpu     -> render the window with the wgpu backend (Vulkan / Metal / DirectX 12)
+#               instead of the default OpenGL renderer
+# A sandboxed build that cannot run CMake can link a pre-built manifold install instead:
+# set MANIFOLD_CSG_LIB_DIR (and MANIFOLD_CSG_LIB_KIND=static) — see manifold-csg-sys docs.
+[features]
+default = ["manifold", "wgpu"]
+parry3d = ["dep:parry3d"]
+manifold = ["dep:manifold-csg"]
+wgpu = ["eframe/wgpu"]
+
+# eframe's wgpu feature only turns on the Metal and WebGPU backends; enable DX12 explicitly so the
+# adapter picker can choose a Windows hybrid laptop's discrete NVIDIA card over its Intel iGPU.
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "24", default-features = false, features = ["dx12"] }
 
 # macOS only: start --screenshot runs without stealing focus (same winit as eframe uses)
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -40,6 +40,8 @@ pub struct ProjectFile {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Pics,
+    /// Step 2: review and approve the auto-detected cut points on Front & Side snapshots.
+    Checkpoints,
     Sculpt,
     Cut,
     Joints,
@@ -135,7 +137,34 @@ pub struct App {
     /// Triangle count when an opt-in remesh was started, for the Before / After readout.
     pub remesh_before: Option<usize>,
     /// A model loading in the background: (file name, started, path, result).
-    pub loading: Option<(String, std::time::Instant, std::path::PathBuf, std::sync::mpsc::Receiver<Result<Model, String>>)>,
+    pub loading: Option<(String, std::time::Instant, std::path::PathBuf, std::sync::mpsc::Receiver<Result<(Model, f32, mesh::ManifoldReport), String>>)>,
+    /// A big model's anatomy scan running in the background: (model fingerprint, started, result).
+    pub scan_job: Option<(u64, std::time::Instant, std::sync::mpsc::Receiver<Result<crate::scan_ui::ScanOutput, String>>)>,
+    /// A big figure's Auto Cut running in the background.
+    pub cut_job: Option<crate::separate_ui::CutJob>,
+    /// Camera glide towards a focused joint / limb: (target, distance).
+    pub cam_goal: Option<([f32; 3], f32)>,
+    /// Built-in joint build running in the background.
+    pub joint_job: Option<(std::sync::mpsc::Receiver<(Model, Vec<crate::engine::joints::JointReport>)>, std::time::Instant)>,
+    /// Joint & clearance preview: see-through parts so pegs, sockets and gaps show.
+    pub joint_preview: bool,
+    /// Last built-in joint build report.
+    pub joint_report: Vec<crate::engine::joints::JointReport>,
+    /// The test stance being shown (None = neutral).
+    pub stance: Option<usize>,
+    /// Built-in hollow + clamshell split running in the background.
+    pub shell_job: Option<(std::sync::mpsc::Receiver<crate::shells_ui::ShellResult>, std::time::Instant)>,
+    /// Pose collision check running in the background (and whether another is wanted after it).
+    pub collide_job: Option<std::sync::mpsc::Receiver<Vec<usize>>>,
+    pub collide_dirty: Option<std::time::Instant>,
+    /// Live joint containment checks running in the background: (joint, key, result).
+    pub contain_job: Option<std::sync::mpsc::Receiver<Vec<(usize, u64, crate::anatomy::Containment)>>>,
+    /// The model shared with background checks (fingerprint, copy), so it isn't copied every frame.
+    pub shared_model: Option<(u64, std::sync::Arc<Model>)>,
+    /// Joints being fitted inside the figure in the background after a move:
+    /// (joint, key when moved, fitted joint, containment, note).
+    #[allow(clippy::type_complexity)]
+    pub fit_jobs: Vec<std::sync::mpsc::Receiver<(usize, u64, crate::anatomy::Suggestion, crate::anatomy::Containment, Option<String>)>>,
     /// The Joint & Shell Reference Viewer.
     pub refs: crate::references::RefViewer,
     /// GPU diagnostics (hybrid-laptop-safe probes).
@@ -180,6 +209,8 @@ pub struct App {
     pub suggestions: Vec<crate::anatomy::Suggestion>,
     pub sugg_sel: Option<usize>,
     pub scan_method: crate::scan_ui::ScanMethod,
+    /// AI vision choice shown in the Cut Checkpoints tab (offline / local / online).
+    pub checkpoint_vision: crate::scan_ui::VisionMode,
     /// Pose the figure was scanned in: Auto works it out, the other two force the pass.
     pub pose_mode: crate::anatomy::PoseMode,
     pub scan_status: Option<String>,
@@ -264,11 +295,49 @@ pub struct App {
     pub body_map_map: (f32, f32, f32),
     /// Joint currently being dragged on the body picture.
     pub body_map_drag: Option<usize>,
+    /// Cut Checkpoints (Step 2): Front & Side orthographic snapshots of the imported model.
+    pub checkpoints_front: Option<egui::TextureHandle>,
+    pub checkpoints_side: Option<egui::TextureHandle>,
+    pub checkpoints_key: u64,
+    pub checkpoints_side_key: u64,
+    pub checkpoints_front_map: (f32, f32, f32),
+    pub checkpoints_side_map: (f32, f32, f32),
+    /// Checkpoint being dragged on a snapshot.
+    pub checkpoints_drag: Option<usize>,
+    /// Left <-> right symmetry lock for moving checkpoints.
+    pub checkpoints_symmetry: bool,
+    /// Millimetres per screen pixel on the picture being edited (for the snap limit in pixels).
+    pub pin_mm_per_px: f32,
+    /// Zoom level on the Front & Side snapshot canvases (1.0 = fit the whole figure).
+    pub checkpoint_zoom: f32,
+    /// View centre of the snapshot canvases in image space (0..1), shared by Front & Side.
+    pub checkpoint_center: (f32, f32),
+    /// A pan (empty-space drag) is in progress on the snapshot canvases.
+    pub checkpoint_panning: bool,
+}
+
+/// Model given with `--open <file>`, imported on the first frame.
+pub static STARTUP_OPEN: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// `--cut-after-open`: once the `--open` model has loaded and been scanned, click Auto Cut
+/// (a repeatable timing check for big meshes).
+pub static CUT_AFTER_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Log how long a step took (to stderr), so slow steps on big meshes are easy to spot.
+pub fn time_log(what: &str, t: Instant) {
+    let ms = t.elapsed().as_millis();
+    if ms >= 50 {
+        eprintln!("ActionCraft timing: {what} took {ms} ms");
+    }
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>) -> Self {
         crate::ui::setup_style(&cc.egui_ctx);
+        #[cfg(feature = "wgpu")]
+        if let Some(rs) = cc.wgpu_render_state.as_ref() {
+            crate::gpu_view::init(rs);
+        }
         let config = Config::load();
         let (vtx, vrx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -306,6 +375,19 @@ impl App {
             oneoff_open: false,
             remesh_before: None,
             loading: None,
+            scan_job: None,
+            cut_job: None,
+            cam_goal: None,
+            joint_job: None,
+            joint_preview: false,
+            joint_report: Vec::new(),
+            stance: None,
+            shell_job: None,
+            collide_job: None,
+            collide_dirty: None,
+            contain_job: None,
+            shared_model: None,
+            fit_jobs: Vec::new(),
             refs: Default::default(),
             gpu: Default::default(),
             pins_built: Vec::new(),
@@ -345,6 +427,7 @@ impl App {
             suggestions: Vec::new(),
             sugg_sel: None,
             scan_method: crate::scan_ui::ScanMethod::Auto,
+            checkpoint_vision: crate::scan_ui::VisionMode::OfflineOnly,
             pose_mode: crate::anatomy::PoseMode::Auto,
             scan_status: None,
             fine_rot: [0.0; 3],
@@ -397,6 +480,18 @@ impl App {
             body_map_key: 0,
             body_map_map: (0.0, 0.0, 1.0),
             body_map_drag: None,
+            checkpoints_front: None,
+            checkpoints_side: None,
+            checkpoints_key: 0,
+            checkpoints_side_key: 0,
+            checkpoints_front_map: (0.0, 0.0, 1.0),
+            checkpoints_side_map: (0.0, 0.0, 1.0),
+            checkpoints_drag: None,
+            checkpoints_symmetry: true,
+            pin_mm_per_px: 0.25,
+            checkpoint_zoom: 1.0,
+            checkpoint_center: (0.5, 0.5),
+            checkpoint_panning: false,
         };
         app.outfit = app.config.outfit;
         app.config.toolbar.normalize();
@@ -473,19 +568,8 @@ impl App {
             app.start_scan();
         }
         let args: Vec<String> = std::env::args().collect();
-        if let Some(i) = args.iter().position(|a| a == "--open") {
-            if let Some(p) = args.get(i + 1) {
-                match mesh::load_obj(Path::new(p)) {
-                    Ok(mut m) => {
-                        for part in &mut m.parts {
-                            part.name = part.name.replace('_', " ");
-                        }
-                        app.load_model(m, &format!("Opened {p}"));
-                    }
-                    Err(e) => app.warn(format!("Could not open {p}: {e}")),
-                }
-            }
-        }
+        // `--open <file>` (any supported format) is picked up on the first frame and loaded in the
+        // background like a normal import, see STARTUP_OPEN
         if args.iter().any(|a| a == "--auto-joints") {
             // real pipeline check: one-piece figure -> anatomy scan -> Apply All -> Blender joints
             let mut fig = mesh::test_figure();
@@ -908,6 +992,7 @@ impl App {
                     }
                     self.push_undo();
                     self.load_model(new_model, &format!("Imported through Blender: {}", r.message));
+                    self.after_import_checkpoints();
                 } else if (r.tag == "startup-check" || r.tag == "check") && self.model.as_ref().map(|m| m.parts.len()) != Some(new_model.parts.len()) {
                     // the model changed (loaded, split…) while Blender was checking the old one: keep the
                     // current model and only report the check
@@ -936,10 +1021,18 @@ impl App {
     // ------------------------------------------------------------ model actions
 
     pub fn load_model(&mut self, model: Model, msg: &str) {
+        let report = model.manifold_report();
+        self.load_model_checked(model, report, msg);
+    }
+
+    /// `load_model` with the manifold check already done (on a background thread for big files).
+    pub fn load_model_checked(&mut self, model: Model, report: ManifoldReport, msg: &str) {
+        // a scan of the previous model is no longer wanted
+        self.scan_job = None;
         let (lo, hi) = model.bounds();
         self.cam = Camera::default();
         self.cam.frame(lo, hi);
-        self.manifold = Some(model.manifold_report());
+        self.manifold = Some(report);
         self.blender_note = None;
         self.selected = None;
         self.collisions.clear();
@@ -1087,7 +1180,16 @@ impl App {
         std::thread::spawn(move || {
             let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             let _ = &ext;
-            let res = crate::formats::load_any(&p);
+            let t = Instant::now();
+            // read, scale to the 140 mm figure height and check for holes, all off the window's thread
+            let res = crate::formats::load_any(&p).map(|mut m| {
+                time_log("reading the file (background)", t);
+                let s = m.normalize_height(FIGURE_HEIGHT_MM);
+                let t = Instant::now();
+                let report = m.manifold_report();
+                time_log("manifold check (background)", t);
+                (m, s, report)
+            });
             let _ = tx.send(res);
         });
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -1102,11 +1204,17 @@ impl App {
         let path = path.clone();
         self.loading = None;
         match res {
-            Ok(mut m) => {
-                let s = m.normalize_height(FIGURE_HEIGHT_MM);
+            Ok((m, s, report)) => {
+                let t = Instant::now();
                 self.push_undo();
+                time_log("undo snapshot", t);
                 let tris = m.tri_count();
-                self.load_model(m, &format!("Imported {} at full quality ({tris} triangles, scaled ×{s:.3} to 140 mm, without Blender)", path.display()));
+                let t = Instant::now();
+                self.load_model_checked(m, report, &format!("Imported {} at full quality ({tris} triangles, scaled ×{s:.3} to 140 mm, without Blender)", path.display()));
+                time_log("showing the model", t);
+                let t = Instant::now();
+                self.after_import_checkpoints();
+                time_log("starting the anatomy scan", t);
             }
             Err(e) => self.warn(e),
         }
@@ -1154,7 +1262,7 @@ impl App {
         // da Vinci guard: block flat across-the-shoulder / improper waist cuts before they happen
         let (lo, hi) = model.bounds();
         let cx = (lo[0] + hi[0]) * 0.5;
-        let (canon_preset, torso_mode) = (self.steps.canon, self.steps.torso_split);
+        let (canon_preset, torso_mode) = (self.steps.canon, self.steps.effective_torso_split());
         let mut guard_notes = Vec::new();
         for (pt, n) in planes.iter_mut() {
             let mut c = crate::xform::CutPlane {
@@ -1259,51 +1367,64 @@ impl App {
     }
 
     /// Mark parts that overlap other (non-neighbouring) parts in the current pose.
+    /// Which posed parts bump into each other. Small figures are checked right away; big ones in
+    /// the background a moment after the last slider move, so posing never stalls the window.
     pub fn check_collisions(&mut self) {
-        self.collisions.clear();
-        let Some(model) = &self.model else { return };
-        let xfs = render::part_transforms(model, 0.0);
-        let world: Vec<Vec<V3>> = model.parts.iter().enumerate().map(|(i, p)| p.positions.iter().map(|v| xfs[i].apply(*v)).collect()).collect();
-        let boxes: Vec<(V3, V3)> = world
-            .iter()
-            .map(|pts| {
-                let mut lo = [f32::MAX; 3];
-                let mut hi = [f32::MIN; 3];
-                for p in pts {
-                    for k in 0..3 {
-                        lo[k] = lo[k].min(p[k]);
-                        hi[k] = hi[k].max(p[k]);
-                    }
+        let Some(model) = &self.model else {
+            self.collisions.clear();
+            return;
+        };
+        if model.tri_count() < crate::scan_ui::BACKGROUND_SCAN_TRIS {
+            let (xfs, vis, parents) = pose_inputs(model);
+            self.collisions = compute_collisions(model, &xfs, &vis, &parents);
+            return;
+        }
+        self.collide_dirty = Some(Instant::now());
+    }
+
+    /// Start / pick up the background collision check.
+    pub fn poll_collisions(&mut self) {
+        if let Some(rx) = &self.collide_job {
+            match rx.try_recv() {
+                Ok(hits) => {
+                    self.collide_job = None;
+                    // a newer pose is waiting: keep showing the old result until it's checked
+                    self.collisions = hits;
                 }
-                (lo, hi)
-            })
-            .collect();
-        let n = model.parts.len();
-        let mut hits = Vec::new();
-        for i in 0..n {
-            for j in 0..n {
-                let (pi, pj) = (&model.parts[i], &model.parts[j]);
-                if i == j || !pi.visible || !pj.visible {
-                    continue;
-                }
-                if pi.parent == Some(j) || pj.parent == Some(i) || (pi.parent.is_some() && pi.parent == pj.parent) {
-                    continue;
-                }
-                let (alo, ahi) = boxes[i];
-                let (blo, bhi) = boxes[j];
-                if (0..3).any(|k| ahi[k] < blo[k] || bhi[k] < alo[k]) {
-                    continue;
-                }
-                let step = (world[i].len() / 250).max(1);
-                if world[i].iter().step_by(step).any(|p| point_inside(&world[j], &pj.tris, *p)) {
-                    hits.push(i);
-                    hits.push(j);
-                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => self.collide_job = None,
             }
         }
-        hits.sort();
-        hits.dedup();
-        self.collisions = hits;
+        let Some(t) = self.collide_dirty else { return };
+        if t.elapsed().as_millis() < 120 {
+            return;
+        }
+        let Some(model) = self.shared_model() else { return };
+        self.collide_dirty = None;
+        let (xfs, vis, parents) = pose_inputs(self.model.as_ref().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let hits = compute_collisions(&model, &xfs, &vis, &parents);
+            time_log("pose collision check (background, all cores)", t);
+            let _ = tx.send(hits);
+        });
+        self.collide_job = Some(rx);
+    }
+
+    /// A shared copy of the model's geometry for background checks, made again only when the
+    /// geometry changes (posing and showing/hiding parts don't change it).
+    pub fn shared_model(&mut self) -> Option<std::sync::Arc<Model>> {
+        let model = self.model.as_ref()?;
+        let key = crate::checkpoints::model_fingerprint(model);
+        if let Some((k, m)) = &self.shared_model {
+            if *k == key {
+                return Some(m.clone());
+            }
+        }
+        let m = std::sync::Arc::new(model.clone());
+        self.shared_model = Some((key, m.clone()));
+        Some(m)
     }
 
     pub fn save_project(&mut self) {
@@ -1462,20 +1583,78 @@ impl App {
 // ---------------------------------------------------------------- helpers
 
 /// Cut part `ti`; the side the normal points to becomes a new child part.
-pub fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> Option<usize> {
+/// A bounded (box) cut on part `ti`, see `engine::boolean::box_cut`; returns the new part's index.
+#[cfg(feature = "manifold")]
+pub fn box_cut_into(model: &mut Model, ti: usize, pin: V3, boxes: &[crate::engine::boolean::BoxSpec]) -> Option<usize> {
     let part = model.parts[ti].clone();
-    let Some((lower, upper)) = mesh::cut_part(&part, pt, n) else { return None };
+    let n = boxes.first()?.n;
+    let tt = Instant::now();
+    let (mut body, mut child) = crate::engine::boolean::boxes_cut(&part, pin, boxes)?;
+    time_log("  box cut", tt);
+    let base_name = part.name.clone();
+    body.name = base_name.clone();
+    body.color = part.color;
+    body.pivot = part.pivot;
+    body.parent = part.parent;
+    body.pose = part.pose;
+    body.visible = true;
+    let n_existing = model.parts.iter().filter(|p| p.name.starts_with(&base_name)).count();
+    child.name = format!("{base_name} {}", n_existing + 1);
+    let tint = |c: u8| c.saturating_add(30);
+    child.color = [tint(part.color[0]), tint(part.color[1]), part.color[2]];
+    child.pivot = pin;
+    child.parent = Some(ti);
+    let child_i = model.parts.len();
+    // parts hanging off the old part that now sit inside the cut-off piece move to it
+    let (clo, chi) = child.bounds();
+    for p in model.parts.iter_mut() {
+        if p.parent == Some(ti) && dot(sub(p.pivot, pin), n) > 0.0 && (0..3).all(|k| p.pivot[k] >= clo[k] - 1.0 && p.pivot[k] <= chi[k] + 1.0) {
+            p.parent = Some(child_i);
+        }
+    }
+    model.parts[ti] = body;
+    model.parts.push(child);
+    Some(child_i)
+}
+
+pub fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> Option<usize> {
+    cut_into_mode(model, ti, pt, n, reach, false)
+}
+
+/// `cut_into`, and with `limb_only` only the one piece whose surface is nearest the cut point goes
+/// with the cut (an arm cut straight across next to the chest takes the arm, never the chest).
+pub fn cut_into_mode(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32, limb_only: bool) -> Option<usize> {
+    let part = model.parts[ti].clone();
+    let tt = Instant::now();
+    let Some((lower, upper)) = crate::engine::boolean::plane_cut(&part, pt, n) else { return None };
+    time_log("  cut_into: plane_cut", tt);
+    let tt = Instant::now();
     // Pieces on the limb side that are far from the plane centre stay with the body.
     let mut child = Part::new(&part.name, part.color);
     let mut body = lower;
     let (mut near, mut far): (Vec<Part>, Vec<Part>) = (Vec::new(), Vec::new());
-    for c in components(&upper) {
-        let (lo, hi) = c.bounds();
-        let dist = (0..3).map(|k| (lo[k] - pt[k]).max(pt[k] - hi[k]).max(0.0)).fold(0.0f32, f32::max);
-        if dist <= reach {
-            near.push(c);
-        } else {
-            far.push(c);
+    if limb_only {
+        use rayon::prelude::*;
+        let mut comps = components(&upper);
+        let best = comps
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (i, c.positions.par_iter().map(|p| length(sub(*p, pt))).reduce(|| f32::MAX, f32::min)))
+            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|b| b.0);
+        if let Some(b) = best {
+            near.push(comps.remove(b));
+        }
+        far = comps;
+    } else {
+        for c in components(&upper) {
+            let (lo, hi) = c.bounds();
+            let dist = (0..3).map(|k| (lo[k] - pt[k]).max(pt[k] - hi[k]).max(0.0)).fold(0.0f32, f32::max);
+            if dist <= reach {
+                near.push(c);
+            } else {
+                far.push(c);
+            }
         }
     }
     // a separate shell pushed into a piece that goes with the limb (a thigh tube sunk into the pelvis
@@ -1489,8 +1668,11 @@ pub fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> Opti
         if !(0..3).all(|k| alo[k] <= bhi[k] + touch && blo[k] <= ahi[k] + touch) {
             return false;
         }
-        let inside = a.positions.iter().step_by(1 + a.positions.len() / 400).any(|p| point_inside(&b.positions, &b.tris, *p))
-            || b.positions.iter().step_by(1 + b.positions.len() / 400).any(|p| point_inside(&a.positions, &a.tris, *p));
+        // up to 400 sample points each way, tested on all CPU cores
+        use rayon::prelude::*;
+        let samples = |x: &Part| x.positions.iter().step_by(1 + x.positions.len() / 400).copied().collect::<Vec<V3>>();
+        let inside = samples(a).par_iter().any(|p| point_inside(&b.positions, &b.tris, *p))
+            || samples(b).par_iter().any(|p| point_inside(&a.positions, &a.tris, *p));
         if inside {
             return true;
         }
@@ -1502,10 +1684,14 @@ pub fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> Opti
             .take(2000)
             .any(|p| near_b.iter().take(20000).any(|q| length(sub(*p, *q)) <= touch))
     };
-    loop {
-        let Some(j) = far.iter().position(|f| near.iter().any(|n| pushed_in(f, n))) else { break };
-        near.push(far.remove(j));
+    time_log("  cut_into: components", tt);
+    let tt = Instant::now();
+    if !limb_only {
+        while let Some(j) = far.iter().position(|f| near.iter().any(|n| pushed_in(f, n))) {
+            near.push(far.remove(j));
+        }
     }
+    time_log("  cut_into: pushed_in", tt);
     for c in near {
         child.append(&c);
     }
@@ -1534,11 +1720,69 @@ pub fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> Opti
             p.parent = Some(child_i);
         }
     }
+    let tt = Instant::now();
     body.weld(1e-4);
+    time_log("  cut_into: body weld", tt);
+    let tt = Instant::now();
     body.remove_twin_faces();
+    time_log("  cut_into: twin faces", tt);
     model.parts[ti] = body;
     model.parts.push(child);
     Some(child_i)
+}
+
+/// The pose of every part (world transforms), which parts are shown, and the joint tree.
+pub fn pose_inputs(model: &Model) -> (Vec<Xf>, Vec<bool>, Vec<Option<usize>>) {
+    (render::part_transforms(model, 0.0), model.parts.iter().map(|p| p.visible).collect(), model.parts.iter().map(|p| p.parent).collect())
+}
+
+/// Parts that bump into each other in a pose, checked on all CPU cores (the same test as before:
+/// up to 250 points of each part tested for being inside each other nearby part).
+pub fn compute_collisions(model: &Model, xfs: &[Xf], vis: &[bool], parents: &[Option<usize>]) -> Vec<usize> {
+    use rayon::prelude::*;
+    let n = model.parts.len().min(xfs.len()).min(vis.len()).min(parents.len());
+    let world: Vec<Vec<V3>> = (0..n).into_par_iter().map(|i| model.parts[i].positions.par_iter().map(|v| xfs[i].apply(*v)).collect()).collect();
+    let boxes: Vec<(V3, V3)> = world
+        .par_iter()
+        .map(|pts| {
+            pts.par_iter().fold(|| ([f32::MAX; 3], [f32::MIN; 3]), |(mut lo, mut hi), p| {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+                (lo, hi)
+            }).reduce(|| ([f32::MAX; 3], [f32::MIN; 3]), |a, b| ([a.0[0].min(b.0[0]), a.0[1].min(b.0[1]), a.0[2].min(b.0[2])], [a.1[0].max(b.1[0]), a.1[1].max(b.1[1]), a.1[2].max(b.1[2])]))
+        })
+        .collect();
+    let mut pairs = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            if i == j || !vis[i] || !vis[j] {
+                continue;
+            }
+            if parents[i] == Some(j) || parents[j] == Some(i) || (parents[i].is_some() && parents[i] == parents[j]) {
+                continue;
+            }
+            let (alo, ahi) = boxes[i];
+            let (blo, bhi) = boxes[j];
+            if (0..3).any(|k| ahi[k] < blo[k] || bhi[k] < alo[k]) {
+                continue;
+            }
+            pairs.push((i, j));
+        }
+    }
+    let mut hits: Vec<usize> = pairs
+        .par_iter()
+        .filter(|&&(i, j)| {
+            let step = (world[i].len() / 250).max(1);
+            let samples: Vec<V3> = world[i].iter().step_by(step).copied().collect();
+            samples.par_iter().any(|p| point_inside(&world[j], &model.parts[j].tris, *p))
+        })
+        .flat_map_iter(|&(i, j)| [i, j])
+        .collect();
+    hits.sort();
+    hits.dedup();
+    hits
 }
 
 pub fn components(part: &Part) -> Vec<Part> {
@@ -1560,20 +1804,24 @@ pub fn components(part: &Part) -> Vec<Part> {
             }
         }
     }
-    let mut groups: HashMap<usize, (Part, HashMap<u32, u32>)> = HashMap::new();
+    // every vertex belongs to exactly one group, so one flat array holds its index in that group
+    let mut local = vec![u32::MAX; n];
+    let mut groups: HashMap<usize, Part> = HashMap::new();
     for t in &part.tris {
         let root = find(&mut parent, t[0] as usize);
-        let (g, m) = groups.entry(root).or_insert_with(|| (Part::new(&part.name, part.color), HashMap::new()));
+        let g = groups.entry(root).or_insert_with(|| Part::new(&part.name, part.color));
         let mut nt = [0u32; 3];
         for k in 0..3 {
-            nt[k] = *m.entry(t[k]).or_insert_with(|| {
-                g.positions.push(part.positions[t[k] as usize]);
-                (g.positions.len() - 1) as u32
-            });
+            let v = t[k] as usize;
+            if local[v] == u32::MAX {
+                g.positions.push(part.positions[v]);
+                local[v] = (g.positions.len() - 1) as u32;
+            }
+            nt[k] = local[v];
         }
         g.tris.push(nt);
     }
-    groups.into_values().map(|g| g.0).collect()
+    groups.into_values().collect()
 }
 
 pub fn point_inside(pos: &[V3], tris: &[[u32; 3]], p: V3) -> bool {

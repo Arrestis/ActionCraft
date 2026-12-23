@@ -1,6 +1,7 @@
-//! Hybrid-laptop-safe graphics card detection. On Optimus / hybrid laptops the window is often drawn
-//! by the built-in (Intel / AMD) graphics while the NVIDIA card sleeps, so asking only "what draws my
-//! window" misses the NVIDIA card. ActionCraft asks several places and reports every answer:
+//! Hybrid-laptop-safe graphics card detection and wgpu adapter selection. On Optimus / hybrid
+//! laptops the window is often drawn by the built-in (Intel / AMD) graphics while the NVIDIA card
+//! sleeps, so ActionCraft enumerates every wgpu adapter, picks the first surface-compatible discrete
+//! GPU itself (DX12 before Vulkan on Windows) and reports every adapter it saw. It also asks:
 //!  1. `nvidia-smi` (the NVIDIA driver's own NVML tool; also looked up in its default install folders),
 //!  2. every display adapter the system knows (Windows: Win32_VideoController / DXGI adapters; Linux:
 //!     lspci; macOS: system_profiler), and Vulkan devices (`vulkaninfo`) when available,
@@ -10,6 +11,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Debug, Default)]
 pub struct Probe {
@@ -82,7 +84,7 @@ fn adapters() -> Probe {
         let ps = "Get-CimInstance Win32_VideoController | ForEach-Object { \"$($_.Name) | driver $($_.DriverVersion) | $($_.AdapterCompatibility)\" }";
         let out = run("powershell", &["-NoProfile", "-NonInteractive", "-Command", ps]).unwrap_or_default();
         let found = out.to_lowercase().contains("nvidia");
-        return Probe { source: "Windows display adapters (DXGI / WMI)".into(), found, detail: if out.is_empty() { "none listed".into() } else { out.lines().collect::<Vec<_>>().join("; ") } };
+        Probe { source: "Windows display adapters (DXGI / WMI)".into(), found, detail: if out.is_empty() { "none listed".into() } else { out.lines().collect::<Vec<_>>().join("; ") } }
     }
     #[cfg(target_os = "macos")]
     {
@@ -165,8 +167,272 @@ pub fn diagnostics_text(probes: &[Probe], gl_renderer: &str, cycles: &str) -> St
         s += &format!("- {}: {} — {}\n", p.source, if p.found { "NVIDIA found" } else { "no NVIDIA" }, p.detail);
     }
     s += &format!("- Blender Cycles devices: {cycles}\n");
+    if let Some(sel) = selected() {
+        s += "\nwgpu adapters (enumerated at startup):\n";
+        for a in &sel.adapters {
+            s += &format!("- {a}\n");
+        }
+        s += &format!("- Selected: {} ({}, {})\n", sel.name, sel.device_type, sel.backend);
+        if let Some(w) = &sel.warning {
+            s += &format!("- WARNING: {w}\n");
+        }
+    }
     s
 }
+
+// ---------------------------------------------------------------- wgpu adapter selection
+
+/// The adapter wgpu actually chose for this run, plus every adapter seen at startup.
+#[derive(Clone, Debug, Default)]
+pub struct Selection {
+    pub name: String,
+    pub backend: String,
+    pub device_type: String,
+    /// True when no surface-compatible discrete GPU was available and we fell back to integrated/CPU.
+    pub fallback: bool,
+    pub warning: Option<String>,
+    /// One line per enumerated adapter: name, backend, device type and surface support.
+    pub adapters: Vec<String>,
+}
+
+impl Selection {
+    /// Compact label for the bottom status bar.
+    pub fn compact(&self) -> String {
+        if self.fallback {
+            format!("⚠ GPU fallback: {} ({}, {})", self.name, self.device_type, self.backend)
+        } else {
+            format!("GPU: {} ({})", self.name, self.backend)
+        }
+    }
+
+    /// Long tooltip for the status bar and the GPU diagnostics panel.
+    pub fn tooltip(&self) -> String {
+        let mut s = format!("{} · {} · {}", self.name, self.device_type, self.backend);
+        if let Some(w) = &self.warning {
+            s += &format!("\n{w}");
+        }
+        if !self.adapters.is_empty() {
+            s += "\n\nwgpu adapters found:";
+            for a in &self.adapters {
+                s += &format!("\n{a}");
+            }
+        }
+        s
+    }
+}
+
+static SELECTION: OnceLock<Mutex<Option<Selection>>> = OnceLock::new();
+
+/// The selected wgpu adapter, once eframe has created the render state.
+pub fn selected() -> Option<Selection> {
+    SELECTION.get().and_then(|m| m.lock().ok()).and_then(|g| g.clone())
+}
+
+#[cfg(feature = "wgpu")]
+mod wgpu_select {
+    use super::*;
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+    use eframe::wgpu;
+
+    /// Backends ActionCraft asks wgpu for. Windows: DX12 and Vulkan, DX12 ranked first.
+    pub fn preferred_backends() -> wgpu::Backends {
+        #[cfg(windows)]
+        {
+            wgpu::Backends::DX12 | wgpu::Backends::VULKAN
+        }
+        #[cfg(target_os = "macos")]
+        {
+            wgpu::Backends::METAL
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            wgpu::Backends::VULKAN | wgpu::Backends::GL
+        }
+    }
+
+    /// `eframe` options wired to our explicit adapter picker instead of power-preference heuristics.
+    pub fn wgpu_configuration() -> WgpuConfiguration {
+        let mut setup = WgpuSetupCreateNew::default();
+        setup.instance_descriptor.backends = preferred_backends();
+        setup.power_preference = wgpu::PowerPreference::HighPerformance;
+        setup.native_adapter_selector = Some(std::sync::Arc::new(select_adapter));
+        // ask for everything the card can do (buffer sizes up to its video memory), so multi-million
+        // triangle meshes live on the GPU instead of being drawn by the processor
+        setup.device_descriptor = std::sync::Arc::new(|adapter: &wgpu::Adapter| {
+            let limits = adapter.limits();
+            wgpu::DeviceDescriptor { label: Some("ActionCraft GPU device"), required_features: wgpu::Features::default(), required_limits: limits, memory_hints: wgpu::MemoryHints::Performance }
+        });
+        let mut cfg = WgpuConfiguration::default();
+        cfg.wgpu_setup = WgpuSetup::CreateNew(setup);
+        cfg
+    }
+
+    pub fn backend_label(b: wgpu::Backend) -> &'static str {
+        match b {
+            wgpu::Backend::Dx12 => "DX12",
+            wgpu::Backend::Vulkan => "Vulkan",
+            wgpu::Backend::Metal => "Metal",
+            wgpu::Backend::Gl => "OpenGL",
+            wgpu::Backend::BrowserWebGpu => "WebGPU",
+            wgpu::Backend::Empty => "none",
+        }
+    }
+
+    pub fn device_type_label(t: wgpu::DeviceType) -> &'static str {
+        match t {
+            wgpu::DeviceType::DiscreteGpu => "DiscreteGpu",
+            wgpu::DeviceType::IntegratedGpu => "IntegratedGpu",
+            wgpu::DeviceType::VirtualGpu => "VirtualGpu",
+            wgpu::DeviceType::Cpu => "Cpu",
+            wgpu::DeviceType::Other => "Other",
+        }
+    }
+
+    fn device_tier(t: wgpu::DeviceType) -> u8 {
+        match t {
+            wgpu::DeviceType::DiscreteGpu => 0,
+            wgpu::DeviceType::IntegratedGpu => 1,
+            wgpu::DeviceType::VirtualGpu => 2,
+            wgpu::DeviceType::Cpu => 3,
+            wgpu::DeviceType::Other => 4,
+        }
+    }
+
+    fn backend_rank(b: wgpu::Backend, windows: bool) -> u8 {
+        if windows {
+            match b {
+                wgpu::Backend::Dx12 => 0,
+                wgpu::Backend::Vulkan => 1,
+                wgpu::Backend::Metal => 2,
+                wgpu::Backend::Gl => 3,
+                _ => 4,
+            }
+        } else {
+            match b {
+                wgpu::Backend::Metal => 0,
+                wgpu::Backend::Vulkan => 1,
+                wgpu::Backend::Dx12 => 2,
+                wgpu::Backend::Gl => 3,
+                _ => 4,
+            }
+        }
+    }
+
+    /// Selection key: discrete first, then preferred backend (DX12 over Vulkan on Windows), then
+    /// enumeration order so the first matching adapter wins.
+    fn rank_key(device_type: wgpu::DeviceType, backend: wgpu::Backend, index: usize, windows: bool) -> (u8, u8, usize) {
+        (device_tier(device_type), backend_rank(backend, windows), index)
+    }
+
+    fn write_startup_log(lines: &[String]) {
+        for l in lines {
+            eprintln!("[ActionCraft GPU] {l}");
+        }
+        if let Some(dir) = crate::settings::config_path().parent() {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(dir.join("gpu-startup.log"), lines.join("\n") + "\n");
+        }
+    }
+
+    /// `eframe` native adapter selector: enumerate, log every adapter, and explicitly choose the
+    /// first surface-compatible discrete GPU. Falls back to integrated/CPU only if none matches.
+    pub fn select_adapter(adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
+        let windows = cfg!(windows);
+        let mut log = vec![format!(
+            "ActionCraft {}: wgpu adapter scan (backends: {:?})",
+            env!("CARGO_PKG_VERSION"),
+            preferred_backends()
+        )];
+        let mut descriptions = Vec::new();
+        let mut compatible: Vec<(usize, (u8, u8, usize))> = Vec::new();
+        for (i, adapter) in adapters.iter().enumerate() {
+            let info = adapter.get_info();
+            let surface_ok = surface.map(|s| adapter.is_surface_supported(s));
+            let line = format!(
+                "adapter #{i}: name=\"{}\" | backend={} | device_type={} | surface_supported={}",
+                info.name,
+                backend_label(info.backend),
+                device_type_label(info.device_type),
+                match surface_ok {
+                    Some(true) => "true",
+                    Some(false) => "false",
+                    None => "n/a (no surface)",
+                }
+            );
+            log.push(line.clone());
+            descriptions.push(line);
+            if surface_ok.unwrap_or(true) {
+                compatible.push((i, rank_key(info.device_type, info.backend, i, windows)));
+            }
+        }
+        let Some(index) = compatible.iter().min_by_key(|(_, key)| *key).map(|(i, _)| *i) else {
+            let warning = "No surface-compatible GPU adapter was found (DX12/Vulkan).".to_string();
+            log.push(format!("WARNING: {warning}"));
+            write_startup_log(&log);
+            return Err(warning);
+        };
+        let info = adapters[index].get_info();
+        let device_type = device_type_label(info.device_type);
+        let backend = backend_label(info.backend);
+        let fallback = info.device_type != wgpu::DeviceType::DiscreteGpu;
+        let warning = if fallback {
+            let has_discrete_compatible = adapters.iter().any(|a| {
+                let ai = a.get_info();
+                ai.device_type == wgpu::DeviceType::DiscreteGpu && surface.map(|s| a.is_surface_supported(s)).unwrap_or(true)
+            });
+            Some(if has_discrete_compatible {
+                format!(
+                    "The discrete GPU cannot draw the window surface; falling back to {} ({}, {}). Rendering will be slower.",
+                    info.name, device_type, backend
+                )
+            } else {
+                format!(
+                    "No surface-compatible discrete GPU was found; falling back to {} ({}, {}). Rendering will be slower.",
+                    info.name, device_type, backend
+                )
+            })
+        } else {
+            None
+        };
+        log.push(format!("SELECTED: {} | backend={} | device_type={}", info.name, backend, device_type));
+        if let Some(w) = &warning {
+            log.push(format!("WARNING: {w}"));
+        }
+        write_startup_log(&log);
+        let selection = Selection {
+            name: info.name.clone(),
+            backend: backend.to_string(),
+            device_type: device_type.to_string(),
+            fallback,
+            warning,
+            adapters: descriptions,
+        };
+        if let Ok(mut slot) = SELECTION.get_or_init(|| Mutex::new(None)).lock() {
+            *slot = Some(selection);
+        }
+        Ok(adapters[index].clone())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn discrete_dx12_is_ranked_before_vulkan_integrated_and_cpu() {
+            let k = |dt, backend, index| rank_key(dt, backend, index, true);
+            assert!(k(wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Dx12, 1) < k(wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Vulkan, 0));
+            assert!(k(wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Vulkan, 2) < k(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Dx12, 0));
+            assert!(k(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Dx12, 0) < k(wgpu::DeviceType::Cpu, wgpu::Backend::Dx12, 0));
+            // stable: the first of two equally ranked discrete DX12 adapters wins
+            assert!(k(wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Dx12, 0) < k(wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Dx12, 1));
+            // integrated is still only a fallback behind any discrete adapter
+            assert!(rank_key(wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Vulkan, 0, false) < rank_key(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Vulkan, 0, false));
+        }
+    }
+}
+
+#[cfg(feature = "wgpu")]
+pub use wgpu_select::wgpu_configuration;
 
 #[cfg(test)]
 mod tests {
@@ -231,7 +497,22 @@ impl crate::app::App {
             }
         }
         egui::CollapsingHeader::new("🖥 GPU diagnostics (hybrid / Optimus laptops)").default_open(false).show(ui, |ui| {
-            ui.label(RichText::new(format!("This window is drawn by: {}", if self.gpu.gl_renderer.is_empty() { "…" } else { &self.gpu.gl_renderer })).size(12.0));
+            // Live renderer badge: the active GPU adapter, or a CPU/software fallback note.
+            let renderer = self.gpu.gl_renderer.clone();
+            let adapter = self
+                .gpu
+                .probes
+                .as_ref()
+                .and_then(|p| p.iter().find(|x| x.found && x.source.starts_with("NVIDIA driver")))
+                .map(|p| p.detail.clone());
+            let badge = match adapter {
+                Some(n) => format!("GPU: {n}"),
+                None if renderer.to_lowercase().contains("nvidia") => format!("GPU: {renderer}"),
+                None if renderer.is_empty() => "GPU: detecting…".to_string(),
+                None => format!("Renderer: {renderer} — CPU / software fallback if no card is found"),
+            };
+            ui.label(RichText::new(badge).strong().size(13.0).color(Color32::from_rgb(120, 220, 160)));
+            ui.label(RichText::new(format!("This window is drawn by: {}", if renderer.is_empty() { "…" } else { &renderer })).size(12.0));
             match &self.gpu.probes {
                 None => {
                     ui.horizontal(|ui| {

@@ -5,6 +5,12 @@ fn main() {
     println!("cargo:rerun-if-changed=src");
     #[cfg(windows)]
     free_locked_exe();
+    // Hybrid laptops (NVIDIA Optimus / AMD PowerXpress): these two exported values tell the graphics
+    // driver to run ActionCraft on the discrete GPU instead of the integrated one.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/EXPORT:NvOptimusEnablement");
+        println!("cargo:rustc-link-arg-bins=/EXPORT:AmdPowerXpressRequestHighPerformance");
+    }
     #[cfg(windows)]
     {
         let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();

@@ -1113,7 +1113,7 @@ pub fn system_ram_gb() -> Option<f32> {
         c.creation_flags(0x0800_0000);
         let out = c.output().ok()?;
         let bytes: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
-        return Some((bytes / 1073741824.0) as f32);
+        Some((bytes / 1073741824.0) as f32)
     }
     #[cfg(target_os = "macos")]
     {

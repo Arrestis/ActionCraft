@@ -1075,7 +1075,7 @@ fn paint_glyph(p: &Painter, g: Rect, id: ToolId, tint: Color32) {
             arrow((21.2, 2.8), (1.0, -1.0), 5.2, 1.8);
         }
         ToolId::DrawCut => {
-            let (dx, dy) = (0.7071_f32, -0.7071_f32);
+            let (dx, dy) = (std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2);
             let (nx, ny) = (1.55_f32, 1.55_f32);
             let tip = (4.0, 19.8);
             let a1 = (tip.0 + dx * 4.6, tip.1 + dy * 4.6);

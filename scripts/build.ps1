@@ -35,7 +35,7 @@ New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 
 Write-Host "==> Building ActionCraft $Version for $Target"
 rustup target add $Target | Out-Null
-cargo build --release --locked --target $Target
+cargo build --release --locked --features manifold --target $Target
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }

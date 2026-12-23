@@ -9,7 +9,7 @@ pub enum Material {
     Filament,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PrintSettings {
     pub clearance_min: f32,
     pub clearance_max: f32,
@@ -250,6 +250,10 @@ pub struct Config {
     /// Arrangement of the 3D-view icon toolbar (order, hidden icons, position), like a Photoshop toolbar.
     #[serde(default)]
     pub toolbar: crate::toolbar::ToolbarLayout,
+    /// Moving joint / cut pins: snap them into the limb after you let go (None = off, the pin stays
+    /// exactly where it was dropped), or Some(px) = may pull it at most that many screen pixels.
+    #[serde(default)]
+    pub pin_snap_px: Option<f32>,
 }
 
 pub fn config_path() -> PathBuf {

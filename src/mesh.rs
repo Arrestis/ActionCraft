@@ -75,15 +75,23 @@ impl Part {
     }
 
     pub fn bounds(&self) -> (V3, V3) {
-        let mut lo = [f32::MAX; 3];
-        let mut hi = [f32::MIN; 3];
-        for p in &self.positions {
+        let fold = |(mut lo, mut hi): (V3, V3), p: &V3| {
             for k in 0..3 {
                 lo[k] = lo[k].min(p[k]);
                 hi[k] = hi[k].max(p[k]);
             }
+            (lo, hi)
+        };
+        let empty = ([f32::MAX; 3], [f32::MIN; 3]);
+        if self.positions.len() < 100_000 {
+            return self.positions.iter().fold(empty, fold);
         }
-        (lo, hi)
+        // big parts: all cores (this is asked for many times a frame on multi-million-point meshes)
+        use rayon::prelude::*;
+        self.positions.par_chunks(32_768).map(|c| c.iter().fold(empty, fold)).reduce(
+            || empty,
+            |a, b| ([a.0[0].min(b.0[0]), a.0[1].min(b.0[1]), a.0[2].min(b.0[2])], [a.1[0].max(b.1[0]), a.1[1].max(b.1[1]), a.1[2].max(b.1[2])]),
+        )
     }
 
     pub fn centroid(&self) -> V3 {
@@ -147,40 +155,91 @@ impl Part {
     pub fn weld(&mut self, eps: f32) {
         // grid hash that also looks in the neighbouring cells, so two points a hair apart on either
         // side of a cell boundary still merge
+        //
+        // Same result as merging the points one by one in file order (each point joins the first
+        // earlier kept point within `eps`, searching the neighbour cells in a fixed order), but the
+        // work runs on every CPU core: cells are found by sorting instead of hashing, and only the
+        // few points that have a close earlier neighbour need the one-by-one pass.
+        use rayon::prelude::*;
         let eps = eps.max(1e-6);
         let inv = 1.0 / eps;
-        let mut map: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
-        let mut remap = Vec::with_capacity(self.positions.len());
-        let mut out: Vec<V3> = Vec::new();
-        for p in &self.positions {
-            let key = [(p[0] * inv).floor() as i64, (p[1] * inv).floor() as i64, (p[2] * inv).floor() as i64];
-            let mut found = None;
-            'search: for dx in -1..=1 {
-                for dy in -1..=1 {
-                    for dz in -1..=1 {
-                        if let Some(list) = map.get(&[key[0] + dx, key[1] + dy, key[2] + dz]) {
-                            for &i in list {
-                                if length(sub(out[i as usize], *p)) <= eps {
-                                    found = Some(i);
-                                    break 'search;
-                                }
-                            }
-                        }
+        let n = self.positions.len();
+        if n == 0 {
+            return;
+        }
+        let pos = &self.positions;
+        let cell = |p: &V3| [(p[0] * inv).floor() as i64, (p[1] * inv).floor() as i64, (p[2] * inv).floor() as i64];
+        let keys: Vec<[i64; 3]> = pos.par_iter().map(cell).collect();
+        let mut sorted: Vec<u32> = (0..n as u32).collect();
+        sorted.par_sort_unstable_by(|&a, &b| keys[a as usize].cmp(&keys[b as usize]).then(a.cmp(&b)));
+        // all points of one cell, in index order
+        let cell_range = |k: [i64; 3]| -> &[u32] {
+            let lo = sorted.partition_point(|&i| keys[i as usize] < k);
+            let hi = lo + sorted[lo..].partition_point(|&i| keys[i as usize] == k);
+            &sorted[lo..hi]
+        };
+        const NB: [[i64; 3]; 27] = {
+            let mut o = [[0i64; 3]; 27];
+            let mut i = 0;
+            let mut dx = -1;
+            while dx <= 1 {
+                let mut dy = -1;
+                while dy <= 1 {
+                    let mut dz = -1;
+                    while dz <= 1 {
+                        o[i] = [dx, dy, dz];
+                        i += 1;
+                        dz += 1;
+                    }
+                    dy += 1;
+                }
+                dx += 1;
+            }
+            o
+        };
+        // which points have any earlier point within eps (only those can be merged)
+        let close: Vec<bool> = (0..n)
+            .into_par_iter()
+            .map(|i| {
+                let k = keys[i];
+                NB.iter().any(|d| cell_range([k[0] + d[0], k[1] + d[1], k[2] + d[2]]).iter().take_while(|&&j| (j as usize) < i).any(|&j| length(sub(pos[j as usize], pos[i])) <= eps))
+            })
+            .collect();
+        // target[i] = the original index of the kept point i merges into (i itself if it's kept)
+        let mut target: Vec<u32> = (0..n as u32).collect();
+        let mut kept = vec![true; n];
+        for i in 0..n {
+            if !close[i] {
+                continue;
+            }
+            let k = keys[i];
+            'search: for d in NB.iter() {
+                for &j in cell_range([k[0] + d[0], k[1] + d[1], k[2] + d[2]]) {
+                    if j as usize >= i {
+                        break;
+                    }
+                    if kept[j as usize] && length(sub(pos[j as usize], pos[i])) <= eps {
+                        target[i] = j;
+                        kept[i] = false;
+                        break 'search;
                     }
                 }
             }
-            let idx = found.unwrap_or_else(|| {
-                out.push(*p);
-                let i = (out.len() - 1) as u32;
-                map.entry(key).or_default().push(i);
-                i
-            });
-            remap.push(idx);
         }
+        // new index of every kept point, in order
+        let mut new_index = vec![0u32; n];
+        let mut out: Vec<V3> = Vec::with_capacity(n);
+        for i in 0..n {
+            if kept[i] {
+                new_index[i] = out.len() as u32;
+                out.push(pos[i]);
+            }
+        }
+        let remap: Vec<u32> = (0..n).into_par_iter().map(|i| new_index[target[i] as usize]).collect();
         self.positions = out;
         self.tris = self
             .tris
-            .iter()
+            .par_iter()
             .map(|t| [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]])
             .filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2])
             .collect();
@@ -194,14 +253,16 @@ impl Part {
             k.sort_unstable();
             k
         };
-        let mut count: HashMap<[u32; 3], u32> = HashMap::new();
-        for t in &self.tris {
-            *count.entry(key(t)).or_insert(0) += 1;
-        }
-        if count.values().all(|&c| c < 2) {
+        // sort the sorted-corner keys on all cores; any key seen twice is a twin
+        use rayon::prelude::*;
+        let mut keys: Vec<[u32; 3]> = self.tris.par_iter().map(key).collect();
+        keys.par_sort_unstable();
+        let twins: std::collections::HashSet<[u32; 3]> = keys.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0]).collect();
+        if twins.is_empty() {
             return;
         }
-        self.tris.retain(|t| count.get(&key(t)).copied().unwrap_or(0) < 2);
+        let tris = std::mem::take(&mut self.tris);
+        self.tris = tris.into_par_iter().filter(|t| !twins.contains(&key(t))).collect();
     }
 
     /// Subdivide, then relax only the curved areas (Taubin smoothing, which doesn't shrink),
@@ -738,16 +799,18 @@ pub fn file_stem(path: &Path) -> String {
 /// Split `part` by the plane (point, normal). Returns (below, above) or None if
 /// the plane misses the part. Cut faces are capped so both halves stay closed.
 pub fn cut_part(part: &Part, point: V3, normal: V3) -> Option<(Part, Part)> {
+    use rayon::prelude::*;
     let n = normalize(normal);
-    let d: Vec<f32> = part.positions.iter().map(|p| dot(sub(*p, point), n)).collect();
-    let has_neg = d.iter().any(|&x| x < -1e-5);
-    let has_pos = d.iter().any(|&x| x > 1e-5);
+    let d: Vec<f32> = part.positions.par_iter().map(|p| dot(sub(*p, point), n)).collect();
+    let has_neg = d.par_iter().any(|&x| x < -1e-5);
+    let has_pos = d.par_iter().any(|&x| x > 1e-5);
     if !(has_neg && has_pos) {
         return None;
     }
     let mut halves = [Part::new(&format!("{} (lower)", part.name), part.color), Part::new(&format!("{} (upper)", part.name), part.color)];
-    // vertex maps per side and shared edge intersection points
-    let mut vmap: [HashMap<u32, u32>; 2] = [HashMap::new(), HashMap::new()];
+    // vertex maps per side (flat arrays: much faster than hashing millions of vertices) and shared
+    // edge intersection points
+    let mut vmap: [DenseMap; 2] = [DenseMap::new(part.positions.len()), DenseMap::new(part.positions.len())];
     let mut emap: [HashMap<(u32, u32), u32>; 2] = [HashMap::new(), HashMap::new()];
     let mut segments: Vec<(V3, V3)> = Vec::new();
     let side_of = |i: u32| if d[i as usize] >= 0.0 { 1usize } else { 0usize };
@@ -861,6 +924,25 @@ enum VertKey {
     Orig(u32),
     Edge(u32, u32, V3),
 }
+
+/// A vertex-index map backed by a flat array (`u32::MAX` = not mapped yet), with the same
+/// `entry(..).or_insert_with(..)` shape as the HashMap it replaces.
+pub struct DenseMap(Vec<u32>);
+
+pub struct DenseEntry<'a>(&'a mut u32);
+
+impl DenseMap {
+    pub fn new(n: usize) -> Self { DenseMap(vec![u32::MAX; n]) }
+    pub fn entry(&mut self, k: u32) -> DenseEntry<'_> { DenseEntry(&mut self.0[k as usize]) }
+}
+
+impl<'a> DenseEntry<'a> {
+    pub fn or_insert_with(self, f: impl FnOnce() -> u32) -> &'a mut u32 {
+        if *self.0 == u32::MAX {
+            *self.0 = f();
+        }
+        self.0
+    }}
 
 pub fn chain_loops(segs: &[(V3, V3)]) -> Vec<Vec<V3>> {
     let key = |p: V3| [(p[0] * 1e4).round() as i64, (p[1] * 1e4).round() as i64, (p[2] * 1e4).round() as i64];

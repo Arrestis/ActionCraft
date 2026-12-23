@@ -2,7 +2,7 @@
 # Arch Linux PKGBUILD template (builds from the tagged source on GitHub).
 # The release workflow fills in pkgver; to build locally:  makepkg -si
 pkgname=actioncraft
-pkgver=0.16.0
+pkgver=0.19.0
 pkgrel=1
 pkgdesc="Turn reference pictures into articulated, print-ready 5.5-inch (140 mm) action figures"
 arch=('x86_64' 'aarch64')
@@ -10,7 +10,7 @@ url="https://github.com/Arrestis/ActionCraft"
 license=('GPL-3.0-or-later')
 # the window libraries are loaded at run time (dlopen), so they are listed by hand
 depends=('libxkbcommon' 'libxkbcommon-x11' 'libglvnd' 'wayland' 'libx11' 'libxcursor' 'libxrandr' 'libxi' 'hicolor-icon-theme')
-optdepends=('blender: background mesh engine for import, joints, remesh and export'
+optdepends=('blender: optional fallback / export helper (cuts and checks run in-process)'
             'xdg-desktop-portal: open/save file dialogs')
 makedepends=('cargo')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Arrestis/ActionCraft/archive/refs/tags/v$pkgver.tar.gz")

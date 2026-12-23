@@ -334,10 +334,11 @@ pub fn local_patch(part: &Part, c: V3, r: f32) -> Part {
     let mut out = Part::new(&part.name, part.color);
     let mut map: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
     let near = |p: V3| (0..3).all(|k| (p[k] - c[k]).abs() <= r);
-    for t in &part.tris {
-        if !t.iter().any(|&i| near(part.positions[i as usize])) {
-            continue;
-        }
+    // the box test over every triangle runs on all cores; the (much smaller) patch is then rebuilt
+    // in the original triangle order, so the result is identical to the one-core version
+    use rayon::prelude::*;
+    let hits: Vec<[u32; 3]> = part.tris.par_iter().filter(|t| t.iter().any(|&i| near(part.positions[i as usize]))).copied().collect();
+    for t in &hits {
         let mut nt = [0u32; 3];
         for k in 0..3 {
             let len = map.len() as u32;
@@ -437,7 +438,10 @@ pub fn auto_detect(model: &Model, preset: OutfitPreset) -> Result<AutoSeg, Strin
 
 /// Same, with an explicit pose mode (`Auto`, `T-Pose / A-Pose`, `Arms Down by Side`).
 pub fn auto_detect_with_pose(model: &Model, preset: OutfitPreset, pose: crate::anatomy::PoseMode) -> Result<AutoSeg, String> {
+    let tt = std::time::Instant::now();
     let orientation = study_orientation(model);
+    crate::app::time_log("autoseg: orientation", tt);
+    let tt = std::time::Instant::now();
     if orientation.up_axis != 1 {
         return Err("The figure is lying down. Use 'Stand upright' (or Resize & Orient) first.".into());
     }
@@ -452,6 +456,8 @@ pub fn auto_detect_with_pose(model: &Model, preset: OutfitPreset, pose: crate::a
         }
         Err(e) => return Err(e),
     };
+    crate::app::time_log("autoseg: geometric scan", tt);
+    let tt = std::time::Instant::now();
     // ---- pass 2: extremities, traced from the torso core along each limb
     let pts = sample_points(model, 120_000);
     let mut extremities: Vec<(&'static str, V3)> = Vec::new();
@@ -506,6 +512,8 @@ pub fn auto_detect_with_pose(model: &Model, preset: OutfitPreset, pose: crate::a
             }
         }
     }
+    crate::app::time_log("autoseg: extremities + wrists", tt);
+    let tt = std::time::Instant::now();
     // ---- pass 3: landmark + pinch fusion
     let w = preset.landmark_weight();
     let cb = preset.centre_bias();
@@ -547,8 +555,11 @@ pub fn auto_detect_with_pose(model: &Model, preset: OutfitPreset, pose: crate::a
         let (w_lo, w_hi) = (lm.window.0 - slack, lm.window.1 + slack);
         let w_mid = (lm.window.0 + lm.window.1) * 0.5;
         let a0 = section_at(&patch, s.point, n).map(|x| x.0).filter(|a| *a > 1e-6);
-        let mut best = (f32::MAX, 0.0f32);
-        for k in 0..=16 {
+        // the 17 trial cross-sections are independent: slice them on all cores, then pick the best
+        // in the same order as before (first lowest score wins)
+        let scored: Vec<(f32, f32)> = {
+            use rayon::prelude::*;
+            (0..=16).into_par_iter().map(|k| {
             let off = reach * (k as f32 / 8.0 - 1.0);
             let f = f_seed + off / len;
             let outside = if f < w_lo {
@@ -566,6 +577,11 @@ pub fn auto_detect_with_pose(model: &Model, preset: OutfitPreset, pose: crate::a
                 None => 1.0,
             };
             let score = w * canon + (1.0 - w) * pinch + 0.15 * off.abs() / reach;
+            (score, off)
+            }).collect()
+        };
+        let mut best = (f32::MAX, 0.0f32);
+        for (score, off) in scored {
             if score < best.0 {
                 best = (score, off);
             }
@@ -674,8 +690,8 @@ pub fn auto_detect_with_pose(model: &Model, preset: OutfitPreset, pose: crate::a
         for s in sugg.iter_mut().filter(|s| matches!(s.region, Region::Waist | Region::Hip)) {
             s.cavity = true;
         }
-        cavities = vec!["Torso", "Pelvis"];
-        notes.push("Torso and pelvis are suggested as front/back clamshell cavities, so armour plates aren't sliced through.".into());
+        cavities = vec!["Torso"];
+        notes.push("The torso is suggested as the front/back clamshell, so armour plates aren't sliced through.".into());
     }
     // ---- proportion check
     let neck_y = get(&sugg, Region::Neck, 0).map(|p| p[1]).unwrap_or(lo[1] + 0.86 * h);
@@ -687,13 +703,15 @@ pub fn auto_detect_with_pose(model: &Model, preset: OutfitPreset, pose: crate::a
         notes.push(format!("The outline is only {:.0}% mirror-symmetric (a turned head or a pose): check left and right before cutting.", orientation.sym_score * 100.0));
     }
     // ---- pass 4: preview rings at every cut
+    use rayon::prelude::*;
     let rings = sugg
-        .iter()
+        .par_iter()
         .map(|s| {
             let (p, n) = s.cut_plane();
             crate::scan_ui::find_target(model, p, s.diameter.max(4.0)).and_then(|ti| section_at(&model.parts[ti], p, n)).map(|x| x.2).unwrap_or_default()
         })
         .collect();
+    crate::app::time_log("autoseg: fusion + rest", tt);
     Ok(AutoSeg { preset, suggestions: sugg, rings, extremities, orientation, table, notes, cavities, pose, heads })
 }
 
@@ -774,7 +792,7 @@ mod tests {
         println!("armored neck at {:?}, pocket {} mm; notes {:?}", n.point, n.garment_depth, arm.notes);
         // the collar (114–117 mm) stays whole on the torso: a recessed pocket, or a neck cut that clears it
         assert!((n.garment_depth > 0.0 && !n.garment_on_child) || n.point[1] >= 117.0, "{:?} {:?}", n.point, arm.notes);
-        assert_eq!(arm.cavities, vec!["Torso", "Pelvis"]);
+        assert_eq!(arm.cavities, vec!["Torso"]);
     }
 
     #[test]

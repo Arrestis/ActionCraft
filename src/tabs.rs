@@ -439,7 +439,10 @@ impl App {
         } else {
             ui.label(RichText::new("✔ No parts bump into each other.").color(OK));
         }
+        self.stances_ui(ui);
+        self.joint_preview_ui(ui);
 
+        let settings_before = (self.resin.clone(), self.filament.clone());
         section(ui, "Print profile");
         match self.material {
             Material::Resin => {
@@ -495,6 +498,15 @@ impl App {
         });
 
         self.pins_ui(ui);
+        // clearance / print-profile edits go on the Undo stack (one step per edit, not per frame)
+        thread_local!(static EDITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        let changed = (self.resin.clone(), self.filament.clone()) != settings_before;
+        let editing = EDITING.with(|e| e.get());
+        if changed && !editing {
+            self.snapshot_edit_with_settings(settings_before.0.clone(), settings_before.1.clone());
+        }
+        let still = changed || (ui.ctx().input(|i| i.pointer.any_down()) && editing);
+        EDITING.with(|e| e.set(still));
         self.clamshell_ui(ui);
 
         if self.material == Material::Resin {

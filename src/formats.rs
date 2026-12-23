@@ -383,7 +383,7 @@ mod tests {
         let idx: [u16; 6] = [0, 1, 2, 0, 2, 3];
         let mut bin: Vec<u8> = pos.iter().flat_map(|f| f.to_le_bytes()).collect();
         bin.extend(idx.iter().flat_map(|i| i.to_le_bytes()));
-        while bin.len() % 4 != 0 {
+        while !bin.len().is_multiple_of(4) {
             bin.push(0);
         }
         let json = serde_json::json!({
@@ -395,7 +395,7 @@ mod tests {
             "accessors": [{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3"}, {"bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR"}]
         });
         let mut js = serde_json::to_vec(&json).unwrap();
-        while js.len() % 4 != 0 {
+        while !js.len().is_multiple_of(4) {
             js.push(b' ');
         }
         let mut glb = Vec::new();
@@ -482,7 +482,7 @@ pub fn save_glb(parts: &[&Part], path: &Path) -> Result<(), String> {
     while js.len() % 4 != 0 {
         js.push(b' ');
     }
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     let mut out = Vec::with_capacity(28 + js.len() + bin.len());

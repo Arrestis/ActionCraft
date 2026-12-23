@@ -36,6 +36,12 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
+# Native engine note: cuts, manifold checks and wall-margin scans run in-process in Rust
+# (BVH + rayon), so the default `cargo build --locked` below needs neither Blender nor a C++
+# toolchain. The optional `manifold` feature compiles manifold3d's C++17 kernel; every
+# GitHub-hosted runner already ships CMake and a C++ compiler, so no extra install step is
+# needed — add `--features manifold` to the Build step to enable it. `parry3d` and `wgpu`
+# are pure-Rust and can be enabled the same way.
 jobs:
   prepare:
     name: Prepare release
@@ -117,7 +123,7 @@ jobs:
       # the MSVC C runtime is linked statically (.cargo/config.toml): no Visual C++ redistributable
       # needed; build.rs embeds assets/icon.ico into the .exe
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --locked --features manifold --target ${{ matrix.target }}
       - name: Package the .zip
         shell: pwsh
         run: |
@@ -193,8 +199,8 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          cargo build --release --locked --target x86_64-apple-darwin
-          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --features manifold --target x86_64-apple-darwin
+          cargo build --release --locked --features manifold --target aarch64-apple-darwin
       - name: Merge into a universal binary and verify both slices
         run: |
           set -euo pipefail
@@ -324,7 +330,7 @@ jobs:
 
       - name: Build
         run: |
-          cargo build --release --locked --target "$TARGET"
+          cargo build --release --locked --features manifold --target "$TARGET"
           # cargo-deb / cargo-generate-rpm read the binary from target/release (Cargo.toml metadata)
           mkdir -p target/release
           cp "target/$TARGET/release/actioncraft" target/release/actioncraft

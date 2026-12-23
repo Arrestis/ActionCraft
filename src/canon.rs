@@ -891,6 +891,29 @@ pub fn guard_suggestions(
     notes
 }
 
+/// The humanoid torso rule (Cut Checkpoints): on a humanoid, no cut may cross the torso except
+/// the neck and the waist. A Diaphragm / Ab Crunch checkpoint — even a hand-ticked one — is muted
+/// and turned off while the rule is on. Returns one note per blocked checkpoint.
+pub fn enforce_humanoid_torso_rule(sugg: &mut [Suggestion]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for s in sugg.iter_mut() {
+        if s.parts.is_some() {
+            continue; // a joint between already-separated parts, not a torso cut plane
+        }
+        if s.region == Region::Diaphragm
+            && (!s.cut_removed || s.enabled) {
+                s.cut_removed = true;
+                s.enabled = false;
+                s.locked = false;
+                notes.push(format!(
+                    "{}: BLOCKED — the humanoid rule allows a cut across the torso only at the neck and the waist (the Ab Crunch is off)",
+                    s.name()
+                ));
+            }
+    }
+    notes
+}
+
 /// Guard every pending cut plane. Flat horizontal cuts in the shoulder zone (78–85%) are blocked
 /// and, for a locked torso, turned off; when a torso split is enabled they snap to the valid
 /// Diaphragm (64%) or Beltline (59%) boundary. Explicit torso cuts outside their valid boundary snap
@@ -1050,7 +1073,7 @@ mod tests {
     fn davinci_table_matches_the_requested_landmarks_and_presets() {
         let t = table(CanonPreset::ClassicalAdult);
         assert_eq!(t.len(), 10);
-        let get = |lm: DaVinciLandmark| t.iter().find(|l| l.landmark == Some(lm)).unwrap().clone();
+        let get = |lm: DaVinciLandmark| *t.iter().find(|l| l.landmark == Some(lm)).unwrap();
         assert_eq!((get(DaVinciLandmark::HeadTop).lo, get(DaVinciLandmark::HeadTop).hi), (1.0, 1.0));
         assert_eq!((get(DaVinciLandmark::ChinNeck).lo, get(DaVinciLandmark::ChinNeck).hi), (0.86, 0.875));
         assert_eq!((get(DaVinciLandmark::ShoulderPivot).lo, get(DaVinciLandmark::ShoulderPivot).hi), (0.81, 0.83));
@@ -1195,7 +1218,7 @@ mod tests {
         let mut v = vec![a, inside.clone(), locked.clone()];
         let notes = blend(&mut v, lo, hi, CanonPreset::ClassicalAdult);
         let f = v[0].point[1] / 140.0;
-        assert!(f < 0.40 && f >= 0.29, "knee pulled down towards 29%: {f}");
+        assert!((0.29..0.40).contains(&f), "knee pulled down towards 29%: {f}");
         assert_eq!(v[1].point[1], inside.point[1], "a joint inside its window keeps its height");
         assert_eq!(v[2].point, locked.point, "hand-placed joints are never moved");
         assert_eq!(notes.len(), 1);
@@ -1214,5 +1237,25 @@ mod tests {
         let _ = sync_torso_suggestions(&mut v, lo, hi, CanonPreset::ClassicalAdult, TorsoSplit::Beltline);
         assert_eq!(v[0].region, Region::Waist);
         assert!((v[0].point[1] - 0.59 * 140.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn humanoid_torso_rule_blocks_the_ab_crunch_but_keeps_neck_and_waist() {
+        let (lo, hi) = bounds();
+        // a hand-ticked Diaphragm / Ab Crunch checkpoint must be muted and turned off
+        let mut diaphragm = Suggestion::new(Region::Diaphragm, 0, [25.0, 0.64 * 140.0, 10.0], [0.0, -1.0, 0.0], 6.0, "test");
+        diaphragm.enabled = true;
+        diaphragm.locked = true;
+        let mut neck = Suggestion::new(Region::Neck, 0, [25.0, 0.86 * 140.0, 10.0], [0.0, -1.0, 0.0], 5.0, "test");
+        neck.enabled = true;
+        let mut waist = Suggestion::new(Region::Waist, 0, [25.0, 0.59 * 140.0, 10.0], [0.0, -1.0, 0.0], 6.0, "test");
+        waist.enabled = true;
+        let mut v = vec![diaphragm, neck, waist];
+        let notes = enforce_humanoid_torso_rule(&mut v);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(v[0].cut_removed && !v[0].enabled && !v[0].locked, "the Ab Crunch is blocked even when hand-ticked");
+        assert!(v[1].enabled && !v[1].cut_removed, "the neck is untouched");
+        assert!(v[2].enabled && !v[2].cut_removed, "the waist is untouched");
+        let _ = (lo, hi);
     }
 }

@@ -73,9 +73,9 @@ linux_blender_dir() {   # prints the extracted Blender folder for this machine, 
 
 build_target() {
   local t="$1"
-  echo "==> cargo build --release --target $t"
+  echo "==> cargo build --release --features manifold --target $t"
   rustup target add "$t" >/dev/null 2>&1 || true
-  cargo build --release --locked --target "$t"
+  cargo build --release --locked --features manifold --target "$t"
 }
 
 make_icns() {
@@ -115,8 +115,8 @@ linux_package() {
   local arch deb_arch
   arch="$(uname -m)"           # x86_64 | aarch64
   local name="ActionCraft-v$VERSION-linux-$arch"
-  echo "==> cargo build --release (native $arch)"
-  cargo build --release --locked
+  echo "==> cargo build --release --features manifold (native $arch)"
+  cargo build --release --locked --features manifold
   local bin="target/release/actioncraft"
 
   local bdir=""

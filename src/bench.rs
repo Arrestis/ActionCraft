@@ -25,7 +25,7 @@ pub fn run() {
     println!("CPU threads: {}", rayon::current_num_threads());
     let cam = Camera::default();
     let view = cam.view(eframe::egui::Rect::from_min_size(eframe::egui::pos2(0.0, 0.0), eframe::egui::vec2(1440.0, 900.0)));
-    let opt = DrawOptions { shading: Shading::Solid, explode: 0.0, selected: None, highlight: vec![], cut_plane: None, joint_marker: None, brush: None, ghosts: vec![], section: None, smooth: true, sheet: false, ghost: 0.0 };
+    let opt = DrawOptions { shading: Shading::Solid, explode: 0.0, selected: None, highlight: vec![], cut_plane: None, joint_marker: None, brush: None, ghosts: vec![], section: None, smooth: true, sheet: false, ghost: 0.0, gpu: None };
     // viewport frame preparation
     let t = Instant::now();
     let (old_tris, _, old_drawn) = render::prepare_frame(&view, &fig, &opt, false);

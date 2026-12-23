@@ -13,26 +13,46 @@ use eframe::egui::{self, Color32, Pos2, RichText, Shape, Stroke};
 const SEL: Color32 = Color32::WHITE;
 const MANUAL_COL: Color32 = Color32::from_rgb(255, 110, 70);
 
+/// Snap limit: a fitted joint may move at most `max_mm` from where it was dropped (its size and
+/// the rest of the fit are kept).
+pub fn limit_pull(dropped: &anatomy::Suggestion, fitted: &mut anatomy::Suggestion, max_mm: f32) {
+    let d = crate::mesh::sub(fitted.point, dropped.point);
+    let len = crate::mesh::length(d);
+    if len > max_mm {
+        fitted.point = if max_mm <= 1e-6 { dropped.point } else { crate::mesh::add(dropped.point, crate::mesh::scale(d, max_mm / len)) };
+    }
+}
+
 impl App {
     // ------------------------------------------------------------ mesh containment
 
     /// Zero-protrusion check + automatic inset / clamping for the given joints (all if None). Joints
     /// with the override ticked are only checked. Returns one note per joint that was changed.
     pub fn enforce_containment(&mut self, which: Option<Vec<usize>>) -> Vec<String> {
-        let Some(model) = self.model.clone() else { return vec![] };
-        let (min_wall, clearance, fs) = (self.settings().min_wall, self.settings().swivel, crate::scan_ui::fig_scale(&model));
+        let (min_wall, clearance) = (self.settings().min_wall, self.settings().swivel);
+        // borrow the model (never copy it) and check the joints side by side on all cores
+        let Some(model) = self.model.as_ref() else { return vec![] };
+        let fs = crate::scan_ui::fig_scale(model);
         let idx: Vec<usize> = which.unwrap_or_else(|| (0..self.suggestions.len()).collect());
+        use rayon::prelude::*;
+        let results: Vec<(usize, u64, anatomy::Containment, Option<String>)> = self
+            .suggestions
+            .par_iter_mut()
+            .enumerate()
+            .filter(|(i, s)| s.enabled && idx.contains(i))
+            .map(|(i, s)| {
+                let (c, msg) = anatomy::contain_joint(model, s, min_wall, clearance, fs);
+                (i, xform::contain_key(s), c, msg)
+            })
+            .collect();
         let mut notes = Vec::new();
+        // in the order asked for, as before
         for i in idx {
-            let Some(s) = self.suggestions.get_mut(i) else { continue };
-            if !s.enabled {
-                continue;
-            }
-            let (c, msg) = anatomy::contain_joint(&model, s, min_wall, clearance, fs);
-            let key = xform::contain_key(s);
-            self.contain_cache.insert(i, (key, c));
-            if let Some(m) = msg {
-                notes.push(m);
+            if let Some((_, key, c, msg)) = results.iter().find(|r| r.0 == i) {
+                self.contain_cache.insert(i, (*key, *c));
+                if let Some(m) = msg {
+                    notes.push(m.clone());
+                }
             }
         }
         notes
@@ -81,6 +101,38 @@ impl App {
         }
     }
 
+    /// Put back joints fitted inside the figure in the background (only if the joint wasn't moved
+    /// again meanwhile; a newer move starts its own fit).
+    pub fn poll_fit_jobs(&mut self) {
+        if self.fit_jobs.is_empty() {
+            return;
+        }
+        let min_wall = self.settings().min_wall;
+        let mut keep = Vec::new();
+        for rx in std::mem::take(&mut self.fit_jobs) {
+            match rx.try_recv() {
+                Ok((i, key, fitted, c, msg)) => {
+                    let Some(s) = self.suggestions.get_mut(i) else { continue };
+                    if xform::contain_key(s) != key {
+                        continue;
+                    }
+                    let over = s.contain_override;
+                    *s = fitted;
+                    let k = xform::contain_key(s);
+                    self.contain_cache.insert(i, (k, c));
+                    match msg {
+                        Some(n) if !over => self.warn(format!("Kept inside the figure: {n}")),
+                        _ if over && !c.ok(min_wall) => self.warn(format!("Override on: this joint is {:.2} mm from the outer wall (needs {min_wall:.1} mm){}", c.margin, if c.protrudes { " and breaks through" } else { "" })),
+                        _ => {}
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => keep.push(rx),
+                Err(_) => {}
+            }
+        }
+        self.fit_jobs = keep;
+    }
+
     /// Keep the live containment results current (quick rest-pose check, only for joints that moved).
     pub fn refresh_containment(&mut self) {
         if !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) || self.suggestions.is_empty() {
@@ -89,6 +141,44 @@ impl App {
         let Some(model) = &self.model else { return };
         let clearance = self.settings().swivel;
         self.contain_cache.retain(|i, _| *i < self.suggestions.len());
+        // big figures: check the moved joints on a background thread (all cores) and show the
+        // results when they arrive, so dragging or turning a joint never waits for the check
+        if model.tri_count() >= crate::scan_ui::BACKGROUND_SCAN_TRIS {
+            if let Some(rx) = &self.contain_job {
+                match rx.try_recv() {
+                    Ok(results) => {
+                        self.contain_job = None;
+                        for (i, k, c) in results {
+                            if i < self.suggestions.len() {
+                                self.contain_cache.insert(i, (k, c));
+                            }
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                    Err(_) => self.contain_job = None,
+                }
+            }
+            let stale: Vec<(usize, u64, anatomy::Suggestion)> = self
+                .suggestions
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (i, xform::contain_key(s), s))
+                .filter(|(i, k, _)| self.contain_cache.get(i).map(|c| c.0) != Some(*k))
+                .map(|(i, k, s)| (i, k, s.clone()))
+                .collect();
+            if stale.is_empty() {
+                return;
+            }
+            let Some(shared) = self.shared_model() else { return };
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                use rayon::prelude::*;
+                let out: Vec<(usize, u64, anatomy::Containment)> = stale.par_iter().map(|(i, k, s)| (*i, *k, anatomy::check_containment(&shared, s, clearance, false))).collect();
+                let _ = tx.send(out);
+            });
+            self.contain_job = Some(rx);
+            return;
+        }
         // at most a few joints per frame, so dragging stays smooth on big meshes
         let mut budget = 3;
         for (i, s) in self.suggestions.iter().enumerate() {
@@ -232,8 +322,8 @@ impl App {
                 }
             }
         }
-        if !resp.dragged() {
-            if self.xdrag.take().is_some() {
+        if !resp.dragged()
+            && self.xdrag.take().is_some() {
                 match self.sel_item {
                     Some(SelItem::Joint(i)) => {
                         self.after_joint_edit(i);
@@ -244,7 +334,6 @@ impl App {
                     _ => {}
                 }
             }
-        }
         if resp.clicked() {
             if let Some(p) = resp.interact_pointer_pos() {
                 if let Some(sel) = self.pick(&view, p) {
@@ -345,13 +434,105 @@ impl App {
     /// unless its override is on, pull it back inside the figure if it got too close to the skin.
     pub fn after_joint_edit(&mut self, i: usize) {
         let min_wall = self.settings().min_wall;
+        // Snap off: the pin stays exactly where it was dropped (the wall check still reports it)
+        let Some(snap_px) = self.config.pin_snap_px else {
+            self.contain_cache.remove(&i);
+            return;
+        };
+        // Snap on: the fit may pull the pin at most this far
+        let max_mm = (snap_px.max(0.0) * self.pin_mm_per_px).max(0.0);
+        // big figures: fit the joint inside the figure on a background thread, so letting go of a
+        // pin never stalls the window; the fitted joint is put back when it's ready
+        let big = self.model.as_ref().map(|m| m.tri_count() >= crate::scan_ui::BACKGROUND_SCAN_TRIS).unwrap_or(false);
+        if big {
+            let Some(s) = self.suggestions.get(i).cloned() else { return };
+            if !s.enabled {
+                return;
+            }
+            let Some(model) = self.shared_model() else { return };
+            let (clearance, key) = (self.settings().swivel, xform::contain_key(&s));
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let fs = crate::scan_ui::fig_scale(&model);
+                let mut fitted = s.clone();
+                let (c, msg) = anatomy::contain_joint(&model, &mut fitted, min_wall, clearance, fs);
+                limit_pull(&s, &mut fitted, max_mm);
+                let _ = tx.send((i, key, fitted, c, msg));
+            });
+            self.fit_jobs.push(rx);
+            return;
+        }
         let over = self.suggestions.get(i).map(|s| s.contain_override).unwrap_or(true);
+        let before = self.suggestions.get(i).cloned();
         let notes = self.enforce_containment(Some(vec![i]));
+        if let (Some(b), Some(s)) = (before, self.suggestions.get_mut(i)) {
+            limit_pull(&b, s, max_mm);
+        }
         let c = self.containment_of(i);
         match (notes.first(), c) {
             (Some(n), _) if !over => self.warn(format!("Kept inside the figure: {n}")),
             (_, Some(c)) if over && !c.ok(min_wall) => self.warn(format!("Override on: this joint is {:.2} mm from the outer wall (needs {min_wall:.1} mm){}", c.margin, if c.protrudes { " and breaks through" } else { "" })),
             _ => {}
+        }
+    }
+
+    /// Tick exactly the cut spots of a classic 5.5" figure. `classic`: head, arms at the shoulders,
+    /// elbows, legs at the leg openings and knees (hands stay on the forearms, the torso keeps the
+    /// briefs). Otherwise the simple one: head, arms, legs, and the lower legs at the sock tops.
+    pub fn apply_cut_preset(&mut self, classic: bool) {
+        if self.suggestions.is_empty() {
+            self.warn("Scan the figure first (Cut Checkpoints › Re-Scan Model), then pick a cut style.");
+            return;
+        }
+        self.snapshot_edit();
+        let has_boot = self.suggestions.iter().any(|s| s.region == anatomy::Region::Boot);
+        for s in self.suggestions.iter_mut() {
+            use anatomy::Region as R;
+            s.enabled = match s.region {
+                R::Neck | R::Shoulder | R::Hip => true,
+                R::Elbow => classic,
+                R::Knee => classic || !has_boot,
+                R::Boot => !classic,
+                _ => false,
+            };
+        }
+        let n = self.suggestions.iter().filter(|s| s.enabled).count();
+        self.good(if classic {
+            format!("Classic cut style: {n} spots ticked — head, shoulders, elbows, leg openings and knees. Hands stay on the forearms; the torso keeps the briefs.")
+        } else {
+            format!("Simple cut style: {n} spots ticked — head, shoulders, leg openings and the sock tops.")
+        });
+    }
+
+    /// The two cut-style buttons.
+    pub fn cut_style_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Cut style:").strong());
+        if ui.button("🧍 Classic 5.5\" (head · arms · elbows · legs · knees)").on_hover_text("Ticks only these cut spots, like a classic action figure").clicked() {
+            self.apply_cut_preset(true);
+        }
+        if ui.button("Simple (head · arms · legs · sock tops)").on_hover_text("Ticks only these cut spots").clicked() {
+            self.apply_cut_preset(false);
+        }
+    }
+
+    /// The Snap option for moving pins: off (the pin stays exactly where you drop it) or on, pulling
+    /// it into the limb by at most this many pixels.
+    pub fn pin_snap_ui(&mut self, ui: &mut egui::Ui) {
+        let before = self.config.pin_snap_px;
+        let mut on = before.is_some();
+        let mut px = before.unwrap_or(8.0);
+        ui.checkbox(&mut on, "🧲 Snap into limb").on_hover_text(
+            "Off: a pin stays exactly where you drop it — full control.\nOn: after you let go, the pin is fitted inside the limb, but moves at most the number of pixels set here.",
+        );
+        if on {
+            ui.add(egui::DragValue::new(&mut px).range(0.0..=200.0).speed(0.5).suffix(" px").max_decimals(0)).on_hover_text("How far (in screen pixels) snapping may pull a pin from where you dropped it");
+        } else {
+            ui.label(RichText::new("off — pins stay where you drop them").size(11.0).color(Color32::from_gray(150)));
+        }
+        let now = on.then_some(px.clamp(0.0, 200.0));
+        if now != before {
+            self.config.pin_snap_px = now;
+            self.save_config();
         }
     }
 

@@ -585,6 +585,7 @@ fn draft_preview(ui: &mut egui::Ui, d: &mut TemplateDraft) {
         smooth: true,
         sheet: false,
         ghost: 0.0,
+        gpu: Some(1),
     };
     render::draw_scene(&painter, &d.cam, rect, shown.as_ref(), &opts);
     if d.model.is_none() {

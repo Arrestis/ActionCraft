@@ -59,10 +59,119 @@ impl eframe::App for App {
                 None => "not OpenGL (wgpu)".into(),
             };
         }
+        if self.shot.is_some() {
+            // Automated screenshots should show the app, not whatever button the pointer happens to rest on.
+            ctx.input_mut(|i| {
+                i.pointer = Default::default();
+                i.raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_)));
+            });
+        }
         ctx.request_repaint();
+        let frame_t = std::time::Instant::now();
+        if let Some(p) = crate::app::STARTUP_OPEN.lock().unwrap().take() {
+            self.import_path(&p);
+        }
         self.poll_blender();
         self.poll_brain();
+        let t = std::time::Instant::now();
         self.poll_loading();
+        crate::app::time_log("finishing the import", t);
+        let t = std::time::Instant::now();
+        self.poll_scan();
+        crate::app::time_log("applying the scan", t);
+        let cutting = self.cut_job.is_some();
+        if let Some(x) = std::env::var("ACTIONCRAFT_EXPLODE").ok().and_then(|s| s.parse::<f32>().ok()) {
+            if self.is_separated() {
+                self.explode = x;
+            }
+        }
+        self.poll_auto_cut();
+        #[cfg(feature = "manifold")]
+        if cutting && self.cut_job.is_none() && std::env::var_os("ACTIONCRAFT_JOINT_TEST").is_some() {
+            // check: build the joints on every seam straight after the cut
+            if let Some(m) = &self.model {
+                let st = self.settings().clone();
+                let joints = crate::anatomy::seam_joints(m, st.min_wall, st.swivel, crate::scan_ui::fig_scale(m));
+                self.suggestions = joints.clone();
+                self.start_native_joints(joints);
+            }
+        }
+        let jointing = self.joint_job.is_some();
+        self.poll_joints();
+        if jointing && self.joint_job.is_none() {
+            if let Some(n) = std::env::var("ACTIONCRAFT_STANCE").ok().and_then(|s| s.parse::<usize>().ok()) {
+                self.set_stance(Some(n));
+            }
+        }
+        #[cfg(feature = "manifold")]
+        if cutting && self.cut_job.is_none() && std::env::var_os("ACTIONCRAFT_SHELL_TEST").is_some() {
+            // timing check: hollow and split the torso straight after the cut
+            self.tab = Tab::Test;
+            let names: Vec<String> = self.clam.chosen.iter().cloned().collect();
+            eprintln!("ActionCraft: clamshell parts chosen: {names:?}");
+            self.run_builtin_shells(names);
+        }
+        if cutting && self.cut_job.is_none() && std::env::var_os("ACTIONCRAFT_POSE_TEST").is_some() {
+            // timing check: bend a forearm and an upper arm, then check for collisions
+            self.tab = Tab::Test;
+            if let Some(m) = self.model.as_mut() {
+                for p in m.parts.iter_mut() {
+                    if p.name.starts_with("Forearm") {
+                        p.pose = [-70.0, 0.0, 0.0];
+                    } else if p.name.starts_with("Upper Arm") {
+                        p.pose = [-40.0, 0.0, 20.0];
+                    }
+                }
+            }
+            let t = std::time::Instant::now();
+            self.check_collisions();
+            crate::app::time_log("posing (window thread)", t);
+        }
+        self.poll_collisions();
+        self.poll_fit_jobs();
+        self.poll_shells();
+        self.poll_joints();
+        if self.model.is_some() && self.loading.is_none() && self.scan_job.is_none() && crate::app::STARTUP_OPEN.lock().map(|o| o.is_none()).unwrap_or(true) && crate::app::CUT_AFTER_OPEN.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.tab = Tab::Cut;
+            let t = std::time::Instant::now();
+            match std::env::var("ACTIONCRAFT_CUT_MODE").as_deref() {
+                // show the simple Cut page with the approved spots (nothing pressed)
+                Ok("page") => {}
+                // press the big red button
+                Ok("red") => {
+                    match std::env::var("ACTIONCRAFT_CUT_STYLE").as_deref() {
+                        Ok("classic") => self.apply_cut_preset(true),
+                        Ok("simple") => self.apply_cut_preset(false),
+                        _ => {}
+                    }
+                    if let Ok(names) = std::env::var("ACTIONCRAFT_UNTICK") {
+                        for s in self.suggestions.iter_mut() {
+                            if names.split(',').any(|n| n.trim() == s.name()) {
+                                s.enabled = false;
+                            }
+                        }
+                    }
+                    self.cut_approved_now()
+                }
+                // move a checkpoint pin like a mouse drag and let go (timing check)
+                Ok("drag") => {
+                    self.tab = Tab::Checkpoints;
+                    if !self.suggestions.is_empty() {
+                        self.snapshot_edit();
+                        self.suggestions[0].point[0] += 4.0;
+                        self.suggestions[0].point[1] -= 3.0;
+                        eprintln!("ActionCraft: pin 0 dropped at {:?}", self.suggestions[0].point);
+                        self.suggestions[0].locked = true;
+                        let t = std::time::Instant::now();
+                        self.after_joint_edit(0);
+                        crate::app::time_log("letting go of a moved pin (window thread)", t);
+                        eprintln!("ActionCraft: pin let go after {} ms on the window thread", t.elapsed().as_millis());
+                    }
+                }
+                _ => self.auto_cut_now(),
+            }
+            crate::app::time_log("cut (started)", t);
+        }
         self.poll_vision();
         self.poll_learning();
         if self.auto_cut_demo_pending {
@@ -115,7 +224,10 @@ impl eframe::App for App {
         }
         self.top_bar(ctx);
         self.status_bar(ctx);
-        if self.show_left {
+        // The Cut Checkpoints tab is full-window: it replaces the 3D viewport (and hides the side
+        // panels) so the two big Front & Side snapshots have room to breathe and zoom.
+        let checkpoints_full = self.tab == Tab::Checkpoints;
+        if self.show_left && !checkpoints_full {
             egui::SidePanel::left("tools").resizable(true).default_width(340.0).min_width(290.0).max_width(370.0).show(ctx, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     self.subpage_bar(ui);
@@ -124,6 +236,7 @@ impl eframe::App for App {
                             self.step1_presets(ui);
                             self.tab_pics(ui)
                         }
+                        Tab::Checkpoints => { /* full window in the central panel */ }
                         Tab::Sculpt => self.tab_sculpt(ui),
                         Tab::Cut => self.tab_separate(ui),
                         Tab::Joints => self.joint_step_ui(ui),
@@ -133,10 +246,16 @@ impl eframe::App for App {
                 });
             });
         }
-        if self.show_right {
+        if self.show_right && !checkpoints_full {
             egui::SidePanel::right("scene").resizable(true).default_width(255.0).min_width(225.0).show(ctx, |ui| self.scene_panel(ui));
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(18, 20, 26))).show(ctx, |ui| self.viewport(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(18, 20, 26))).show(ctx, |ui| {
+            if checkpoints_full {
+                self.tab_checkpoints(ui);
+            } else {
+                self.viewport(ui);
+            }
+        });
 
         self.brain_window(ctx);
         self.manual_window(ctx);
@@ -146,6 +265,24 @@ impl eframe::App for App {
         self.mouse_windows(ctx);
         self.steps_windows(ctx);
         self.about_window(ctx);
+        if std::env::var_os("ACTIONCRAFT_FRAME_STATS").is_some() {
+            // average time the program spends per frame, every 60 frames
+            thread_local!(static ACC: std::cell::Cell<(f64, u32)> = const { std::cell::Cell::new((0.0, 0)) });
+            ACC.with(|a| {
+                let (s, n) = a.get();
+                let (s, n) = (s + frame_t.elapsed().as_secs_f64() * 1000.0, n + 1);
+                if n == 60 {
+                    eprintln!("ActionCraft frame stats: {:.1} ms per frame on the {:?} page", s / 60.0, self.tab);
+                    a.set((0.0, 0));
+                } else {
+                    a.set((s, n));
+                }
+            });
+        }
+        if frame_t.elapsed().as_millis() >= 250 {
+            // a frame this slow freezes the window: say which one so it can be fixed
+            crate::app::time_log("one frame (window busy)", frame_t);
+        }
         self.handle_screenshot(ctx);
     }
 }
@@ -407,6 +544,12 @@ impl App {
         if let Some((name, t, _, _)) = &self.loading {
             work.insert(0, (format!("Loading {name} (full quality)"), t.elapsed().as_secs_f32(), None));
         }
+        if let Some(j) = &self.cut_job {
+            work.push((format!("Auto Cut: finding joints and cutting body parts (all {} CPU cores)", rayon::current_num_threads()), j.started.elapsed().as_secs_f32(), None));
+        }
+        if let Some((_, t, _)) = &self.scan_job {
+            work.push((format!("Scanning the anatomy for joints (all {} CPU cores)", rayon::current_num_threads()), t.elapsed().as_secs_f32(), None));
+        }
         if let Some(t) = &self.vision_task {
             work.push((format!("Local vision helper ({})", t.what), t.started.elapsed().as_secs_f32(), None));
         }
@@ -424,36 +567,55 @@ impl App {
         }
         egui::TopBottomPanel::bottom("status").exact_height(26.0).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                if let Some((what, secs, frac)) = work.first() {
-                    ui.spinner();
-                    let more = if work.len() > 1 { format!(" · +{} more", work.len() - 1) } else { String::new() };
-                    ui.label(RichText::new(format!("Working: {what} · {:.0} s{more}", secs)).color(Color32::from_rgb(255, 205, 120)).strong());
-                    let bar = match frac {
-                        Some(f) => egui::ProgressBar::new(*f).show_percentage(),
-                        None => egui::ProgressBar::new(((secs * 0.35).sin() * 0.5 + 0.5).clamp(0.05, 0.95)).animate(true),
-                    };
-                    ui.add_sized([150.0, 14.0], bar);
-                    let blender_busy = self.bridge.as_ref().map(|b| b.busy > 0).unwrap_or(false);
-                    if (blender_busy || self.steps.ai_task.is_some()) && ui.small_button("✖ Cancel").on_hover_text("Stop what's running now (the figure is left as it was)").clicked() {
-                        if let Some(b) = &self.bridge {
-                            b.cancel_current();
-                        }
-                        if let Some(t) = self.steps.ai_task.take() {
-                            t.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                            self.steps.ai_note = "AI request cancelled; the offline result is kept.".into();
-                        }
+                // Reserve the engine / GPU / licence badge on the right first, then fill the rest with
+                // the status message. The message is truncated instead of drawing over the badge.
+                let sel = crate::gpu::selected();
+                let gl = self.gpu.gl_renderer.clone();
+                let adapter = self
+                    .gpu
+                    .probes
+                    .as_ref()
+                    .and_then(|p| p.iter().find(|x| x.found && x.source.starts_with("NVIDIA driver")))
+                    .map(|p| p.detail.clone());
+                let gpu = match &sel {
+                    Some(s) => s.compact(),
+                    None if gl.is_empty() => "GPU: detecting…".to_string(),
+                    None => format!("GPU: {}", adapter.unwrap_or(gl)),
+                };
+                let badge = format!("Engine: {} | {gpu} | GPL-3.0 · v{}", crate::engine::engine_badge(), env!("CARGO_PKG_VERSION"));
+                let badge_tip = sel.as_ref().map(|s| s.tooltip());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.label(RichText::new(badge).color(Color32::from_rgb(120, 200, 160)).size(12.0));
+                    if let Some(tip) = badge_tip {
+                        r.on_hover_text(tip);
                     }
                     ui.separator();
-                }
-                if let Some((c, msg)) = self.log.last() {
-                    ui.label(RichText::new(msg).color(*c));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(concat!("GPL-3.0 · v", env!("CARGO_PKG_VERSION"))).color(Color32::from_gray(120)));
-                    if let Some(m) = &self.model {
-                        let (lo, hi) = m.bounds();
-                        ui.label(format!("{:.1} × {:.1} × {:.1} mm · {} triangles", hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], m.tri_count()));
-                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if let Some((what, secs, frac)) = work.first() {
+                            ui.spinner();
+                            let more = if work.len() > 1 { format!(" · +{} more", work.len() - 1) } else { String::new() };
+                            ui.label(RichText::new(format!("Working: {what} · {:.0} s{more}", secs)).color(Color32::from_rgb(255, 205, 120)).strong());
+                            let bar = match frac {
+                                Some(f) => egui::ProgressBar::new(*f).show_percentage(),
+                                None => egui::ProgressBar::new(((secs * 0.35).sin() * 0.5 + 0.5).clamp(0.05, 0.95)).animate(true),
+                            };
+                            ui.add_sized([150.0, 14.0], bar);
+                            let blender_busy = self.bridge.as_ref().map(|b| b.busy > 0).unwrap_or(false);
+                            if (blender_busy || self.steps.ai_task.is_some()) && ui.small_button("✖ Cancel").on_hover_text("Stop what's running now (the figure is left as it was)").clicked() {
+                                if let Some(b) = &self.bridge {
+                                    b.cancel_current();
+                                }
+                                if let Some(t) = self.steps.ai_task.take() {
+                                    t.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    self.steps.ai_note = "AI request cancelled; the offline result is kept.".into();
+                                }
+                            }
+                            ui.separator();
+                        }
+                        if let Some((c, msg)) = self.log.last() {
+                            ui.add(egui::Label::new(RichText::new(msg).color(*c).size(12.5)).truncate());
+                        }
+                    });
                 });
             });
         });
@@ -506,6 +668,19 @@ impl App {
             }
             if ui.small_button("Deselect").clicked() {
                 self.selected = None;
+            }
+        });
+        // One-click sample generators: instant test models for the viewport and the printer.
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Samples:").size(11.5).color(Color32::from_gray(160)));
+            if ui.small_button("👤 Test Figure").on_hover_text("One-click 140 mm (5.5 in) articulated test mannequin").clicked() {
+                self.new_test_figure();
+            }
+            if ui.small_button("🔧 Limb Block").on_hover_text("Two blocks with a peg and socket at the current print profile's gap").clicked() {
+                self.new_limb_block();
+            }
+            if ui.small_button("📏 Tolerance Strip").on_hover_text("Pegs and rings stepping through gaps, to calibrate your printer").clicked() {
+                self.new_tolerance_strip();
             }
         });
         // Scale / rotate lives in Step 2 and in this fold-out, so the Scene panel stays calm by default.
@@ -601,10 +776,49 @@ impl App {
             self.mouse.focus = crate::mouse_ui::DeleteFocus::Scene;
         }
         resp.context_menu(|ui| self.viewport_menu(ui));
-        if resp.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                self.cam.distance = (self.cam.distance * (1.0 - scroll * 0.0015)).clamp(20.0, 2000.0);
+        let mut user_moved = orbit || pan;
+        if resp.hovered() || resp.contains_pointer() {
+            // mouse wheel and pinch-to-zoom (trackpad pinch / two-finger touch / Ctrl+wheel)
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            if (pinch - 1.0).abs() > 1e-4 {
+                self.cam.distance = (self.cam.distance / pinch).clamp(5.0, 2000.0);
+                user_moved = true;
+            } else if scroll != 0.0 {
+                self.cam.distance = (self.cam.distance * (1.0 - scroll * 0.0015)).clamp(5.0, 2000.0);
+                user_moved = true;
+            }
+        }
+        // focus: a clicked joint (or a double-clicked limb) glides into the middle of the view; any
+        // orbit / pan / zoom by hand takes over at once, so nothing snaps back while editing
+        if ghost_clicked {
+            if let Some(crate::xform::SelItem::Joint(i)) | Some(crate::xform::SelItem::Cut(i)) = self.sel_item {
+                if let Some(s) = self.suggestions.get(i) {
+                    self.cam_goal = Some((s.point, (s.diameter * 9.0).clamp(30.0, 90.0)));
+                }
+            }
+        }
+        if resp.double_clicked() && !drawing {
+            if let (Some(pos), Some(model)) = (resp.interact_pointer_pos(), &self.model) {
+                let (o, d) = self.cam.view(rect).ray(pos);
+                if let Some((pi, _)) = mesh::raycast(model, o, d) {
+                    let xfs = render::part_transforms(model, self.explode);
+                    let (lo, hi) = model.parts[pi].bounds();
+                    let c = xfs[pi].apply(mesh::scale(mesh::add(lo, hi), 0.5));
+                    let size = mesh::length(mesh::sub(hi, lo));
+                    self.cam_goal = Some((c, (size * 1.6).clamp(30.0, 160.0)));
+                    self.selected = Some(pi);
+                }
+            }
+        }
+        if user_moved {
+            self.cam_goal = None;
+        }
+        if let Some((goal, dist)) = self.cam_goal {
+            let k = 0.22;
+            self.cam.target = mesh::add(self.cam.target, mesh::scale(mesh::sub(goal, self.cam.target), k));
+            self.cam.distance += (dist - self.cam.distance) * k;
+            if mesh::length(mesh::sub(goal, self.cam.target)) < 0.05 && (dist - self.cam.distance).abs() < 0.1 {
+                self.cam_goal = None;
             }
         }
         let view = self.cam.view(rect);
@@ -654,6 +868,8 @@ impl App {
                                     let (brush, r, s, inv, sym) = (self.brush, self.radius, self.strength * 0.35, self.invert, self.symmetry);
                                     if let Some(m) = self.model.as_mut() {
                                         mesh::sculpt_dab(m, pi, local, brush, r, s, inv, sym);
+                                        #[cfg(feature = "wgpu")]
+                                        crate::gpu_view::invalidate();
                                     }
                                 }
                             }
@@ -678,8 +894,8 @@ impl App {
         let painter = ui.painter_at(rect);
         let cut_plane = (self.tab == Tab::Cut && self.oneoff_open).then_some((self.cut_point, self.cut_normal));
         let joint_marker = if self.tab == Tab::Joints { self.selected.and_then(|s| self.joint_list().into_iter().find(|j| j.1 == s)).map(|j| j.2) } else { None };
-        let ghost = if matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) { self.steps.ghost } else { 0.0 };
-        let opts = DrawOptions { shading: self.shading, explode: self.explode, selected: self.selected, highlight: self.collisions.clone(), cut_plane, joint_marker, brush: self.brush_hover, ghosts: vec![], section: self.section_plane(), smooth: self.smooth_shading, sheet: false, ghost };
+        let ghost = if self.joint_preview && matches!(self.tab, Tab::Joints | Tab::Test | Tab::Check) { 0.65 } else if matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) { self.steps.ghost } else { 0.0 };
+        let opts = DrawOptions { shading: self.shading, explode: self.explode, selected: self.selected, highlight: self.collisions.clone(), cut_plane, joint_marker, brush: self.brush_hover, ghosts: vec![], section: self.section_plane(), smooth: self.smooth_shading, sheet: false, ghost, gpu: Some(0) };
         let drawn = if self.steps.backdrop {
             // backdrop + grid first, then the reference photo, then the model on top of it
             let bg = DrawOptions { ghosts: vec![], highlight: vec![], ..opts.clone() };
@@ -694,6 +910,7 @@ impl App {
             n
         };
         self.draw_joint_overlays(&painter, &view);
+        self.draw_joint_preview(&painter, &view);
         if !self.draw.active {
             self.draw_xform_overlays(&painter, &view);
         }
@@ -743,7 +960,7 @@ impl App {
     /// Asking egui_glow for a screenshot in that state panics inside `read_screen_rgba`, so restore
     /// and size the window first, and only ask for the picture once a real framebuffer exists.
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
-        let blender_busy = matches!(self.blender_state, BlenderState::Starting) || self.startup_check_pending || self.bridge.as_ref().map(|b| b.busy > 0).unwrap_or(false);
+        let blender_busy = matches!(self.blender_state, BlenderState::Starting) || self.startup_check_pending || self.loading.is_some() || self.scan_job.is_some() || self.cut_job.is_some() || self.shell_job.is_some() || self.joint_job.is_some() || self.collide_job.is_some() || self.collide_dirty.is_some() || crate::app::STARTUP_OPEN.lock().map(|o| o.is_some()).unwrap_or(false) || self.bridge.as_ref().map(|b| b.busy > 0).unwrap_or(false);
         let Some(shot) = self.shot.as_mut() else { return };
         shot.frames += 1;
         let waited = shot.started.elapsed().as_secs_f32();
@@ -760,7 +977,7 @@ impl App {
             }
             ctx.request_repaint();
         }
-        if !shot.requested && shot.frames >= 120 && sized && minimized != Some(true) && (!blender_busy || waited > 50.0) {
+        if !shot.requested && shot.frames >= 120 && sized && minimized != Some(true) && (!blender_busy || waited > std::env::var("ACTIONCRAFT_SHOT_WAIT").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(50.0)) {
             shot.requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
@@ -777,6 +994,19 @@ impl App {
                 ctx.request_repaint();
                 return;
             }
+            if std::env::var_os("ACTIONCRAFT_PRINT_PARTS").is_some() {
+                if let Some(m) = &self.model {
+                    for p in &m.parts {
+                        let (a, b) = p.bounds();
+                        eprintln!("ActionCraft part {:<16} x {:6.1}..{:6.1}  y {:6.1}..{:6.1}  {} tris", p.name, a[0], b[0], a[1], b[1], p.tris.len());
+                    }
+                }
+            }
+            if std::env::var("ACTIONCRAFT_CUT_MODE").as_deref() == Ok("drag") {
+                if let Some(s) = self.suggestions.first() {
+                    eprintln!("ActionCraft: pin 0 ({}) ends at {:?}", s.name(), s.point);
+                }
+            }
             let path = shot.path.clone();
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -790,7 +1020,7 @@ impl App {
         }
         // Finish before the 90-second watchdog used by automated checks, even if the window never
         // becomes drawable or a background job is still running.
-        if (shot.requested || !sized) && waited > 75.0 {
+        if (shot.requested || !sized) && waited > 25.0 + std::env::var("ACTIONCRAFT_SHOT_WAIT").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(50.0) {
             eprintln!("ActionCraft: screenshot timed out (window {}×{}, minimised {:?})", viewport_size.map(|s| s.x).unwrap_or(0.0), viewport_size.map(|s| s.y).unwrap_or(0.0), minimized);
             std::process::exit(2);
         }

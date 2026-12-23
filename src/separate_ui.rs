@@ -9,6 +9,7 @@ use crate::canon::{self, CanonPreset, TorsoSplit};
 use crate::mesh::*;
 use crate::ui::{big_button, section};
 use crate::xform::{CutPlane, CutRole};
+use crate::engine::boolean::BoxSpec;
 use eframe::egui::{self, Color32, RichText};
 
 /// Body-part names the auto-split gives the piece each anatomical cut takes off.
@@ -156,6 +157,597 @@ pub fn separate_model(model: &Model, planes: &[CutPlane]) -> (Model, Vec<String>
     (m, made, skipped)
 }
 
+/// A classic big red push button: a round glossy red dome on a dark bezel, brighter on hover, pushed
+/// in while pressed. Returns true when clicked.
+fn big_red_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
+    let r = 54.0;
+    let size = egui::vec2(ui.available_width(), 2.0 * r + 16.0);
+    let (rect, resp) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let c = rect.center();
+    let p = ui.painter();
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    // bezel and shadow
+    p.circle_filled(c + egui::vec2(0.0, 4.0), r + 9.0, Color32::from_black_alpha(110));
+    p.circle_filled(c, r + 9.0, Color32::from_rgb(38, 38, 42));
+    p.circle_stroke(c, r + 9.0, egui::Stroke::new(1.5_f32, Color32::from_gray(90)));
+    // the dome (sinks a little while pressed)
+    let dc = c + egui::vec2(0.0, if pressed { 3.0 } else { 0.0 });
+    let (rim, body) = if !enabled {
+        (Color32::from_rgb(90, 40, 40), Color32::from_rgb(120, 55, 55))
+    } else if pressed {
+        (Color32::from_rgb(120, 10, 10), Color32::from_rgb(170, 18, 18))
+    } else if hovered {
+        (Color32::from_rgb(170, 20, 20), Color32::from_rgb(240, 48, 40))
+    } else {
+        (Color32::from_rgb(150, 14, 14), Color32::from_rgb(214, 30, 28))
+    };
+    p.circle_filled(dc, r, rim);
+    p.circle_filled(dc + egui::vec2(0.0, -2.0), r - 5.0, body);
+    // glossy highlight
+    if !pressed {
+        p.add(egui::Shape::ellipse_filled(dc + egui::vec2(0.0, -r * 0.45), egui::vec2(r * 0.55, r * 0.26), Color32::from_white_alpha(if enabled { 70 } else { 30 })));
+    }
+    p.text(dc + egui::vec2(0.0, 4.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(if label.len() > 4 { 17.0 } else { 26.0 }), Color32::WHITE);
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.on_hover_text("Cut the figure at the approved locations").clicked()
+}
+
+struct CutJobInfo<'a> {
+    original: &'a Model,
+    started: std::time::Instant,
+}
+
+/// The approved Cut Checkpoints, cut as they are: one plane per approved spot (the neck gives the
+/// Neck and Head pieces), the same guided planes and torso guard as Auto Cut, nothing re-detected.
+/// How one exact cut is made.
+#[derive(Clone)]
+pub enum ExactKind {
+    /// across the whole body (neck, waist): the piece on the far side goes, within the plane's reach
+    Body,
+    /// a limb end (hand, foot): flat cut, only the piece at the pin goes
+    LimbFlat,
+    /// a limb: a box hugging the limb's own slice (u, v across it), `depth` long, only that piece goes
+    LimbBox { boxes: Vec<BoxSpec> },
+}
+
+pub fn compute_cut_approved(original: &Model, approved: Vec<Suggestion>, _canon_preset: CanonPreset, _torso_mode: TorsoSplit) -> AutoCutResult {
+    if approved.is_empty() {
+        return AutoCutResult::Failed("No approved cut locations: tick them in Cut Checkpoints first.".into());
+    }
+    let m = App::merged_one_piece(original);
+    let (lo, hi) = m.bounds();
+    let h = (hi[1] - lo[1]).max(1e-3);
+    let cx = (lo[0] + hi[0]) * 0.5;
+    let Some(part) = m.parts.iter().max_by_key(|p| p.tris.len()) else { return AutoCutResult::Failed("Nothing to cut.".into()) };
+    // exactly what was ticked, nothing else: one cut per ticked spot, body outwards (neck, shoulders,
+    // arms, torso, legs); no automatic guard moves, adds or blocks any of them
+    let mut order: Vec<&Suggestion> = approved.iter().collect();
+    order.sort_by_key(|s| (s.region.order(), -s.side));
+    let mut planes: Vec<(CutPlane, ExactKind)> = Vec::new();
+    let mut notes = Vec::new();
+    // each pin is planned on its own (on the uncut figure), so they're all worked out side by side
+    use rayon::prelude::*;
+    let planned: Vec<Result<(CutPlane, ExactKind), String>> = order.par_iter().map(|s| plan_exact_cut(s, &approved, part, h, cx)).collect();
+    for p in planned {
+        match p {
+            Ok(x) => planes.push(x),
+            Err(note) => notes.push(note),
+        }
+    }
+    let t = std::time::Instant::now();
+    let (sep, made, skipped) = separate_model_exact(&m, &planes);
+    crate::app::time_log("cut approved locations: separate_model", t);
+    if made.is_empty() {
+        return AutoCutResult::Failed("None of the approved cut locations passed through the model. Re-scan or move them in Cut Checkpoints.".into());
+    }
+    let manifold = sep.manifold_report();
+    AutoCutResult::Done(Box::new(AutoCutOut { model: sep, manifold, joints: approved, cavities: Vec::new(), skipped, guard_notes: notes, rotated: false }))
+}
+
+/// Plan one ticked spot's cut (see `ExactKind`), or say why it can't be cut.
+fn plan_exact_cut(s: &Suggestion, approved: &[Suggestion], part: &Part, h: f32, cx: f32) -> Result<(CutPlane, ExactKind), String> {
+    {
+        let lr = match s.side { 1 => " L", -1 => " R", _ => "" };
+        // the hip region stays with the torso (briefs); the leg comes off at the leg opening as the thigh
+        let name = match s.region {
+            Region::Hip => format!("Thigh{lr}"),
+            Region::Thigh => format!("Lower Thigh{lr}"),
+            Region::Boot => format!("Lower Leg{lr}"),
+            _ => piece_name(s.region, s.side).unwrap_or_else(|| if s.region == Region::Neck { "Head".to_string() } else { s.name() }),
+        };
+        let torso_cut = matches!(s.region, Region::Waist | Region::Diaphragm);
+        let reach = if s.cut_reach > 0.0 { s.cut_reach } else if torso_cut { 0.25 * h } else { (0.03 * h).clamp(2.0, 8.0).max(s.diameter * 0.8) };
+        let mut plane = CutPlane { name: name.clone(), point: s.point, normal: normalize(s.normal), hinge_deg: s.hinge_deg, reach, enabled: true, auto: false, role: CutRole::General };
+        if s.side == 0 || matches!(s.region, Region::Neck | Region::NeckBase | Region::Diaphragm | Region::Waist) {
+            return Ok((plane, ExactKind::Body));
+
+        }
+        // limbs: cut straight across the limb. The direction runs down the limb: the elbow's for the
+        // upper arm (shoulder / bicep), the knee's for the upper leg (hip / thigh), else the spot's own.
+        let along = |r: Region| approved.iter().find(|o| o.region == r && o.side == s.side).map(|o| normalize(o.normal));
+        let n = match s.region {
+            Region::Shoulder | Region::Bicep => along(Region::Elbow).unwrap_or([0.0, -1.0, 0.0]),
+            Region::Hip | Region::Thigh => along(Region::Knee).unwrap_or([0.0, -1.0, 0.0]),
+            _ => normalize(s.normal),
+        };
+        let n = if dot(n, n) < 0.5 { [0.0, -1.0, 0.0] } else { n };
+        // shoulders and hips sit where the limb still joins the body: walk down the limb until its
+        // slice is its own ring, clear of the body; other spots look only a few millimetres around
+        let scan = if matches!(s.region, Region::Shoulder | Region::Hip) { 0.25 * h } else { 0.04 * h };
+        let tr = std::time::Instant::now();
+        let leg = matches!(s.region, Region::Hip | Region::Thigh | Region::Knee | Region::Boot | Region::Ankle);
+        let scan = if s.region == Region::Bicep { 0.1 * h } else { scan };
+        // legs: first a ring the joint sits in; failing that the nearest leg-sized ring close by
+        let found = find_limb_ring(part, s.point, n, s.side, cx, h, scan, leg, 0.12 * h).or_else(|| if leg { find_limb_ring(part, s.point, n, s.side, cx, h, scan, false, 0.07 * h) } else { None });
+        crate::app::time_log(&format!("cut approved: finding the limb at {}", s.name()), tr);
+        match found {
+            // Character Options style shoulder: a near-vertical slice down the side of the chest at the
+            // armpit, so the whole shoulder ball goes with the arm and the torso keeps a flat socket face
+            Some((p, ring)) if s.region == Region::Shoulder => {
+                let side = s.side as f32;
+                let inner = ring.iter().map(|q| q[0] * side).fold(f32::MAX, f32::min) * side;
+                let a = [inner - 0.5 * side, p[1], p[2]];
+                // top leans in a little, like the reference figures
+                let nn = normalize([side, 0.075, 0.0]);
+                let v = normalize(cross(nn, [0.0, 0.0, 1.0]));
+                let v = if v[1] < 0.0 { scale(v, -1.0) } else { v };
+                let u = cross(v, nn);
+                plane.point = a;
+                plane.normal = nn;
+                let b = BoxSpec { origin: a, u, v, n: nn, ur: (-0.12 * h, 0.12 * h), vr: (-0.32 * h, 0.14 * h), depth: 0.22 * h };
+                Ok((plane, ExactKind::LimbBox { boxes: vec![b] }))
+            }
+            // leg opening: an angled slice from the crotch up and out to the hip (the briefs line), plus
+            // the whole leg below the crotch; the hip region stays with the torso
+            Some((p, ring)) if s.region == Region::Hip => {
+                let side = s.side as f32;
+                let crotch = ring.iter().copied().min_by(|a, b| (a[0] * side).partial_cmp(&(b[0] * side)).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(p);
+                let outer_x = ring.iter().map(|q| q[0] * side).fold(f32::MIN, f32::max) * side;
+                let c = [crotch[0], p[1], p[2]];
+                let o = [outer_x + 1.0 * side, p[1] + 0.085 * h, p[2]];
+                let d = normalize(sub(o, c));
+                let mut nn = [d[1], -d[0], 0.0];
+                if nn[1] > 0.0 {
+                    nn = scale(nn, -1.0);
+                }
+                let wedge_u = cross(d, nn);
+                let wedge = BoxSpec { origin: sub(c, scale(d, 1.0)), u: wedge_u, v: d, n: nn, ur: (-0.12 * h, 0.12 * h), vr: (0.0, length(sub(o, c)) + 0.06 * h), depth: 0.25 * h };
+                // the leg below: follow its slices down to the floor so the foot and toes are inside
+                let down = [0.0, -1.0, 0.0];
+                let (lu, lv) = across_axes(down);
+                let (mut u0, mut u1, mut v0, mut v1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                for q in &ring {
+                    let dd = sub(*q, p);
+                    u0 = u0.min(dot(dd, lu));
+                    u1 = u1.max(dot(dd, lu));
+                    v0 = v0.min(dot(dd, lv));
+                    v1 = v1.max(dot(dd, lv));
+                }
+                let (fu, fv, last) = follow_limb(part, p, down, lu, lv, s.side, cx, h, p[1] + 1.0, (u0, u1, v0, v1));
+                let m = 2.0;
+                let leg_box = BoxSpec { origin: p, u: lu, v: lv, n: down, ur: (fu.0 - m, fu.1 + m), vr: (fv.0 - m, fv.1 + m), depth: last + 3.0 };
+                plane.point = c;
+                plane.normal = nn;
+                Ok((plane, ExactKind::LimbBox { boxes: vec![wedge, leg_box] }))
+            }
+            Some((p, ring)) => {
+                plane.point = p;
+                plane.normal = n;
+                let lname = name.to_lowercase();
+                let end = lname.starts_with("hand") || lname.starts_with("foot") || matches!(s.region, Region::Wrist | Region::Ankle) || leg || s.region != Region::Shoulder;
+                if end {
+                    Ok((plane, ExactKind::LimbFlat))
+                } else {
+                    let (u, v) = across_axes(n);
+                    let (mut u0, mut u1, mut v0, mut v1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                    for q in &ring {
+                        let d = sub(*q, p);
+                        u0 = u0.min(dot(d, u));
+                        u1 = u1.max(dot(d, u));
+                        v0 = v0.min(dot(d, v));
+                        v1 = v1.max(dot(d, v));
+                    }
+                    let size = (u1 - u0).max(v1 - v0);
+                    let margin = (0.25 * size).max(2.0);
+                    let arm = matches!(s.region, Region::Shoulder | Region::Bicep | Region::Elbow);
+                    let mut depth = if arm { 0.45 * h } else { 0.7 * h };
+                    // follow the limb down in slices so the box covers all of it (a hand hanging forward
+                    // of the arm, a bent elbow), stopping where the limb ends
+                    {
+                        let mut centre = p;
+                        let mut t = 4.0f32;
+                        let mut last = 0.0f32;
+                        while t <= depth {
+                            let q = add(p, scale(n, t));
+                            let step_ring = slice_rings(part, q, n)
+                                .into_iter()
+                                .filter(|r| r.iter().all(|x| (x[0] - cx) * s.side as f32 > 0.5))
+                                .map(|r| {
+                                    let c = scale(r.iter().fold([0.0; 3], |a, x| add(a, *x)), 1.0 / r.len() as f32);
+                                    (length(sub(sub(c, centre), scale(n, dot(sub(c, centre), n)))), c, r)
+                                })
+                                .filter(|(d, _, _)| *d < 0.08 * h)
+                                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                            let Some((_, c, r)) = step_ring else { break };
+                            for x in &r {
+                                let d = sub(*x, p);
+                                u0 = u0.min(dot(d, u));
+                                u1 = u1.max(dot(d, u));
+                                v0 = v0.min(dot(d, v));
+                                v1 = v1.max(dot(d, v));
+                            }
+                            centre = c;
+                            last = t;
+                            t += 4.0;
+                        }
+                        if last > 0.0 {
+                            depth = (last + 6.0).min(depth);
+                        }
+                    }
+                    let mut boxes = vec![BoxSpec { origin: p, u, v, n, ur: (u0 - margin, u1 + margin), vr: (v0 - margin, v1 + margin), depth }];
+                    if s.region == Region::Shoulder {
+                        // the shoulder belongs to the arm, not the torso: a second box takes the shoulder
+                        // cap, everything outside a slanted plane from the top of the shoulder (the pin)
+                        // down to the armpit (the inner edge of the arm's ring)
+                        let side = s.side as f32;
+                        let armpit = ring.iter().copied().min_by(|a, b| (a[0] * side).partial_cmp(&(b[0] * side)).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(p);
+                        let top = [s.point[0], s.point[1], p[2]];
+                        let d = sub([armpit[0], armpit[1], p[2]], top);
+                        let len = length(d).max(1.0);
+                        let d = scale(d, 1.0 / len);
+                        let mut nc = [d[1], -d[0], 0.0];
+                        if nc[0] * side < 0.0 {
+                            nc = scale(nc, -1.0);
+                        }
+                        // a little above the pin, but never in towards the neck
+                        let up = 0.015 * h;
+                        let half_z = 0.12 * h;
+                        boxes.push(BoxSpec { origin: sub(top, scale(d, up)), u: [0.0, 0.0, 1.0], v: d, n: nc, ur: (-half_z, half_z), vr: (0.0, len + up + 0.08 * h), depth: 0.25 * h });
+                    }
+                    Ok((plane, ExactKind::LimbBox { boxes }))
+                }
+            }
+            // no clear ring: a flat cut through the pin itself (only the piece at the pin goes; it's
+            // undone if it would take any of the body)
+            None => {
+                plane.normal = n;
+                Ok((plane, ExactKind::LimbFlat))
+            }
+        }
+    }
+}
+
+/// Follow a limb from `p` along `n` in 4 mm slices (each time the ring on the limb's side nearest the
+/// last one), up to `max_depth`, growing the footprint (u0..u1, v0..v1 across the limb) to cover every
+/// slice. Returns (u range, v range, how far the limb went).
+#[allow(clippy::too_many_arguments)]
+fn follow_limb(part: &Part, p: V3, n: V3, u: V3, v: V3, side: i8, cx: f32, h: f32, max_depth: f32, start: (f32, f32, f32, f32)) -> ((f32, f32), (f32, f32), f32) {
+    let (mut u0, mut u1, mut v0, mut v1) = start;
+    let mut centre = p;
+    let mut t = 4.0f32;
+    let mut last = 0.0f32;
+    while t <= max_depth {
+        let q = add(p, scale(n, t));
+        let best = slice_rings(part, q, n)
+            .into_iter()
+            .filter(|r| r.iter().all(|x| (x[0] - cx) * side as f32 > 0.0))
+            .map(|r| {
+                let c = scale(r.iter().fold([0.0; 3], |a, x| add(a, *x)), 1.0 / r.len() as f32);
+                (length(sub(sub(c, centre), scale(n, dot(sub(c, centre), n)))), c, r)
+            })
+            .filter(|(d, _, _)| *d < 0.1 * h)
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let Some((_, c, r)) = best else { break };
+        for x in &r {
+            let d = sub(*x, p);
+            u0 = u0.min(dot(d, u));
+            u1 = u1.max(dot(d, u));
+            v0 = v0.min(dot(d, v));
+            v1 = v1.max(dot(d, v));
+        }
+        centre = c;
+        last = t;
+        t += 4.0;
+    }
+    ((u0, u1), (v0, v1), last.max(max_depth.min(4.0)))
+}
+
+/// Two directions across a cut with normal `n` (x / z for up-down cuts).
+fn across_axes(n: V3) -> (V3, V3) {
+    let u = if n[1].abs() > 0.9 { normalize(sub([1.0, 0.0, 0.0], scale(n, n[0]))) } else { perpendicular(n) };
+    (u, cross(n, u))
+}
+
+/// Every closed ring where the plane (p, n) slices `part`, in 3D.
+fn slice_rings(part: &Part, p: V3, n: V3) -> Vec<Vec<V3>> {
+    use rayon::prelude::*;
+    let segs: Vec<(V3, V3)> = part
+        .tris
+        .par_iter()
+        .with_min_len(4096)
+        .filter_map(|t| {
+            let q = [part.positions[t[0] as usize], part.positions[t[1] as usize], part.positions[t[2] as usize]];
+            let d = q.map(|x| dot(sub(x, p), n));
+            let mut pts = [[0.0f32; 3]; 2];
+            let mut k = 0;
+            for e in 0..3 {
+                let (a, b) = (e, (e + 1) % 3);
+                if (d[a] < 0.0) != (d[b] < 0.0) {
+                    let (i, j) = if t[a] < t[b] { (a, b) } else { (b, a) };
+                    if k < 2 {
+                        pts[k] = lerp(q[i], q[j], d[i] / (d[i] - d[j]));
+                    }
+                    k += 1;
+                }
+            }
+            (k == 2).then(|| (pts[0], pts[1]))
+        })
+        .collect();
+    chain_loops(&segs).into_iter().filter(|l| l.len() >= 3).collect()
+}
+
+/// The limb's own ring near a pin: slice across the limb (normal `n`) at the pin, then further along
+/// `n` up to `scan` mm, and take the first ring that lies wholly on the pin's side of the body's
+/// centre line, is limb-sized and is closest to the pin. Returns (ring centre on the plane, ring).
+fn find_limb_ring(part: &Part, pin: V3, n: V3, side: i8, cx: f32, fig_h: f32, scan: f32, must_contain: bool, max_across: f32) -> Option<(V3, Vec<V3>)> {
+    let side = side as f32;
+    let step = 1.0f32;
+    let mut t = 0.0f32;
+    // only the mesh around the pin and the stretch of limb searched (much faster than slicing the
+    // whole figure at every step)
+    let patch = crate::anatomy::local_patch(part, add(pin, scale(n, 0.5 * scan)), 0.5 * scan + 0.15 * fig_h);
+    while t <= scan {
+        let p = add(pin, scale(n, t));
+        let mut best: Option<(f32, V3, Vec<V3>)> = None;
+        for ring in slice_rings(&patch, p, n) {
+            if !ring.iter().all(|q| (q[0] - cx) * side > 0.5) {
+                continue;
+            }
+            let (mut a, mut b) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for q in &ring {
+                for k in 0..3 {
+                    a[k] = a[k].min(q[k]);
+                    b[k] = b[k].max(q[k]);
+                }
+            }
+            let size = (b[0] - a[0]).max(b[1] - a[1]).max(b[2] - a[2]);
+            if !(size > 1.0 && size < 0.2 * fig_h) {
+                continue;
+            }
+            let c = scale(add(a, b), 0.5);
+            // distance from the pin across the cut (ignore the offset along the limb)
+            let d = sub(c, pin);
+            let across = length(sub(d, scale(n, dot(d, n))));
+            if across > max_across {
+                continue;
+            }
+            // legs: the pin (hip / knee / ankle joint) must sit inside the ring, so a hand hanging at
+            // hip height is never taken for the thigh
+            if must_contain {
+                let (u, v) = across_axes(n);
+                let to2 = |q: V3| [dot(sub(q, p), u), dot(sub(q, p), v)];
+                let pp = to2(pin);
+                let poly: Vec<[f32; 2]> = ring.iter().map(|q| to2(*q)).collect();
+                let mut inside = false;
+                for i in 0..poly.len() {
+                    let (a2, b2) = (poly[i], poly[(i + 1) % poly.len()]);
+                    if (a2[1] > pp[1]) != (b2[1] > pp[1]) && pp[0] < a2[0] + (pp[1] - a2[1]) * (b2[0] - a2[0]) / (b2[1] - a2[1]) {
+                        inside = !inside;
+                    }
+                }
+                if !inside {
+                    continue;
+                }
+            }
+            if best.as_ref().map(|b| across < b.0).unwrap_or(true) {
+                best = Some((across, c, ring));
+            }
+        }
+        if let Some((_, c, ring)) = best {
+            // the cut goes through the ring's centre, on the plane
+            let c = sub(c, scale(n, dot(sub(c, p), n)));
+            return Some((c, ring));
+        }
+        t += step;
+    }
+    None
+}
+
+/// `separate_model` for exact cuts (see `ExactKind`).
+pub fn separate_model_exact(model: &Model, planes: &[(CutPlane, ExactKind)]) -> (Model, Vec<String>, Vec<String>) {
+    let mut m = model.clone();
+    let (lo0, hi0) = model.bounds();
+    let cx = (lo0[0] + hi0[0]) * 0.5;
+    let total_tris = model.tri_count().max(1);
+    let (mut made, mut skipped) = (Vec::new(), Vec::new());
+    for (c, kind) in planes.iter().filter(|c| c.0.enabled) {
+        let Some(ti) = crate::scan_ui::find_target(&m, c.point, c.reach) else {
+            skipped.push(c.name.clone());
+            continue;
+        };
+        let n = normalize(c.normal);
+        let limb = !matches!(kind, ExactKind::Body);
+        let backup = limb.then(|| m.clone());
+        let before_tris = m.parts[ti].tris.len();
+        let result = match kind {
+            // through the kernel with a box as big as the figure (acts as the plane, keeps every piece
+            // a closed solid so hollowing and clamshells work); the flat cut is the fallback
+            #[cfg(feature = "manifold")]
+            ExactKind::Body | ExactKind::LimbFlat => {
+                let (u, v) = across_axes(n);
+                let big = 3.0 * (hi0[1] - lo0[1]).max(hi0[0] - lo0[0]).max(1.0);
+                let b = BoxSpec { origin: c.point, u, v, n, ur: (-big, big), vr: (-big, big), depth: big };
+                crate::app::box_cut_into(&mut m, ti, c.point, &[b]).or_else(|| crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, limb))
+            }
+            #[cfg(not(feature = "manifold"))]
+            ExactKind::Body => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, false),
+            #[cfg(not(feature = "manifold"))]
+            ExactKind::LimbFlat => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true),
+            #[cfg(feature = "manifold")]
+            ExactKind::LimbBox { boxes } => crate::app::box_cut_into(&mut m, ti, c.point, boxes).or_else(|| crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true)),
+            #[cfg(not(feature = "manifold"))]
+            ExactKind::LimbBox { .. } => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true),
+        };
+        // a limb cut must take only the limb: never across the body's centre line, never most of it
+        let bad = |m: &Model, ci: usize| {
+            let (a, b) = m.parts[ci].bounds();
+            let _ = before_tris;
+            (a[0] < cx - 1.0 && b[0] > cx + 1.0) || m.parts[ci].tris.len() as f32 > 0.4 * total_tris as f32
+        };
+        match result {
+            Some(ci) if limb && bad(&m, ci) => {
+                m = backup.unwrap();
+                skipped.push(format!("{} (would have taken part of the body — move the pin onto the limb)", c.name));
+            }
+            Some(ci) => {
+                let mut name = c.name.clone();
+                let mut k = 2;
+                while m.parts.iter().enumerate().any(|(j, p)| j != ci && p.name == name) {
+                    name = format!("{} {k}", c.name);
+                    k += 1;
+                }
+                m.parts[ci].name = name.clone();
+                made.push(name);
+            }
+            None => skipped.push(c.name.clone()),
+        }
+    }
+    let body_names = ["head", "neck", "torso", "pelvis", "arm", "hand", "thigh", "shin", "foot"];
+    if !made.is_empty() {
+        if let Some(root) = m.parts.iter_mut().filter(|p| p.parent.is_none()).max_by_key(|p| p.tris.len()) {
+            if !body_names.iter().any(|w| root.name.to_lowercase().contains(w)) {
+                root.name = "Torso".into();
+            }
+        }
+        for p in m.parts.iter_mut() {
+            if let Some(c) = part_colour(&p.name) {
+                p.color = c;
+            }
+        }
+    }
+    (m, made, skipped)
+}
+
+/// A background Auto Cut in progress.
+pub struct CutJob {
+    /// fingerprint of the figure it started from (the result is skipped if the figure changed)
+    pub key: u64,
+    pub started: std::time::Instant,
+    pub rx: std::sync::mpsc::Receiver<AutoCutResult>,
+    /// the figure before the cut, for the one Undo step
+    pub original: Model,
+}
+
+pub struct AutoCutOut {
+    pub model: Model,
+    pub manifold: ManifoldReport,
+    /// the joints the cuts came from (garment pockets ride along to the joint build)
+    pub joints: Vec<Suggestion>,
+    pub cavities: Vec<&'static str>,
+    pub skipped: Vec<String>,
+    pub guard_notes: Vec<String>,
+    pub rotated: bool,
+}
+
+pub enum AutoCutResult {
+    Done(Box<AutoCutOut>),
+    /// one body part on its own: cut it in half instead (done on the window's thread)
+    Lone,
+    Failed(String),
+}
+
+/// Turn the figure about its centre (the same as the Resize & Orient rotate), then stand it on the
+/// ground, centred.
+fn rotate_and_ground(m: &mut Model, blender_axis: usize, deg: f32) {
+    use rayon::prelude::*;
+    let (axis, angle) = match blender_axis {
+        0 => ([1.0, 0.0, 0.0], deg),
+        1 => ([0.0, 0.0, 1.0], -deg),
+        _ => ([0.0, 1.0, 0.0], deg),
+    };
+    let (lo, hi) = m.bounds();
+    let c = scale(add(lo, hi), 0.5);
+    let rot = |p: V3| add(c, rotate_axis(sub(p, c), axis, angle.to_radians()));
+    for part in &mut m.parts {
+        part.positions.par_iter_mut().for_each(|p| *p = rot(*p));
+        part.pivot = rot(part.pivot);
+    }
+    let (lo, hi) = m.bounds();
+    let t = [-(lo[0] + hi[0]) * 0.5, -lo[1], -(lo[2] + hi[2]) * 0.5];
+    for part in &mut m.parts {
+        part.positions.par_iter_mut().for_each(|p| *p = add(*p, t));
+        part.pivot = add(part.pivot, t);
+    }
+}
+
+/// The whole Auto Cut without the UI: stand the figure up, find the joints, plan the guided cut
+/// planes and separate it into watertight body parts.
+pub fn compute_auto_cut(original: &Model, outfit: anatomy::OutfitPreset, canon_preset: CanonPreset, torso_mode: TorsoSplit) -> AutoCutResult {
+    // a one-piece figure's first scan is reused below when it doesn't need turning upright
+    let mut first_scan = None;
+    if original.parts.len() == 1 {
+        let r = anatomy::auto_detect(original, outfit);
+        let lone = match &r {
+            Ok(seg) => seg.suggestions.len() < 5 || seg.heads < 3.0,
+            Err(_) => true,
+        };
+        if lone {
+            return AutoCutResult::Lone;
+        }
+        first_scan = r.ok();
+    }
+    let mut m = App::merged_one_piece(original);
+    let mut rotated = false;
+    for _ in 0..2 {
+        let fixes = anatomy::study_orientation(&m).fixes();
+        if fixes.is_empty() {
+            break;
+        }
+        for (axis, deg) in fixes {
+            rotate_and_ground(&mut m, axis, deg);
+            rotated = true;
+        }
+    }
+    let (lo, hi) = m.bounds();
+    let t = std::time::Instant::now();
+    // the merged copy of a one-piece figure is the same mesh, so its scan is the same
+    let found = match first_scan.filter(|_| !rotated) {
+        Some(seg) => Ok(seg),
+        None => anatomy::auto_detect(&m, outfit),
+    };
+    let seg = match found {
+        Ok(mut seg) => {
+            let notes = canon::sync_torso_suggestions(&mut seg.suggestions, lo, hi, canon_preset, torso_mode);
+            seg.notes.extend(notes);
+            let guard = canon::guard_suggestions(&mut seg.suggestions, lo, hi, canon_preset, torso_mode);
+            seg.notes.extend(guard);
+            seg
+        }
+        Err(e) => return AutoCutResult::Failed(format!("Auto-split: {e}")),
+    };
+    let mut planes = separation_planes_guided(&seg.suggestions, lo, hi, canon_preset, torso_mode);
+    crate::app::time_log("cut: find cut planes", t);
+    if !planes.iter().any(|c| c.enabled) {
+        return AutoCutResult::Failed("Auto Cut found no cut planes on this figure. Try Preview cuts first and place them by hand.".into());
+    }
+    let cx = (lo[0] + hi[0]) * 0.5;
+    let guard_notes = canon::guard_manual_cuts(&mut planes, lo, hi, canon_preset, torso_mode, cx);
+    if planes.iter().all(|c| !c.enabled) {
+        return AutoCutResult::Failed("No cut planes yet: click Auto Cut, preview the cuts first, draw a cut line, or add a cut plane.".into());
+    }
+    let t = std::time::Instant::now();
+    let (sep, made, skipped) = separate_model(&m, &planes);
+    crate::app::time_log("cut: separate_model", t);
+    if made.is_empty() {
+        return AutoCutResult::Failed("None of the cut planes passed through the model. Move them onto the figure and try again.".into());
+    }
+    let manifold = sep.manifold_report();
+    AutoCutResult::Done(Box::new(AutoCutOut { model: sep, manifold, joints: seg.suggestions, cavities: seg.cavities, skipped, guard_notes, rotated }))
+}
+
 /// Display colour for a body part by name (skin, shirt, trousers, boots…).
 fn part_colour(name: &str) -> Option<[u8; 3]> {
     let n = name.to_lowercase();
@@ -167,11 +759,13 @@ fn part_colour(name: &str) -> Option<[u8; 3]> {
     } else if has("torso") {
         [70, 120, 200]
     } else if has("upper arm") {
-        [96, 146, 222]
+        [140, 180, 240]
     } else if has("forearm") {
         [200, 160, 132]
     } else if has("pelvis") {
         [60, 66, 80]
+    } else if has("hip") {
+        [96, 104, 126]
     } else if has("thigh") {
         [82, 90, 108]
     } else if has("shin") {
@@ -217,7 +811,7 @@ impl App {
         // landmarks from the chosen scanner if it has run (Blender / helper), else the offline engine
         let scanned = (!self.suggestions.is_empty() && self.suggestions.iter().all(|s| s.parts.is_none())).then(|| self.suggestions.clone());
         let (lo, hi) = m.bounds();
-        let (canon_preset, torso_mode) = (self.steps.canon, self.steps.torso_split);
+        let (canon_preset, torso_mode) = (self.steps.canon, self.steps.effective_torso_split());
         let found = anatomy::auto_detect(m, self.outfit).map(|mut seg| {
             if let Some(s) = scanned {
                 seg.suggestions = s;
@@ -333,9 +927,10 @@ impl App {
                 }
             }
         }
-        let guard = canon::guard_suggestions(&mut seg.suggestions, lo, hi, self.steps.canon, self.steps.torso_split);
-        let sync = canon::sync_torso_suggestions(&mut seg.suggestions, lo, hi, self.steps.canon, self.steps.torso_split);
-        let planes = separation_planes_guided(&seg.suggestions, lo, hi, self.steps.canon, self.steps.torso_split);
+        let mode = self.steps.effective_torso_split();
+        let guard = canon::guard_suggestions(&mut seg.suggestions, lo, hi, self.steps.canon, mode);
+        let sync = canon::sync_torso_suggestions(&mut seg.suggestions, lo, hi, self.steps.canon, mode);
+        let planes = separation_planes_guided(&seg.suggestions, lo, hi, self.steps.canon, mode);
         // keep hand-edited planes; replace the rest by name
         for p in planes {
             if let Some(c) = self.manual_cuts.iter_mut().find(|c| c.name == p.name && c.enabled) {
@@ -579,6 +1174,184 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
 
     /// Combine every part of a model into one solid body for automatic cutting. This lets the big
     /// Auto Cut button work the same way on a one-piece scan and on a figure that is already split.
+    /// Auto Cut on a background thread (big figures): the whole find-and-cut runs off the window's
+    /// thread on all cores; `poll_auto_cut` applies the result with one Undo step, like the
+    /// one-click path.
+    fn start_auto_cut_job(&mut self) {
+        let Some(original) = self.model.clone() else { return };
+        let (outfit, canon_preset, torso) = (self.outfit, self.steps.canon, self.steps.effective_torso_split());
+        let key = crate::checkpoints::model_fingerprint(&original);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let input = original.clone();
+        std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            let r = compute_auto_cut(&input, outfit, canon_preset, torso);
+            crate::app::time_log("Auto Cut (background, all cores)", t);
+            let _ = tx.send(r);
+        });
+        self.cut_job = Some(CutJob { key, started: std::time::Instant::now(), rx, original });
+        self.info("✂ Auto Cut is finding the joints and cutting the figure in the background (all CPU cores)…");
+    }
+
+    /// The big red button: cut the figure at the approved Cut Checkpoints, exactly where they are.
+    /// Big figures are cut on a background thread (all cores); Undo brings the figure back.
+    pub fn cut_approved_now(&mut self) {
+        if self.cut_job.is_some() {
+            self.info("A cut is already running in the background…");
+            return;
+        }
+        let Some(original) = self.model.clone() else {
+            self.warn("Load a model first: use Import or + New in the Scene panel.");
+            return;
+        };
+        let approved: Vec<Suggestion> = self.suggestions.iter().filter(|s| s.enabled && s.parts.is_none()).cloned().collect();
+        let (canon_preset, torso) = (self.steps.canon, self.steps.effective_torso_split());
+        let started = std::time::Instant::now();
+        if original.tri_count() < crate::scan_ui::BACKGROUND_SCAN_TRIS {
+            let r = compute_cut_approved(&original, approved, canon_preset, torso);
+            self.apply_cut_result(&original, started, r);
+            return;
+        }
+        let key = crate::checkpoints::model_fingerprint(&original);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let input = original.clone();
+        std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            let r = compute_cut_approved(&input, approved, canon_preset, torso);
+            crate::app::time_log("cut approved locations (background, all cores)", t);
+            let _ = tx.send(r);
+        });
+        self.cut_job = Some(CutJob { key, started, rx, original });
+        self.info("✂ Cutting the figure at your approved locations in the background (all CPU cores)…");
+    }
+
+    /// The simple Cut page once the cut locations are approved: what will be cut, and one big red
+    /// button that does it.
+    fn approved_cut_card(&mut self, ui: &mut egui::Ui, approved: usize) {
+        let busy = self.cut_job.is_some();
+        let names: Vec<String> = self.suggestions.iter().filter(|s| s.enabled && s.parts.is_none()).map(|s| s.name()).collect();
+        let mut cut = false;
+        egui::Frame::new()
+            .fill(Color32::from_rgb(40, 26, 28))
+            .stroke(egui::Stroke::new(1.5_f32, Color32::from_rgb(190, 70, 64)))
+            .corner_radius(14.0)
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.label(RichText::new(format!("✅ {approved} cut location(s) approved")).size(17.0).strong().color(Color32::WHITE));
+                ui.label(RichText::new(names.join(" · ")).size(11.5).color(Color32::from_gray(185)));
+                ui.add_space(10.0);
+                cut = big_red_button(ui, if busy { "CUTTING…" } else { "CUT" }, !busy);
+                ui.add_space(6.0);
+                ui.vertical_centered(|ui| {
+                    let line = if busy {
+                        format!("Cutting in the background… {:.0} s", self.cut_job.as_ref().map(|j| j.started.elapsed().as_secs_f32()).unwrap_or(0.0))
+                    } else {
+                        "Cuts the figure at exactly these spots and caps every cut face. Ctrl+Z undoes.".to_string()
+                    };
+                    ui.label(RichText::new(line).size(11.5).color(Color32::from_gray(190)));
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("← Change the cut locations").on_hover_text("Back to Cut Checkpoints to tick, move or add cut points").clicked() {
+                        self.tab = Tab::Checkpoints;
+                    }
+                });
+                ui.horizontal_wrapped(|ui| self.cut_style_ui(ui));
+                ui.horizontal_wrapped(|ui| self.pin_snap_ui(ui));
+                ui.label(RichText::new("Only the ticked spots are cut. Shoulders come off down the side of the chest (the shoulder ball goes with the arm); legs come off along the briefs line.").size(11.0).color(Color32::from_gray(170)));
+            });
+        if cut {
+            self.cut_approved_now();
+        }
+    }
+
+    /// Apply a finished background Auto Cut (skipped if the figure was changed meanwhile).
+    pub fn poll_auto_cut(&mut self) {
+        let Some(job) = &self.cut_job else { return };
+        let r = match job.rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => {
+                self.cut_job = None;
+                self.warn("Auto Cut stopped unexpectedly.");
+                return;
+            }
+        };
+        let job = self.cut_job.take().unwrap();
+        if self.model.as_ref().map(|m| crate::checkpoints::model_fingerprint(m) != job.key).unwrap_or(true) {
+            self.info("The figure changed while Auto Cut was working, so that cut was skipped. Click Auto Cut again.");
+            return;
+        }
+        self.apply_cut_result(&job.original, job.started, r);
+    }
+
+    /// Put a finished cut (Auto Cut or the approved locations) into the scene, as one Undo step.
+    fn apply_cut_result(&mut self, original: &Model, started: std::time::Instant, r: AutoCutResult) {
+        let job = CutJobInfo { original, started };
+        match r {
+            AutoCutResult::Lone => {
+                self.cut_part_by_itself(0);
+                if self.model.as_ref().map(|m| m.parts.len()).unwrap_or(0) == 2 {
+                    self.good("✨ Auto Cut finished — this is one body part, so it was cut in half into 2 watertight parts. Next: add a joint on the seam in Step 4 (Ctrl+Z undoes)");
+                }
+            }
+            AutoCutResult::Failed(msg) => self.warn(msg),
+            AutoCutResult::Done(out) => {
+                for s in out.skipped.iter().chain(out.guard_notes.iter()) {
+                    eprintln!("ActionCraft cut note: {s}");
+                }
+                let out = *out;
+                let torso_mode = self.steps.effective_torso_split();
+                // garment-preserving pockets ride along to the joint build, by the part each cut makes
+                self.pending_garments = out
+                    .joints
+                    .iter()
+                    .filter(|s| s.garment_depth > 0.0)
+                    .filter(|s| torso_mode != TorsoSplit::Locked || !matches!(s.region, Region::Waist | Region::Diaphragm))
+                    .filter_map(|s| piece_name(s.region, s.side).or_else(|| (s.region == Region::Neck).then(|| "Neck".to_string())).map(|n| (n, s.garment_depth, s.garment_on_child)))
+                    .collect();
+                // the clamshell is just the torso
+                self.clam.chosen.clear();
+                if out.model.parts.iter().any(|p| p.name == "Torso") {
+                    self.clam.chosen.insert("Torso".to_string());
+                }
+                let _ = &out.cavities;
+                // one clean Undo step: the figure exactly as it was before the click
+                self.history.push(job.original);
+                self.note_model_undo();
+                self.manifold = Some(out.manifold);
+                self.model = Some(out.model);
+                self.manual_cuts.clear();
+                self.suggestions.clear();
+                self.autoseg = None;
+                self.sugg_sel = None;
+                self.sel_item = None;
+                self.selected = None;
+                self.collisions.clear();
+                self.part_thick.clear();
+                self.map_seeded = false;
+                self.joint_panel = crate::body_map::JointPanel::Map;
+                if out.rotated {
+                    self.frame_model();
+                }
+                let n = self.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
+                let watertight = self.manifold.as_ref().map(|r| r.is_watertight()).unwrap_or(false);
+                let mut msg = format!(
+                    "✂ Cut finished in {:.1} s — {n} body parts ready{}! Next: Add Joints ▶ (Ctrl+Z undoes)",
+                    job.started.elapsed().as_secs_f32(),
+                    if watertight { ", all watertight" } else { "" }
+                );
+                if !out.skipped.is_empty() {
+                    msg += &format!(" ({} plane(s) missed: {})", out.skipped.len(), out.skipped.join(", "));
+                }
+                if !out.guard_notes.is_empty() {
+                    msg += &format!(" · da Vinci guard: {}", out.guard_notes.join("; "));
+                }
+                self.good(msg);
+            }
+        }
+    }
+
     pub fn merged_one_piece(model: &Model) -> Model {
         let mut fig = model.clone();
         let mut one = Part::new("Figure", [200, 180, 160]);
@@ -631,6 +1404,15 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
     /// body parts in one click. Works on a one-piece figure and on one that is already cut; Undo
     /// brings back the exact figure from before the click.
     pub fn auto_cut_now(&mut self) {
+        if self.cut_job.is_some() {
+            self.info("Auto Cut is already working on this figure in the background…");
+            return;
+        }
+        // big figures are cut on a background thread with every CPU core, so the window stays live
+        if self.model.as_ref().map(|m| m.tri_count() >= crate::scan_ui::BACKGROUND_SCAN_TRIS).unwrap_or(false) {
+            self.start_auto_cut_job();
+            return;
+        }
         let Some(original) = self.model.clone() else {
             self.warn("Load a model first: use Import or + New in the Scene panel.");
             return;
@@ -653,7 +1435,9 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         }
         let hist_len = self.history.undo.len();
         // Work on one joined body, so the result is deterministic even when starting from 16 parts.
+        let tt = std::time::Instant::now();
         self.model = Some(Self::merged_one_piece(&original));
+        crate::app::time_log("cut: merge one piece", tt);
         self.suggestions.clear();
         self.manual_cuts.clear();
         self.autoseg = None;
@@ -662,7 +1446,9 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         self.selected = None;
         self.collisions.clear();
         // Detect joints and cut planes (this also stands the model upright and faces it front).
+        let tt = std::time::Instant::now();
         self.auto_split_planes_inner(false);
+        crate::app::time_log("cut: find cut planes", tt);
         let ready = self.autoseg.is_some() && self.manual_cuts.iter().any(|c| c.enabled);
         if !ready {
             // Detection failed (the warning is already in the status bar): put the figure back.
@@ -813,13 +1599,15 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         let cx = (lo[0] + hi[0]) * 0.5;
         // da Vinci guard: never slice flat across the deltoids / acromion, and keep the torso
         // clamshell continuous unless an explicit Diaphragm or Beltline split is enabled.
-        let guard_notes = canon::guard_manual_cuts(&mut self.manual_cuts, lo, hi, self.steps.canon, self.steps.torso_split, cx);
+        let guard_notes = canon::guard_manual_cuts(&mut self.manual_cuts, lo, hi, self.steps.canon, self.steps.effective_torso_split(), cx);
         if self.manual_cuts.iter().all(|c| !c.enabled) {
             self.warn("No cut planes yet: click Auto Cut, preview the cuts first, draw a cut line, or add a cut plane.");
             return None;
         }
         let m = self.model.as_ref()?;
+        let tt = std::time::Instant::now();
         let (sep, made, skipped) = separate_model(m, &self.manual_cuts);
+        crate::app::time_log("cut: separate_model", tt);
         if made.is_empty() {
             self.warn("None of the cut planes passed through the model. Move them onto the figure and try again.");
             return None;
@@ -827,7 +1615,9 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         if record_undo {
             self.push_undo();
         }
+        let tt = std::time::Instant::now();
         self.manifold = Some(sep.manifold_report());
+        crate::app::time_log("cut: manifold report", tt);
         self.model = Some(sep);
         self.manual_cuts.clear();
         self.suggestions.clear();
@@ -944,10 +1734,111 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
     /// freehand drawing, scanner and AI live in fold-out sections below so the main action stays obvious.
     pub fn tab_separate(&mut self, ui: &mut egui::Ui) {
         section(ui, "3 · Cut — separate body parts");
+        // Cut Checkpoints is the single source of truth ("bible") for every auto-cut: only the
+        // checkpoints ticked in Step 2 are cut here, one plane and one joint anchor per approved point.
+        let approved = self.suggestions.iter().filter(|s| s.enabled && s.parts.is_none()).count();
+        if approved > 0 && !self.is_separated() {
+            // the simple page: the approved spots and one big red button; everything else folded away
+            ui.label(RichText::new("Your cut locations are approved. Press the red button to cut the figure into body parts.").size(12.5));
+            ui.add_space(6.0);
+            self.approved_cut_card(ui, approved);
+            ui.add_space(8.0);
+            egui::CollapsingHeader::new("Other ways to cut (Auto Cut, single part, hand-drawn…)").id_salt("other_cut_ways").default_open(false).show(ui, |ui| {
+                self.auto_splitter_ui(ui);
+                ui.add_space(6.0);
+                self.single_part_tools_ui(ui);
+                if self.sel_item.is_some() || self.autoseg.is_some() {
+                    ui.add_space(6.0);
+                    self.precision_panel(ui);
+                }
+                ui.add_space(6.0);
+                egui::CollapsingHeader::new("🛠 More cut tools").id_salt("manual_cut_tools").default_open(false).show(ui, |ui| {
+                    egui::CollapsingHeader::new("✏ Draw a cut line by hand").id_salt("manual_draw_tool").default_open(false).show(ui, |ui| {
+                        self.draw_cut_panel(ui);
+                    });
+                    egui::CollapsingHeader::new("📐 One-off cut presets & manual plane").id_salt("manual_cut_planes").default_open(false).show(ui, |ui| {
+                        self.tab_cut(ui);
+                    });
+                    self.pending_cuts_ui(ui);
+                    self.davinci_guide_ui(ui);
+                    ui.separator();
+                    self.cut_lines_panel(ui);
+                    egui::CollapsingHeader::new("Landmark scanner & local helper").id_salt("scan_controls").default_open(false).show(ui, |ui| {
+                        self.scan_controls_ui(ui);
+                    });
+                    self.ai_panel(ui);
+                });
+            });
+            self.oneoff_open = false;
+            return;
+        }
+        if self.is_separated() && self.autoseg.is_none() && self.sel_item.is_none() {
+            // already cut: say so, point to the next step, keep the re-cut tools folded away
+            let n = self.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
+            egui::Frame::new()
+                .fill(Color32::from_rgb(24, 48, 34))
+                .stroke(egui::Stroke::new(1.5_f32, Color32::from_rgb(90, 190, 120)))
+                .corner_radius(14.0)
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(format!("✔ Cut into {n} body parts")).size(17.0).strong().color(Color32::WHITE));
+                    let tight = self.manifold.as_ref().map(|r| r.is_watertight()).unwrap_or(false);
+                    ui.label(RichText::new(if tight { "Every part is closed and printable. Ctrl+Z undoes the cut." } else { "Some parts have small open edges (see the Scene panel). Ctrl+Z undoes the cut." }).size(11.5).color(Color32::from_gray(190)));
+                    ui.add_space(8.0);
+                    if big_button(ui, "Next: Add Joints ▶").on_hover_text("Continue to Step 4 to place and build joints between the body parts").clicked() {
+                        self.tab = Tab::Joints;
+                    }
+                });
+            ui.add_space(6.0);
+            self.parts_tree(ui);
+            ui.add_space(6.0);
+            egui::CollapsingHeader::new("Re-cut or cut more (Auto Cut, single part, hand-drawn…)").id_salt("recut_ways").default_open(false).show(ui, |ui| {
+                self.auto_splitter_ui(ui);
+                ui.add_space(6.0);
+                self.single_part_tools_ui(ui);
+                egui::CollapsingHeader::new("🛠 More cut tools").id_salt("manual_cut_tools").default_open(false).show(ui, |ui| {
+                    egui::CollapsingHeader::new("✏ Draw a cut line by hand").id_salt("manual_draw_tool").default_open(false).show(ui, |ui| {
+                        self.draw_cut_panel(ui);
+                    });
+                    egui::CollapsingHeader::new("📐 One-off cut presets & manual plane").id_salt("manual_cut_planes").default_open(false).show(ui, |ui| {
+                        self.tab_cut(ui);
+                    });
+                    self.pending_cuts_ui(ui);
+                    self.cut_lines_panel(ui);
+                });
+            });
+            self.oneoff_open = false;
+            return;
+        }
         ui.label(
             RichText::new("Split the figure into separate body parts: Head, Neck, Torso, Pelvis, Upper Arms, Forearms, Hands, Thighs, Shins and Feet. Every cut face is filled in, so each part stays a closed, printable solid.")
                 .size(12.5),
         );
+        if approved == 0 && !self.suggestions.is_empty() {
+            ui.label(RichText::new("Tip: approve cut locations in Cut Checkpoints and this page turns into one big red CUT button.").size(11.5).color(Color32::from_rgb(150, 205, 255)));
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            egui::Frame::new()
+                .fill(Color32::from_rgb(24, 52, 78))
+                .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(90, 150, 220)))
+                .corner_radius(14.0)
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("🔒 Locked to {approved} approved checkpoint(s)"))
+                            .strong()
+                            .size(12.5)
+                            .color(Color32::from_rgb(150, 205, 255)),
+                    );
+                });
+            if ui.small_button("← Edit Checkpoints").on_hover_text("Open Cut Checkpoints (under 2 · Sculpt & Fix) to tick, move or delete the cut points that drive Auto Cut").clicked() {
+                self.tab = Tab::Checkpoints;
+            }
+            if self.suggestions.is_empty() {
+                ui.label(RichText::new("No checkpoints yet — open Cut Checkpoints to scan.").size(11.0).color(Color32::from_gray(160)));
+            }
+        });
         ui.add_space(6.0);
         self.auto_splitter_ui(ui);
         ui.add_space(6.0);

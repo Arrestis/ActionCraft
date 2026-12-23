@@ -45,12 +45,13 @@ pub fn step_fraction(s: &str) -> Option<f32> {
 }
 
 /// The five guided steps: (icon, name, the pages it holds).
-pub const STEPS: [(&str, &str, &[(Tab, &str)]); 5] = [
+pub const STEPS: [(&str, &str, &[(Tab, &str)]); 6] = [
     ("📥", "1. Pics to 3D", &[(Tab::Pics, "Pics to 3D")]),
     ("✏", "2. Sculpt & Fix", &[(Tab::Sculpt, "Sculpt & Fix")]),
-    ("✂", "3. Cut", &[(Tab::Cut, "Cut")]),
-    ("⚙", "4. Add Joints", &[(Tab::Joints, "Add Joints")]),
-    ("✔", "5. Test & Export", &[(Tab::Test, "Test & Export"), (Tab::Check, "Check Clearances")]),
+    ("☑", "3. Cut Points", &[(Tab::Checkpoints, "Cut Points")]),
+    ("✂", "4. Cut", &[(Tab::Cut, "Cut")]),
+    ("⚙", "5. Add Joints", &[(Tab::Joints, "Add Joints")]),
+    ("✔", "6. Test & Export", &[(Tab::Test, "Test & Export"), (Tab::Check, "Check Clearances")]),
 ];
 
 /// Pose / outfit presets for Step 1 (they set the scanner's pose mode and outfit preset together).
@@ -98,6 +99,9 @@ pub struct StepsState {
     pub davinci_overlay: bool,
     /// Torso policy: locked (continuous clamshell) unless the user enables a valid split.
     pub torso_split: canon::TorsoSplit,
+    /// Humanoid torso rule (Cut Checkpoints): on a humanoid, no cut may cross the torso except
+    /// the neck and the waist. When on, the Diaphragm / Ab Crunch split is treated as locked.
+    pub humanoid_torso_rule: bool,
     pub backdrop: bool,
     pub backdrop_alpha: f32,
     pub backdrop_scale: f32,
@@ -132,6 +136,7 @@ impl Default for StepsState {
             canon_lines: false,
             davinci_overlay: true,
             torso_split: canon::TorsoSplit::Locked,
+            humanoid_torso_rule: true,
             backdrop: false,
             backdrop_alpha: 0.35,
             backdrop_scale: 1.0,
@@ -140,6 +145,19 @@ impl Default for StepsState {
             preflight: None,
             numbered: true,
             check: Vec::new(),
+        }
+    }
+}
+
+impl StepsState {
+    /// The torso mode the cut plan actually obeys. With the humanoid torso rule on, a
+    /// Diaphragm / Ab Crunch split is treated as Locked, because on a humanoid no cut may
+    /// cross the torso except the neck and the waist.
+    pub fn effective_torso_split(&self) -> canon::TorsoSplit {
+        if self.humanoid_torso_rule && self.torso_split == canon::TorsoSplit::Diaphragm {
+            canon::TorsoSplit::Locked
+        } else {
+            self.torso_split
         }
     }
 }
@@ -229,7 +247,9 @@ impl App {
             let active = cur == i;
             let text = RichText::new(format!("{icon}  {name}")).size(15.0).strong().color(if active { Color32::BLACK } else { Color32::from_gray(225) });
             let btn = egui::Button::new(text).fill(if active { ACCENT } else { Color32::from_rgb(46, 50, 60) }).corner_radius(8.0);
-            if ui.add_sized([w, 34.0], btn).clicked() && !active {
+            // Clicking the active step while on its second page (Cut Checkpoints, Check Clearances)
+            // returns to the step's first page; clicking another step switches to it.
+            if ui.add_sized([w, 34.0], btn).clicked() && self.tab != pages[0].0 {
                 self.tab = pages[0].0;
                 self.brush_on = false;
                 self.steps.place_ball = false;
@@ -237,7 +257,7 @@ impl App {
         }
     }
 
-    /// The page switch at the top of the left panel (steps 1 and 2 hold two pages each).
+    /// The page switch at the top of the left panel (steps 2 and 5 hold two pages each).
     pub fn subpage_bar(&mut self, ui: &mut egui::Ui) {
         let pages = STEPS[self.step_of(self.tab)].2;
         if pages.len() < 2 {
@@ -561,7 +581,7 @@ impl App {
     pub fn selected_davinci_target(&self) -> Option<(canon::DaVinciLandmark, f32, String)> {
         let (lo, hi) = self.davinci_bounds()?;
         let preset = self.steps.canon;
-        let mode = self.steps.torso_split;
+        let mode = self.steps.effective_torso_split();
         let item = self.sel_item.or_else(|| self.sugg_sel.map(SelItem::Cut))?;
         match item {
             SelItem::Joint(i) => {
@@ -599,6 +619,12 @@ impl App {
     /// Switch the torso policy (Locked / Diaphragm / Beltline) and bring the plan and auto-split
     /// preview into line with it.
     pub fn apply_torso_mode(&mut self, mode: TorsoSplit) {
+        // The humanoid rule forbids the Ab Crunch split, so asking for it becomes Locked.
+        let mode = if self.steps.humanoid_torso_rule && mode == TorsoSplit::Diaphragm {
+            TorsoSplit::Locked
+        } else {
+            mode
+        };
         if self.steps.torso_split == mode {
             return;
         }
@@ -639,6 +665,37 @@ impl App {
         self.good(msg);
     }
 
+    /// Toggle the humanoid torso rule (Cut Checkpoints). Turning it on mutes and turns off any
+    /// Diaphragm / Ab Crunch checkpoint and re-runs the da Vinci guard on the plan.
+    pub fn set_humanoid_torso_rule(&mut self, on: bool) {
+        if self.steps.humanoid_torso_rule == on {
+            return;
+        }
+        self.steps.humanoid_torso_rule = on;
+        self.snapshot_edit();
+        if on {
+            if let Some((lo, hi)) = self.davinci_bounds() {
+                let mode = self.steps.effective_torso_split();
+                let cx = (lo[0] + hi[0]) * 0.5;
+                let mut notes = crate::canon::enforce_humanoid_torso_rule(&mut self.suggestions);
+                notes.extend(crate::canon::sync_torso_suggestions(&mut self.suggestions, lo, hi, self.steps.canon, mode));
+                notes.extend(crate::canon::guard_suggestions(&mut self.suggestions, lo, hi, self.steps.canon, mode));
+                notes.extend(crate::canon::guard_manual_cuts(&mut self.manual_cuts, lo, hi, self.steps.canon, mode, cx));
+                self.contain_cache.clear();
+                let msg = if notes.is_empty() {
+                    "🧍 Humanoid torso rule on: only the neck and the waist may cut across the torso.".to_string()
+                } else {
+                    format!("🧍 Humanoid torso rule on — {}", notes.join("; "))
+                };
+                self.good(msg);
+            } else {
+                self.info("🧍 Humanoid torso rule on: only the neck and the waist may cut across the torso (load a figure to apply it).");
+            }
+        } else {
+            self.info("🧍 Humanoid torso rule off: the Diaphragm / Ab Crunch split is available again in the da Vinci Anatomy Guide.");
+        }
+    }
+
     /// One-click "Lock Torso / Fix Waist & Shoulder Cuts": flags and snaps every invalid flat
     /// horizontal waist or shoulder cut back to a valid anatomical boundary (or turns it off while
     /// the torso clamshell is locked), and anchors shoulder cuts as arm-socket planes.
@@ -649,7 +706,7 @@ impl App {
             self.warn(msg.clone());
             return msg;
         };
-        let (preset, mode) = (self.steps.canon, self.steps.torso_split);
+        let (preset, mode) = (self.steps.canon, self.steps.effective_torso_split());
         let notes = self.current_guide_notes(lo, hi, preset, mode);
         self.contain_cache.clear();
         let msg = if notes.is_empty() {
@@ -673,7 +730,7 @@ impl App {
             self.warn(msg.clone());
             return msg;
         };
-        let (preset, mode) = (self.steps.canon, self.steps.torso_split);
+        let (preset, mode) = (self.steps.canon, self.steps.effective_torso_split());
         let cx = (lo[0] + hi[0]) * 0.5;
         let mut notes = canon::sync_torso_suggestions(&mut self.suggestions, lo, hi, preset, mode);
         notes.extend(canon::snap_all_suggestions(&mut self.suggestions, lo, hi, preset, mode));
@@ -711,7 +768,7 @@ impl App {
     /// explicitly switch on the matching torso split when the torso was locked.
     pub fn davinci_snap_item(&mut self, item: SelItem) -> Option<String> {
         let (lo, hi) = self.davinci_bounds()?;
-        let (preset, mut mode) = (self.steps.canon, self.steps.torso_split);
+        let (preset, mut mode) = (self.steps.canon, self.steps.effective_torso_split());
         let cx = (lo[0] + hi[0]) * 0.5;
         self.snapshot_edit();
         match item {
@@ -730,7 +787,7 @@ impl App {
                     },
                     _ => None,
                 };
-                if let Some(m) = want_mode {
+                if let Some(m) = want_mode.filter(|m| !(self.steps.humanoid_torso_rule && *m == TorsoSplit::Diaphragm)) {
                     self.steps.torso_split = m;
                     mode = m;
                 }
@@ -769,7 +826,7 @@ impl App {
                     },
                     _ => None,
                 };
-                if let Some(m) = want_mode {
+                if let Some(m) = want_mode.filter(|m| !(self.steps.humanoid_torso_rule && *m == TorsoSplit::Diaphragm)) {
                     self.steps.torso_split = m;
                     mode = m;
                     let _ = canon::sync_torso_suggestions(&mut self.suggestions, lo, hi, preset, mode);
@@ -820,8 +877,18 @@ impl App {
             }
             ui.checkbox(&mut self.steps.davinci_overlay, "Show da Vinci overlay lines in the 3D view").on_hover_text("Synchronised 2D guide lines at every landmark, plus the target band and actual height of the selected cut or joint. Also drawn over reference photos in the Reference Viewer.");
             ui.label(RichText::new("Torso policy").strong());
+            let mut rule = self.steps.humanoid_torso_rule;
+            ui.checkbox(&mut rule, "🧍 Humanoid torso rule — only the neck & waist may cut across the torso")
+                .on_hover_text("On a humanoid, a cut may not cross the torso except at the neck and the waist. Turning this on locks the Ab Crunch / diaphragm split off (the same choice lives in Cut Checkpoints).");
+            if rule != self.steps.humanoid_torso_rule {
+                self.set_humanoid_torso_rule(rule);
+            }
+            let humanoid_rule = self.steps.humanoid_torso_rule;
             let mut chosen = self.steps.torso_split;
             for m in TorsoSplit::ALL {
+                if humanoid_rule && m == TorsoSplit::Diaphragm {
+                    continue;
+                }
                 ui.radio_value(&mut chosen, m, m.label()).on_hover_text(m.blurb());
             }
             ui.label(RichText::new(chosen.blurb()).size(11.0).color(Color32::from_gray(160)));
@@ -888,7 +955,7 @@ impl App {
     /// The Cut Lines sidebar: every cut line in the plan (joint cuts and extra cut planes).
     pub fn cut_lines_panel(&mut self, ui: &mut egui::Ui) {
         crate::ui::section(ui, "Cut Lines");
-        ui.label(RichText::new("The plan: nothing touches the mesh until you build in Step 5. Click to select, untick to mute, right-click for more.").size(11.5).color(Color32::from_gray(160)));
+        ui.label(RichText::new("The plan: nothing touches the mesh until you build the joints in Step 4 or export in Step 5. Click to select, untick to mute, right-click for more.").size(11.5).color(Color32::from_gray(160)));
         ui.horizontal_wrapped(|ui| {
             if ui.button("🔍 Auto-detect cuts & joints").on_hover_text("Offline scanner + classical anatomy canon (hand-placed joints are kept)").clicked() {
                 self.start_scan();
@@ -927,7 +994,7 @@ impl App {
         });
         let min_wall = self.settings().min_wall;
         let guide_bounds = self.model.as_ref().map(|m| m.bounds());
-        let (guide_preset, guide_mode) = (self.steps.canon, self.steps.torso_split);
+        let (guide_preset, guide_mode) = (self.steps.canon, self.steps.effective_torso_split());
         let mut act: Option<(SelItem, CutAction)> = None;
         egui::ScrollArea::vertical().id_salt("cutlines").max_height(240.0).show(ui, |ui| {
             for i in 0..self.suggestions.len() {
@@ -1213,11 +1280,11 @@ impl App {
         let mut lines: Vec<(bool, String)> = Vec::new();
         match &self.manifold {
             Some(r) if r.is_watertight() => lines.push((true, "Every part is watertight (closed, manifold).".into())),
-            Some(r) => lines.push((false, format!("Not watertight: {}. Run Fix manifold in Step 1 (Sculpt & Fix) or rebuild the joints.", r.summary()))),
+            Some(r) => lines.push((false, format!("Not watertight: {}. Run Fix manifold in Step 2 (Sculpt & Fix) or rebuild the joints.", r.summary()))),
             None => lines.push((false, "The mesh hasn't been checked yet.".into())),
         }
         let parts = self.model.as_ref().map(|m| m.parts.len()).unwrap_or(0);
-        lines.push((parts > 1, if parts > 1 { format!("{parts} separate parts.") } else { "Only one part: build the cuts and joints in Step 4 first (or export the whole figure as one STL).".into() }));
+        lines.push((parts > 1, if parts > 1 { format!("{parts} separate parts.") } else { "Only one part: build the cuts and joints in Steps 3 & 4 first (or export the whole figure as one STL).".into() }));
         if self.steps.check.is_empty() {
             self.run_clearance_check();
         }
@@ -1671,12 +1738,13 @@ mod tests {
     #[test]
     fn five_guided_steps_match_the_workflow() {
         let names: Vec<&str> = STEPS.iter().map(|s| s.1).collect();
-        assert_eq!(names, ["1. Pics to 3D", "2. Sculpt & Fix", "3. Cut", "4. Add Joints", "5. Test & Export"]);
+        assert_eq!(names, ["1. Pics to 3D", "2. Sculpt & Fix", "3. Cut Points", "4. Cut", "5. Add Joints", "6. Test & Export"]);
         assert_eq!(STEPS[0].2[0].0, Tab::Pics);
         assert_eq!(STEPS[1].2[0].0, Tab::Sculpt);
-        assert_eq!(STEPS[2].2[0].0, Tab::Cut);
-        assert_eq!(STEPS[3].2[0].0, Tab::Joints);
-        assert_eq!(STEPS[4].2[0].0, Tab::Test);
-        assert_eq!(STEPS[4].2[1].0, Tab::Check);
+        assert_eq!(STEPS[2].2[0].0, Tab::Checkpoints);
+        assert_eq!(STEPS[3].2[0].0, Tab::Cut);
+        assert_eq!(STEPS[4].2[0].0, Tab::Joints);
+        assert_eq!(STEPS[5].2[0].0, Tab::Test);
+        assert_eq!(STEPS[5].2[1].0, Tab::Check);
     }
 }

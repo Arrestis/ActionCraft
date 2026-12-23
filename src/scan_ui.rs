@@ -1,4 +1,4 @@
-//! "Scan Anatomy & Suggest Joints" workflow and the Resize & Orient bar.
+﻿//! "Scan Anatomy & Suggest Joints" workflow and the Resize & Orient bar.
 
 use crate::anatomy::{self, Region};
 use crate::app::*;
@@ -32,6 +32,36 @@ impl ScanMethod {
     }
 }
 
+/// Optional AI vision toggle shown in the Cut Checkpoints tab. The built-in da Vinci / Gray's
+/// Anatomy engine always runs; this only picks what else refines the result. "Online AI" points at
+/// the cloud generators in Step 1 (Meshy / Tripo / Rodin) â€” the anatomy scanner itself stays on this
+/// PC, so it keeps the offline engine as its method.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum VisionMode {
+    #[default]
+    OfflineOnly,
+    LocalAI,
+    OnlineAI,
+}
+
+impl VisionMode {
+    pub const ALL: [VisionMode; 3] = [VisionMode::OfflineOnly, VisionMode::LocalAI, VisionMode::OnlineAI];
+    pub fn label(self) -> &'static str {
+        match self {
+            VisionMode::OfflineOnly => "Offline Only (da Vinci + Gray's Anatomy)",
+            VisionMode::LocalAI => "Local AI",
+            VisionMode::OnlineAI => "Online AI",
+        }
+    }
+    pub fn scan_method(self) -> ScanMethod {
+        match self {
+            VisionMode::OfflineOnly => ScanMethod::BuiltIn,
+            VisionMode::LocalAI => ScanMethod::LocalVision,
+            VisionMode::OnlineAI => ScanMethod::Auto,
+        }
+    }
+}
+
 const PRESETS: [(&str, f32); 3] = [("5.5\" (140 mm)", 140.0), ("6\" (152 mm)", 152.4), ("3.75\" (95 mm)", 95.25)];
 
 impl App {
@@ -61,7 +91,7 @@ impl App {
         self.suggestions.clear();
         self.ground_and_center(false);
         self.frame_model();
-        self.info(format!("Rotated {deg:+.0}° around {}", ["X", "Y", "Z"][blender_axis.min(2)]));
+        self.info(format!("Rotated {deg:+.0}Â° around {}", ["X", "Y", "Z"][blender_axis.min(2)]));
     }
 
     /// Lowest point on the ground (Z = 0 in Blender, Y = 0 here), centred on the origin.
@@ -106,25 +136,25 @@ impl App {
             s.diameter *= k.clamp(0.5, 2.0);
         }
         self.frame_model();
-        self.good(format!("Resized to {:.1} mm ({:.2} in) tall, aspect ratio kept (×{k:.3})", height_mm, height_mm / 25.4));
+        self.good(format!("Resized to {:.1} mm ({:.2} in) tall, aspect ratio kept (Ã—{k:.3})", height_mm, height_mm / 25.4));
     }
 
     pub fn transform_ui(&mut self, ui: &mut egui::Ui) {
         let Some(m) = &self.model else { return };
         let (lo, hi) = m.bounds();
         let (w, d, h) = (hi[0] - lo[0], hi[2] - lo[2], hi[1] - lo[1]);
-        ui.label(RichText::new(format!("📏 {w:.1} × {d:.1} × {h:.1} mm  (W × D × H)")).strong());
-        ui.label(RichText::new(format!("Height {:.2} in · lowest point at {:.2} mm", h / 25.4, lo[1])).size(12.0).color(Color32::from_gray(160)));
+        ui.label(RichText::new(format!("ðŸ“ {w:.1} Ã— {d:.1} Ã— {h:.1} mm  (W Ã— D Ã— H)")).strong());
+        ui.label(RichText::new(format!("Height {:.2} in Â· lowest point at {:.2} mm", h / 25.4, lo[1])).size(12.0).color(Color32::from_gray(160)));
         egui::Grid::new("rot").num_columns(5).spacing([4.0, 4.0]).show(ui, |ui| {
             for (axis, name) in ["Rotate X", "Rotate Y", "Rotate Z"].iter().enumerate() {
                 ui.label(*name);
                 for deg in [-90.0f32, 90.0, 180.0] {
-                    if ui.small_button(format!("{deg:+.0}°")).clicked() {
+                    if ui.small_button(format!("{deg:+.0}Â°")).clicked() {
                         self.rotate_model(axis, deg);
                     }
                 }
                 ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut self.fine_rot[axis]).range(-45.0..=45.0).speed(0.5).suffix("°"));
+                    ui.add(egui::DragValue::new(&mut self.fine_rot[axis]).range(-45.0..=45.0).speed(0.5).suffix("Â°"));
                     if ui.small_button("Apply").on_hover_text("Apply this fine rotation").clicked() && self.fine_rot[axis] != 0.0 {
                         let a = self.fine_rot[axis];
                         self.fine_rot[axis] = 0.0;
@@ -134,7 +164,7 @@ impl App {
                 ui.end_row();
             }
         });
-        if ui.button("⬇ Auto-align to ground & centre").clicked() {
+        if ui.button("â¬‡ Auto-align to ground & centre").clicked() {
             self.push_undo();
             self.ground_and_center(true);
         }
@@ -165,56 +195,87 @@ impl App {
             .clicked()
         {
             self.send_model_job("transform", json!({"rotate_deg": [0, 0, 0], "scale": 1.0, "ground": true}), "transform");
-            self.info("Blender is applying transforms…");
+            self.info("Blender is applying transformsâ€¦");
         }
     }
 
     // ------------------------------------------------------------ scanning
 
+    /// Run the anatomy scan. Small models are scanned right away; big ones (hundreds of thousands of
+    /// triangles and up) are scanned on a background thread using every CPU core, so the window keeps
+    /// drawing and the status bar shows progress. `poll_scan` picks up the result.
     pub fn start_scan(&mut self) {
-        let Some(model) = self.model.clone() else { return };
-        let model = &model;
-        // the offline Anatomical & Geometric Auto-Segmentation Engine (pinches + surface landmarks)
-        let base = match anatomy::auto_detect_with_pose(model, self.outfit, self.pose_mode) {
-            Ok(r) => r,
+        let Some(model) = self.model.as_ref() else { return };
+        let input = ScanInput {
+            model: std::sync::Arc::new(model.clone()),
+            prior: self.suggestions.clone(),
+            outfit: self.outfit,
+            pose: self.pose_mode,
+            canon_blend: self.steps.canon_blend,
+            canon: self.steps.canon,
+            torso: self.steps.effective_torso_split(),
+            min_wall: self.settings().min_wall,
+            clearance: self.settings().swivel,
+            arch: self.arch,
+            restraint: self.restraint,
+        };
+        if model.tri_count() < BACKGROUND_SCAN_TRIS {
+            let out = compute_scan(&input);
+            self.finish_scan(out);
+            return;
+        }
+        let key = crate::checkpoints::model_fingerprint(model);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            let out = compute_scan(&input);
+            crate::app::time_log("anatomy scan (background, all cores)", t);
+            let _ = tx.send(out);
+        });
+        self.scan_job = Some((key, std::time::Instant::now(), rx));
+        self.scan_status = Some("Scanning the anatomy in the background…".into());
+        self.info("Scanning the anatomy for joints in the background (all CPU cores)…");
+    }
+
+    /// Pick up a background scan when it's done (skipped if the model changed meanwhile).
+    pub fn poll_scan(&mut self) {
+        let Some((key, _, rx)) = &self.scan_job else { return };
+        let out = match rx.try_recv() {
+            Ok(o) => o,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => {
+                self.scan_job = None;
+                self.warn("The anatomy scan stopped unexpectedly.");
+                return;
+            }
+        };
+        let key = *key;
+        self.scan_job = None;
+        let same = self.model.as_ref().map(|m| crate::checkpoints::model_fingerprint(m) == key).unwrap_or(false);
+        if !same {
+            self.info("The model changed while scanning, so that scan result was skipped. Re-scan when ready.");
+            return;
+        }
+        self.finish_scan(out);
+    }
+
+    fn finish_scan(&mut self, out: Result<ScanOutput, String>) {
+        let out = match out {
+            Ok(o) => o,
             Err(e) => {
                 self.scan_status = Some(e.clone());
                 self.warn(format!("Anatomy scan: {e}"));
                 return;
             }
         };
-        // locked (hand-placed) joints survive a re-scan; the scan only fills in the others
-        let (mut fresh, n_locked) = merge_rescan(&self.suggestions, base.suggestions);
-        // blend with the classical anatomy canon (da Vinci / Gray's Anatomy): joints that landed outside
-        // their anatomical band are pulled towards it
-        let canon_notes = if self.steps.canon_blend {
-            let (lo, hi) = model.bounds();
-            crate::canon::blend(&mut fresh, lo, hi, self.steps.canon)
-        } else {
-            Vec::new()
-        };
-        // da Vinci Engine: torso policy (locked by default) and shoulder arm-socket planes
-        let (blo, bhi) = model.bounds();
-        let torso_notes = crate::canon::sync_torso_suggestions(&mut fresh, blo, bhi, self.steps.canon, self.steps.torso_split);
-        let guard_notes = crate::canon::guard_suggestions(&mut fresh, blo, bhi, self.steps.canon, self.steps.torso_split);
-        // remember where the scan put each joint, for "Reset to auto-detect"
-        for s in fresh.iter_mut().filter(|s| !s.locked) {
-            s.auto = Some((s.point, s.normal, s.kind));
-        }
-        // size every new joint from the limb's own local width at that spot (across the limb axis)
-        let (min_wall, clearance, fig_scale) = (self.settings().min_wall, self.settings().swivel, fig_scale(model));
-        let mut thin = Vec::new();
-        for s in fresh.iter_mut().filter(|s| !s.locked) {
-            if let Some(note) = measure_and_size(model, s, min_wall, clearance, fig_scale) {
-                thin.push(format!("{}: {note}", s.name()));
-            }
-        }
+        let ScanOutput { fresh, n_locked, pose, canon_notes, torso_notes, guard_notes, thin, contain, contained } = out;
         self.suggestions = fresh;
         self.sugg_sel = None;
         self.sel_item = None;
-        self.apply_articulation(None, false);
-        let contained = self.enforce_containment(None);
-        let mut notes = vec![format!("Offline engine ({}) found {} spots ({}), sized from each limb's local width.", self.outfit.short(), self.suggestions.len(), base.pose)];
+        for (i, k, c) in contain {
+            self.contain_cache.insert(i, (k, c));
+        }
+        let mut notes = vec![format!("Offline engine ({}) found {} spots ({}), sized from each limb's local width.", self.outfit.short(), self.suggestions.len(), pose)];
         if !thin.is_empty() {
             notes.push(format!("Thin spots: {}.", thin.join("; ")));
         }
@@ -234,14 +295,14 @@ impl App {
         if matches!(method, ScanMethod::Blender | ScanMethod::Auto) {
             if self.blender_ready() {
                 self.send_model_job("anatomy", json!({"pose": self.pose_mode.key()}), "anatomy");
-                notes.push("Blender is measuring cross-sections…".into());
+                notes.push("Blender is measuring cross-sectionsâ€¦".into());
             } else if method == ScanMethod::Blender {
                 notes.push("Blender isn't connected, so the built-in result is shown.".into());
             }
         }
         if method == ScanMethod::LocalVision {
             match self.start_vision_helper() {
-                Ok(what) => notes.push(format!("The {what} is refining the joints…")),
+                Ok(what) => notes.push(format!("The {what} is refining the jointsâ€¦")),
                 Err(e) => notes.push(e),
             }
         }
@@ -301,12 +362,12 @@ impl App {
             .iter()
             .filter(|s| s.enabled && (s.has_rom() || s.has_rom2() || s.region == anatomy::Region::Knee))
             .map(|s| {
-                let mut t = format!("{} {:.0}°…{:.0}°", s.name(), s.rom[0], s.rom[1]);
+                let mut t = format!("{} {:.0}Â°â€¦{:.0}Â°", s.name(), s.rom[0], s.rom[1]);
                 if s.has_rom2() {
-                    t += &format!(", {} {:.0}°…{:.0}°", s.rom2_label().unwrap_or("twist").to_lowercase(), s.rom2[0], s.rom2[1]);
+                    t += &format!(", {} {:.0}Â°â€¦{:.0}Â°", s.rom2_label().unwrap_or("twist").to_lowercase(), s.rom2[0], s.rom2[1]);
                 }
                 if let Some(l) = anatomy::rom3_label(s) {
-                    t += &format!(", {} {:.0}°…{:.0}°", l.to_lowercase(), s.rom3[0], s.rom3[1]);
+                    t += &format!(", {} {:.0}Â°â€¦{:.0}Â°", l.to_lowercase(), s.rom3[0], s.rom3[1]);
                 }
                 if s.hard_stop {
                     t += " (stops)";
@@ -322,7 +383,7 @@ impl App {
         // da Vinci guard always runs before anything is cut / jointed
         let (glo, ghi) = model.bounds();
         let gcx = (glo[0] + ghi[0]) * 0.5;
-        let (gpreset, gmode) = (self.steps.canon, self.steps.torso_split);
+        let (gpreset, gmode) = (self.steps.canon, self.steps.effective_torso_split());
         let mut guard_notes = crate::canon::guard_suggestions(&mut self.suggestions, glo, ghi, gpreset, gmode);
         guard_notes.extend(crate::canon::guard_manual_cuts(&mut self.manual_cuts, glo, ghi, gpreset, gmode, gcx));
         let plan = plan_cuts_and_joints(model, &self.suggestions, self.settings(), self.rom_relief, &self.templates, &self.manual_cuts);
@@ -342,15 +403,15 @@ impl App {
             msg += &format!(" ({} skipped: {})", plan.skipped.len(), plan.skipped.join(", "));
         }
         if !guard_notes.is_empty() {
-            msg += &format!(" · da Vinci guard: {}", guard_notes.join("; "));
+            msg += &format!(" Â· da Vinci guard: {}", guard_notes.join("; "));
         }
         if joints {
             if self.blender_ready() {
                 let n = plan.joints.len();
                 self.send_model_job("joints", json!({"joints": plan.joints, "prep_voxel_mm": self.joint_prep_mm}), "joints");
-                msg += &format!("; Blender is building {n} joints recessed inside the limbs…");
+                msg += &format!("; Blender is building {n} joints recessed inside the limbsâ€¦");
             } else {
-                msg += "; joints need Blender (use 'Find Blender…')";
+                msg += "; joints need Blender (use 'Find Blenderâ€¦')";
             }
         }
         self.suggestions.clear();
@@ -379,12 +440,12 @@ impl App {
             });
         });
         ui.label(RichText::new(self.pose_mode.blurb()).size(11.0).color(Color32::from_gray(150)));
-        ui.label(RichText::new("✔ 100% offline: nothing to download. The optional helper below only uses a model already on this PC.").size(11.5).color(OK));
+        ui.label(RichText::new("âœ” 100% offline: nothing to download. The optional helper below only uses a model already on this PC.").size(11.5).color(OK));
         self.vision_settings_ui(ui);
-        if ui.button("🔍 Find landmarks with this scanner").on_hover_text("Shows the neck, shoulders, elbows, wrists, waist, hips, knees and ankles it finds; Auto-split then cuts there").clicked() {
+        if ui.button("ðŸ” Find landmarks with this scanner").on_hover_text("Shows the neck, shoulders, elbows, wrists, waist, hips, knees and ankles it finds; Auto-split then cuts there").clicked() {
             self.start_scan();
         }
-        if ui.button("📚 Reference pictures").on_hover_text("Your own reference photos and assembly sheets at full native resolution, with Z height lines (head 100% … ankles 6%) to compare the scan against").clicked() {
+        if ui.button("ðŸ“š Reference pictures").on_hover_text("Your own reference photos and assembly sheets at full native resolution, with Z height lines (head 100% â€¦ ankles 6%) to compare the scan against").clicked() {
             self.refs.open = !self.refs.open;
         }
         if let Some(s) = &self.scan_status {
@@ -425,7 +486,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut s.enabled, "");
                     crate::icons::joint_icon(ui, s.kind, 22.0, anatomy::joint_color(s.kind));
-                    let r = ui.selectable_label(self.sugg_sel == Some(i), s.name()).on_hover_text("Click to edit · right-click for more (snap, mirror, duplicate, delete…)");
+                    let r = ui.selectable_label(self.sugg_sel == Some(i), s.name()).on_hover_text("Click to edit Â· right-click for more (snap, mirror, duplicate, deleteâ€¦)");
                     if r.clicked() {
                         self.sugg_sel = if self.sugg_sel == Some(i) { None } else { Some(i) };
                         self.mouse.focus = crate::mouse_ui::DeleteFocus::Scene;
@@ -442,7 +503,7 @@ impl App {
                         Some(lm) => format!("Snap {} to the da Vinci {} ratio", s.name(), lm.short()),
                         None => format!("{} sits between table lines (no direct da Vinci landmark)", s.name()),
                     };
-                    if ui.add_enabled(can_snap, egui::Button::new("📐").small()).on_hover_text(tip).clicked() {
+                    if ui.add_enabled(can_snap, egui::Button::new("ðŸ“").small()).on_hover_text(tip).clicked() {
                         snap_request = Some(i);
                     }
                     ui.label(RichText::new(s.kind.label()).size(11.0).color(Color32::from_gray(160)));
@@ -465,7 +526,7 @@ impl App {
             self.joint_editor(ui, i);
         }
         ui.horizontal(|ui| {
-            if ui.button("➕ Add joint at selected part").on_hover_text("Adds a hand-placed joint where the selected part joins its neighbour (or at the view centre)").clicked() {
+            if ui.button("âž• Add joint at selected part").on_hover_text("Adds a hand-placed joint where the selected part joins its neighbour (or at the view centre)").clicked() {
                 self.add_manual_joint();
             }
             ui.checkbox(&mut self.swing_preview_all, "Show all swing arcs");
@@ -488,7 +549,7 @@ pub fn draw_swing_arc(p: &egui::Painter, view: &crate::render::View, s: &anatomy
     // orange = bend, cyan = twist / side swing / spread
     let bend = (Color32::from_rgba_unmultiplied(255, 150, 60, alpha), Color32::from_rgba_unmultiplied(255, 150, 60, if strong { 45 } else { 20 }));
     let turn = (Color32::from_rgba_unmultiplied(70, 220, 235, alpha), Color32::from_rgba_unmultiplied(70, 220, 235, if strong { 40 } else { 16 }));
-    // (axis, range, arm direction at 0°, arm length, colours)
+    // (axis, range, arm direction at 0Â°, arm length, colours)
     let mut sweeps: Vec<(V3, [f32; 2], V3, f32, (Color32, Color32))> = Vec::new();
     if s.has_rom() {
         sweeps.push((s.hinge_axis(), s.rom, n, reach, bend));
@@ -521,7 +582,7 @@ pub fn draw_swing_arc(p: &egui::Painter, view: &crate::render::View, s: &anatomy
         for (end, ang) in [(pts[0], a0), (*pts.last().unwrap(), a1)] {
             p.line_segment([pc, end], Stroke::new(1.5_f32, col));
             if strong {
-                p.text(end + egui::vec2(4.0, -4.0), egui::Align2::LEFT_BOTTOM, format!("{ang:+.0}°"), egui::FontId::proportional(11.0), Color32::from_rgb(255, 190, 120));
+                p.text(end + egui::vec2(4.0, -4.0), egui::Align2::LEFT_BOTTOM, format!("{ang:+.0}Â°"), egui::FontId::proportional(11.0), Color32::from_rgb(255, 190, 120));
             }
         }
     }
@@ -558,9 +619,9 @@ impl App {
         ui.group(|ui| {
             ui.horizontal(|ui| {
                 crate::icons::joint_icon(ui, s.kind, 28.0, anatomy::joint_color(s.kind));
-                ui.label(RichText::new(format!("{} · {}", s.name(), s.source)).strong());
+                ui.label(RichText::new(format!("{} Â· {}", s.name(), s.source)).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if s.locked { "🔒 Locked" } else { "🔓 Lock" };
+                    let label = if s.locked { "ðŸ”’ Locked" } else { "ðŸ”“ Lock" };
                     ui.toggle_value(&mut s.locked, label)
                         .on_hover_text("Keep this joint exactly where you put it when you scan again or change the print profile");
                 });
@@ -569,18 +630,18 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 match contain {
                     Some(c) if c.ok(min_wall) => {
-                        ui.label(RichText::new(format!("✔ Mesh Containment OK · wall margin {:.2} mm", c.margin)).strong().color(OK))
+                        ui.label(RichText::new(format!("âœ” Mesh Containment OK Â· wall margin {:.2} mm", c.margin)).strong().color(OK))
                             .on_hover_text(format!("Every part of this joint stays at least {min_wall:.1} mm inside the outer surface{}", if c.swing { ", through its whole swing" } else { "" }));
                     }
                     Some(c) => {
-                        let txt = if c.protrudes { format!("⚠ Breaks through the outer wall ({:.2} mm)", c.margin) } else { format!("⚠ Wall margin {:.2} mm (needs {min_wall:.1} mm)", c.margin) };
+                        let txt = if c.protrudes { format!("âš  Breaks through the outer wall ({:.2} mm)", c.margin) } else { format!("âš  Wall margin {:.2} mm (needs {min_wall:.1} mm)", c.margin) };
                         ui.label(RichText::new(txt).strong().color(Color32::from_rgb(255, 80, 80)));
                         if ui.small_button("Fit inside mesh").on_hover_text("Move it inwards and shrink it until it keeps the minimum wall").clicked() {
                             fit_now = true;
                         }
                     }
                     None => {
-                        ui.label(RichText::new("Checking mesh containment…").color(Color32::from_gray(150)));
+                        ui.label(RichText::new("Checking mesh containmentâ€¦").color(Color32::from_gray(150)));
                     }
                 }
             });
@@ -589,7 +650,7 @@ impl App {
                     .on_hover_text("Normally ActionCraft pulls a joint back inside the figure when it gets too close to the skin. Tick this to place it exactly where you want, even through the wall");
             });
             let current = match s.template.as_ref().and_then(|id| templates.iter().find(|t| &t.id == id)) {
-                Some(t) => format!("★ {}", t.name),
+                Some(t) => format!("â˜… {}", t.name),
                 None => s.kind.label().to_string(),
             };
             egui::ComboBox::from_id_salt("sugg_kind").selected_text(current).show_ui(ui, |ui| {
@@ -607,7 +668,7 @@ impl App {
                     ui.separator();
                     ui.label(RichText::new("My Templates").small().color(Color32::from_gray(140)));
                     for t in &templates {
-                        if ui.selectable_label(s.template.as_deref() == Some(t.id.as_str()), format!("★ {}", t.name)).clicked() {
+                        if ui.selectable_label(s.template.as_deref() == Some(t.id.as_str()), format!("â˜… {}", t.name)).clicked() {
                             s.template = Some(t.id.clone());
                             s.template_exact = t.size_mode == "exact";
                             s.kind = t.behaves_like();
@@ -621,7 +682,7 @@ impl App {
             if s.template.is_some() {
                 ui.horizontal(|ui| {
                     ui.label("Template size");
-                    ui.selectable_value(&mut s.template_exact, false, "Auto-fit (55–70%)");
+                    ui.selectable_value(&mut s.template_exact, false, "Auto-fit (55â€“70%)");
                     ui.selectable_value(&mut s.template_exact, true, "Exact 1:1 mm");
                 });
             }
@@ -635,20 +696,20 @@ impl App {
             let n = normalize(s.normal);
             let mut turn = n[0].atan2(n[2]).to_degrees();
             let mut tilt = n[1].clamp(-1.0, 1.0).asin().to_degrees();
-            let ch1 = ui.add(egui::Slider::new(&mut turn, -180.0..=180.0).text("Direction turn").suffix("°")).changed();
-            let ch2 = ui.add(egui::Slider::new(&mut tilt, -90.0..=90.0).text("Direction tilt").suffix("°")).changed();
+            let ch1 = ui.add(egui::Slider::new(&mut turn, -180.0..=180.0).text("Direction turn").suffix("Â°")).changed();
+            let ch2 = ui.add(egui::Slider::new(&mut tilt, -90.0..=90.0).text("Direction tilt").suffix("Â°")).changed();
             if ch1 || ch2 {
                 let (t, p) = (turn.to_radians(), tilt.to_radians());
                 s.normal = [p.cos() * t.sin(), p.sin(), p.cos() * t.cos()];
             }
             if s.kind != JointKind::Peg {
-                ui.add(egui::Slider::new(&mut s.hinge_deg, -180.0..=180.0).text("Hinge / swing axis").suffix("°"))
+                ui.add(egui::Slider::new(&mut s.hinge_deg, -180.0..=180.0).text("Hinge / swing axis").suffix("Â°"))
                     .on_hover_text("Spins the pin axis around the joint direction (cyan handle in the view)");
                 ui.horizontal(|ui| {
                     ui.label(if s.kind == JointKind::Ball { "Bend (fwd/back)" } else { "Bend min / max" });
-                    ui.add(egui::DragValue::new(&mut s.rom[0]).range(-180.0..=0.0).speed(1.0).suffix("°"));
+                    ui.add(egui::DragValue::new(&mut s.rom[0]).range(-180.0..=0.0).speed(1.0).suffix("Â°"));
                     ui.label("to");
-                    ui.add(egui::DragValue::new(&mut s.rom[1]).range(0.0..=180.0).speed(1.0).suffix("°"));
+                    ui.add(egui::DragValue::new(&mut s.rom[1]).range(0.0..=180.0).speed(1.0).suffix("Â°"));
                     if ui.small_button("Typical").clicked() {
                         s.rom = s.default_rom();
                     }
@@ -657,9 +718,9 @@ impl App {
             if let Some(what) = s.rom2_label() {
                 ui.horizontal(|ui| {
                     ui.label(format!("{what} min / max"));
-                    ui.add(egui::DragValue::new(&mut s.rom2[0]).range(-180.0..=0.0).speed(1.0).suffix("°"));
+                    ui.add(egui::DragValue::new(&mut s.rom2[0]).range(-180.0..=0.0).speed(1.0).suffix("Â°"));
                     ui.label("to");
-                    ui.add(egui::DragValue::new(&mut s.rom2[1]).range(0.0..=180.0).speed(1.0).suffix("°"));
+                    ui.add(egui::DragValue::new(&mut s.rom2[1]).range(0.0..=180.0).speed(1.0).suffix("Â°"));
                     if ui.small_button("Typical").clicked() {
                         s.rom2 = s.default_rom2();
                     }
@@ -671,9 +732,9 @@ impl App {
             if let Some(what) = anatomy::rom3_label(s) {
                 ui.horizontal(|ui| {
                     ui.label(format!("{what} min / max"));
-                    ui.add(egui::DragValue::new(&mut s.rom3[0]).range(-180.0..=0.0).speed(1.0).suffix("°"));
+                    ui.add(egui::DragValue::new(&mut s.rom3[0]).range(-180.0..=0.0).speed(1.0).suffix("Â°"));
                     ui.label("to");
-                    ui.add(egui::DragValue::new(&mut s.rom3[1]).range(0.0..=180.0).speed(1.0).suffix("°"));
+                    ui.add(egui::DragValue::new(&mut s.rom3[1]).range(0.0..=180.0).speed(1.0).suffix("Â°"));
                 });
             }
             // anatomical movement restraints: real stops built into the parts
@@ -719,7 +780,7 @@ impl App {
             });
             ui.label(
                 RichText::new(match s.kind {
-                    JointKind::Peg => "Swivel: turns a full 360°. Set a twist range (Typical) to have Blender swing it and relieve anything it would hit, like armour or a coat. Cyan arc = twist.",
+                    JointKind::Peg => "Swivel: turns a full 360Â°. Set a twist range (Typical) to have Blender swing it and relieve anything it would hit, like armour or a coat. Cyan arc = twist.",
                     JointKind::Ball => "Ball: bends forward/back (orange arc) and swings side to side (cyan arc).",
                     JointKind::SwivelHinge => "Bends about the pin (orange arc) and twists on its peg (cyan arc).",
                     JointKind::TBar => "Hips kick forward/back (orange arc) and spread outward (cyan arc).",
@@ -741,20 +802,20 @@ impl App {
                 ui.add(egui::Slider::new(&mut s.diameter, 1.5..=14.0).text("Diameter").suffix(" mm").fixed_decimals(2));
             } else {
                 let before_mult = s.scale_mult;
-                ui.add(egui::Slider::new(&mut s.scale_mult, 0.5..=1.5).text("Joint Scale Multiplier").suffix("×").fixed_decimals(2));
+                ui.add(egui::Slider::new(&mut s.scale_mult, 0.5..=1.5).text("Joint Scale Multiplier").suffix("Ã—").fixed_decimals(2));
                 if (before_mult - s.scale_mult).abs() > 1e-6 {
                     if let Some(w) = s.measured.map(|m| m.0) {
                         s.diameter = anatomy::auto_diameter(s.region, w, s.scale_mult, min_wall, clearance + s.socket_extra(), fscale).0;
                     }
                 }
                 ui.label(RichText::new(format!(
-                    "Diameter {:.2} mm = 50–60% of the local part width, held to {:.1}–{:.1} mm for a 5.5\" {}",
+                    "Diameter {:.2} mm = 50â€“60% of the local part width, held to {:.1}â€“{:.1} mm for a 5.5\" {}",
                     s.diameter, cap_lo * fscale, cap_hi * fscale, s.region.label().to_lowercase()
                 )).size(11.5).color(Color32::from_gray(160)));
             }
             // garment-preserving recess (collar, cuff, robe hem, boot top)
             let mut keep = s.garment_depth > 0.0;
-            if ui.checkbox(&mut keep, "👕 Keep the outfit rim whole (collar / cuff / robe / boot top)")
+            if ui.checkbox(&mut keep, "ðŸ‘• Keep the outfit rim whole (collar / cuff / robe / boot top)")
                 .on_hover_text("Instead of slicing through a collar or cuff, the rim past the seam stays on its shell and the limb plugs into a well inside it")
                 .changed()
             {
@@ -764,7 +825,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label("Rim depth");
                     ui.add(egui::DragValue::new(&mut s.garment_depth).range(0.5..=30.0).speed(0.05).fixed_decimals(2).suffix(" mm"));
-                    ui.label("Limb plug Ø");
+                    ui.label("Limb plug Ã˜");
                     let mut core = s.garment_core_d(min_wall, clearance);
                     if ui.add(egui::DragValue::new(&mut core).range(2.0..=40.0).speed(0.05).fixed_decimals(2).suffix(" mm")).changed() {
                         s.garment_core = core;
@@ -790,7 +851,7 @@ impl App {
                 let pins = if s.kind == JointKind::DoublePin { 2 } else { 1 };
                 let text = match pin_width {
                     Some(w) => format!(
-                        "{pins} × {} ≈ {:.1} mm long (joint {w:.1} mm wide − 2 × {:.2} mm seal caps − 0.15 mm end play; exact after building). Holes {:.2} mm.",
+                        "{pins} Ã— {} â‰ˆ {:.1} mm long (joint {w:.1} mm wide âˆ’ 2 Ã— {:.2} mm seal caps âˆ’ 0.15 mm end play; exact after building). Holes {:.2} mm.",
                         if src == crate::settings::PinSource::CraftRod { format!("{:.1} mm craft rod cut", st.rod_mm) } else { "printed pin".into() },
                         st.rod_length(w), st.seal_mm, st.hole_mm
                     ),
@@ -805,7 +866,7 @@ impl App {
                 if ui.add(egui::DragValue::new(&mut depth).range(1.0..=30.0).speed(0.05).fixed_decimals(2).suffix(" mm")).changed() {
                     s.depth = depth;
                 }
-                for (txt, step) in [("−0.1", -0.1f32), ("+0.1", 0.1)] {
+                for (txt, step) in [("âˆ’0.1", -0.1f32), ("+0.1", 0.1)] {
                     if ui.small_button(txt).clicked() {
                         s.depth = (depth + step).max(1.0);
                     }
@@ -824,10 +885,10 @@ impl App {
                 ui.label(RichText::new(format!("Host part is {:.1} mm thick along the joint axis; 1/5 = {:.2} mm", s.host_len, anatomy::fifth_depth(s.host_len))).size(11.5).color(Color32::from_gray(160)));
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.button("🎯 Snap to Part Center").on_hover_text("Slices the body part at this joint, moves the pivot to the exact middle of that part's cross-section, re-sizes the joint and reports the width and wall").clicked() {
+                if ui.button("ðŸŽ¯ Snap to Part Center").on_hover_text("Slices the body part at this joint, moves the pivot to the exact middle of that part's cross-section, re-sizes the joint and reports the width and wall").clicked() {
                     snap = true;
                 }
-                if ui.button("↕ Align to Limb Axis").on_hover_text("Points the joint along the body part's own long axis").clicked() {
+                if ui.button("â†• Align to Limb Axis").on_hover_text("Points the joint along the body part's own long axis").clicked() {
                     align = true;
                 }
                 if ui.small_button("Flip direction").clicked() {
@@ -836,9 +897,9 @@ impl App {
             });
             if let Some((d, wall)) = s.measured {
                 let col = if wall >= min_wall { OK } else { BAD };
-                ui.label(RichText::new(format!("Limb Ø {d:.1} mm · wall around the socket ≈ {wall:.2} mm (needs ≥ {min_wall:.1} mm)")).color(col));
+                ui.label(RichText::new(format!("Limb Ã˜ {d:.1} mm Â· wall around the socket â‰ˆ {wall:.2} mm (needs â‰¥ {min_wall:.1} mm)")).color(col));
             }
-            let label = if s.parts.is_some() { "🛠 Build just this joint" } else { "✂ Cut & build just this joint" };
+            let label = if s.parts.is_some() { "ðŸ›  Build just this joint" } else { "âœ‚ Cut & build just this joint" };
             if ui.button(label).clicked() {
                 apply_one = true;
             }
@@ -891,7 +952,7 @@ impl App {
         sm.normal = axis;
         sm.locked = true;
         sm.source = "hand-placed";
-        self.good(format!("Aligned to the long axis of {name} (turned {turned:.1}°)"));
+        self.good(format!("Aligned to the long axis of {name} (turned {turned:.1}Â°)"));
     }
 
     /// Slice the limb with the joint plane to centre the pivot, and measure the limb and walls.
@@ -947,7 +1008,7 @@ impl App {
                 let (d, wall) = (sm.diameter, sm.measured.map(|m| m.1).unwrap_or(0.0));
                 sm.locked = true;
                 sm.source = "hand-placed";
-                let mut msg = format!("Centred in the limb (moved {moved:.2} mm): local width {narrow:.1}–{wide:.1} mm, joint {d:.2} mm, wall left {wall:.2} mm");
+                let mut msg = format!("Centred in the limb (moved {moved:.2} mm): local width {narrow:.1}â€“{wide:.1} mm, joint {d:.2} mm, wall left {wall:.2} mm");
                 if let Some(n) = note {
                     msg += &format!(" ({n})");
                 }
@@ -979,7 +1040,7 @@ impl App {
         self.manifold = self.model.as_ref().map(|m| m.manifold_report());
         if self.blender_ready() {
             self.send_model_job("joints", json!({"joints": plan.joints, "prep_voxel_mm": self.joint_prep_mm}), "joints");
-            self.info(format!("Cut made at {}; Blender is building the joint and clearing its range of motion…", one.name()));
+            self.info(format!("Cut made at {}; Blender is building the joint and clearing its range of motionâ€¦", one.name()));
         } else {
             self.warn("Cut made; building the joint needs Blender.");
         }
@@ -1021,6 +1082,94 @@ impl App {
         }
         self.info("Added a hand-placed joint: drag its handles in the view, then 'Snap to limb centre'.");
     }
+}
+
+/// Models with at least this many triangles are scanned on a background thread.
+pub const BACKGROUND_SCAN_TRIS: usize = 150_000;
+
+/// Everything the anatomy scan needs, copied out of the app so it can run on another thread.
+pub struct ScanInput {
+    pub model: std::sync::Arc<Model>,
+    pub prior: Vec<anatomy::Suggestion>,
+    pub outfit: anatomy::OutfitPreset,
+    pub pose: anatomy::PoseMode,
+    pub canon_blend: bool,
+    pub canon: crate::canon::CanonPreset,
+    pub torso: crate::canon::TorsoSplit,
+    pub min_wall: f32,
+    pub clearance: f32,
+    pub arch: anatomy::Architecture,
+    pub restraint: anatomy::RestraintMode,
+}
+
+pub struct ScanOutput {
+    pub fresh: Vec<anatomy::Suggestion>,
+    pub n_locked: usize,
+    pub pose: &'static str,
+    pub canon_notes: Vec<String>,
+    pub torso_notes: Vec<String>,
+    pub guard_notes: Vec<String>,
+    pub thin: Vec<String>,
+    /// containment results per joint index, for the app's containment cache
+    pub contain: Vec<(usize, u64, anatomy::Containment)>,
+    /// notes for joints that were moved or shrunk to stay inside the figure
+    pub contained: Vec<String>,
+}
+
+/// The anatomy scan itself (no UI). The per-joint sizing and containment checks are independent of
+/// each other, so they run in parallel on every CPU core.
+pub fn compute_scan(inp: &ScanInput) -> Result<ScanOutput, String> {
+    use rayon::prelude::*;
+    let model: &Model = &inp.model;
+    // the offline Anatomical & Geometric Auto-Segmentation Engine (pinches + surface landmarks)
+    let t = std::time::Instant::now();
+    let base = anatomy::auto_detect_with_pose(model, inp.outfit, inp.pose)?;
+    crate::app::time_log("scan: auto_detect", t);
+    // locked (hand-placed) joints survive a re-scan; the scan only fills in the others
+    let (mut fresh, n_locked) = merge_rescan(&inp.prior, base.suggestions);
+    let (lo, hi) = model.bounds();
+    // blend with the classical anatomy canon (da Vinci / Gray's Anatomy): joints that landed outside
+    // their anatomical band are pulled towards it
+    let canon_notes = if inp.canon_blend { crate::canon::blend(&mut fresh, lo, hi, inp.canon) } else { Vec::new() };
+    // da Vinci Engine: torso policy (locked by default) and shoulder arm-socket planes
+    let torso_notes = crate::canon::sync_torso_suggestions(&mut fresh, lo, hi, inp.canon, inp.torso);
+    let guard_notes = crate::canon::guard_suggestions(&mut fresh, lo, hi, inp.canon, inp.torso);
+    // remember where the scan put each joint, for "Reset to auto-detect"
+    for s in fresh.iter_mut().filter(|s| !s.locked) {
+        s.auto = Some((s.point, s.normal, s.kind));
+    }
+    // size every new joint from the limb's own local width at that spot (across the limb axis)
+    let t = std::time::Instant::now();
+    let fs = fig_scale(model);
+    let thin: Vec<String> = fresh
+        .par_iter_mut()
+        .filter(|s| !s.locked)
+        .filter_map(|s| measure_and_size(model, s, inp.min_wall, inp.clearance, fs).map(|note| format!("{}: {note}", s.name())))
+        .collect();
+    crate::app::time_log("scan: sizing joints", t);
+    // the character's joint architecture and movement ranges
+    for s in fresh.iter_mut().filter(|s| !s.locked) {
+        anatomy::apply_architecture(s, inp.arch, inp.restraint);
+    }
+    // keep every joint inside the figure's walls
+    let t = std::time::Instant::now();
+    let results: Vec<(usize, u64, anatomy::Containment, Option<String>)> = fresh
+        .par_iter_mut()
+        .enumerate()
+        .filter(|(_, s)| s.enabled)
+        .map(|(i, s)| {
+            let (c, msg) = anatomy::contain_joint(model, s, inp.min_wall, inp.clearance, fs);
+            (i, crate::xform::contain_key(s), c, msg)
+        })
+        .collect();
+    crate::app::time_log("scan: containment", t);
+    let mut contain = Vec::new();
+    let mut contained = Vec::new();
+    for (i, k, c, msg) in results {
+        contain.push((i, k, c));
+        contained.extend(msg);
+    }
+    Ok(ScanOutput { fresh, n_locked, pose: base.pose, canon_notes, torso_notes, guard_notes, thin, contain, contained })
 }
 
 /// Re-scan merge: keep every locked (hand-placed) joint exactly as it is and only take the scanner's
@@ -1077,7 +1226,8 @@ pub fn find_target(model: &Model, pt: V3, pad: f32) -> Option<usize> {
         let (lo, hi) = part.bounds();
         if (0..3).all(|k| pt[k] >= lo[k] - pad * 0.5 && pt[k] <= hi[k] + pad * 0.5) {
             // prefer the part whose surface is nearest the point
-            let d = part.positions.iter().map(|p| length(sub(*p, pt))).fold(f32::MAX, f32::min);
+            use rayon::prelude::*;
+            let d = part.positions.par_iter().map(|p| length(sub(*p, pt))).reduce(|| f32::MAX, f32::min);
             if best.map(|b| d < b.1).unwrap_or(true) {
                 best = Some((i, d));
             }
@@ -1106,7 +1256,7 @@ impl App {
 
     /// X-ray / cutaway section controls for checking peg-to-socket gaps, walls and pin lines.
     pub fn section_ui(&mut self, ui: &mut egui::Ui) {
-        section(ui, "🔎 Fit check: X-ray & cutaway");
+        section(ui, "ðŸ”Ž Fit check: X-ray & cutaway");
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.section_on, "Cutaway section view");
             if ui.selectable_label(self.shading == crate::render::Shading::XRay, "X-Ray").clicked() {

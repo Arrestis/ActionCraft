@@ -2,7 +2,7 @@
 
 **Turn reference pictures into articulated, print-ready 5.5-inch (~140 mm) action figures for resin and filament 3D printing.**
 
-ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone program, **not** a Blender add-on. It does use a copy of [Blender](https://www.blender.org/) that you already have, running it quietly in the background for the heavy mesh work.
+ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone program, **not** a Blender add-on. Cuts, manifold checks and wall-margin scans run in-process inside ActionCraft itself (Rust, on all CPU cores). It can also use a copy of [Blender](https://www.blender.org/) you already have as an optional fallback / export helper, running it quietly in the background.
 
 ![ActionCraft screenshot](docs/screenshot.png)
 
@@ -14,6 +14,31 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 - **Linux:** download the `.AppImage`, `.deb`, `.rpm` or `.tar.gz`.
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
+
+### What's new in 0.20.0 — Manifold CSG engine enabled and released
+- **🧩 The in-process Manifold CSG engine is now enabled and released:** the CI and Release pipelines build with `--features manifold`, so the shipped binaries compile in the Manifold kernel (manifold3d, C++17) for watertight CSG booleans — ball sockets, range-of-motion relief and pin channels — alongside the native in-process cutter. The engine badge shows **Manifold CSG + BVH + rayon**.
+- **🔧 Building from source stays easy:** the plain `cargo build` still uses the native in-process engine so it compiles everywhere with no C++ toolchain. Add `--features manifold` (needs CMake + a C++17 compiler, already on every GitHub-hosted runner) to match the released build.
+- Includes everything from 0.19.0 below.
+
+### What's new in 0.19.0 — Native in-process engine
+- **⚡ Cuts and checks no longer wait for Blender to start:** plane cuts (torso clamshells, limb cuts), watertight checks and wall-margin scans now run inside ActionCraft, on all CPU cores, in milliseconds — no cold boot and no temporary files between clicks.
+- **🖥 Engine & GPU badge** in the status bar shows what is running (native in-process + BVH + rayon) and which graphics adapter draws the window.
+- **🧩 Optional faster backends:** `--features parry3d` swaps the built-in spatial index for parry3d's BVH; `--features manifold` adds in-process watertight CSG through the Manifold kernel (needs CMake + a C++17 compiler); `--features wgpu` renders the window with Vulkan / Metal / DirectX 12 instead of OpenGL.
+- **🔌 Blender is now a clearly optional fallback / export helper:** scanning, previewing and cutting no longer depend on it; it is kept for legacy imports and final scene export.
+- Includes everything from 0.18.0 below.
+
+### What's new in 0.18.0 — Checkpoints as the "bible" + GPU acceleration
+- **🔎 Scan options live inside Cut Checkpoints:** the Step 2 tab now shows **Proportion preset** (Classical Adult / Heroic Action Figure / Stylized-Bulky), **Pose / garment mode** (Neutral / A-Pose / T-Pose / Armored), **Material preset** (Resin ABS-Like ≥ 1.5 mm / Filament PLA-PETG ≥ 2.0 mm) and an **AI vision** toggle (Offline Only / Local AI / Online AI) right beside the Front & Side snapshots, with a **↻ Re-Scan Model** button that re-runs the scanner using those choices.
+- **🔒 Checkpoints are the single source of truth:** the Cut tab now carries a **"Locked to N approved checkpoint(s)"** badge and an **← Edit Checkpoints** button. Only ticked checkpoints are cut — one plane and one joint anchor each, at the stored coordinate and orientation — and the Blender bridge prints the exact checkpoint IDs it executes (nothing is silently re-added).
+- **🖥 GPU acceleration:** Blender now auto-enables the fastest available compute backend (OPTIX → CUDA → HIP → ONEAPI → METAL, CPU fallback) at startup, and the Settings GPU panel shows a live **GPU adapter badge**.
+- Includes everything from 0.17.0 below.
+
+### What's new in 0.17.0 — Cut Checkpoints
+- **📍 New Step 2 · Cut Checkpoints:** the moment you import an STL, OBJ or GLB, ActionCraft renders clean **Front & Side orthographic snapshots** of the 140 mm figure and runs the offline anatomy scanner (da Vinci 8-head canon + Gray's Anatomy landmarks + arms-down solver) to find the cut points.
+- **Approve on the picture:** every detected checkpoint (Neck, Shoulder L/R, Elbow L/R, Wrist L/R, Diaphragm, Waist, Hip L/R, Knee L/R, Ankle L/R) appears as a **tick box on the Front and Side snapshots** with synchronized height lines. Tick to approve, drag a pin to move it (with an **L ↔ R symmetry lock**), or untick to keep it as a muted guide.
+- **Move, delete, add:** drag pins, use the synced checklist, **🗑** delete, **➕ Add** any checkpoint, **📐 Snap to da Vinci ratio**, **↺ Reset to auto-scan**, and **Ctrl+Z** to undo. Amber/red **mis-cut guards** flag anything crossing the deltoid/acromion zone, with a one-click **🛠 Fix waist & shoulder cuts**.
+- **Hands off to Cut:** **Next → Apply to Cut Options** locks your approved checkpoints and sends them straight to Step 4 · Cut as the authoritative guide (muted points stay as dashed guides).
+- Includes everything from 0.16.0 below.
 
 ### What's new in 0.16.0 — Joint Map & single-part workflow
 - **🗺 Joint Map tab in Step 4:** the left panel now has two tabs, **Joint Map** and **Adjust & Build**. Joint Map shows a small front picture of your body with a **checkbox at every discovered joint**. Click a box to verify it, or use the row checkbox; **✓ Verify all** / **◻ Untick all** help with a quick pass.

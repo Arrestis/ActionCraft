@@ -308,7 +308,7 @@ impl App {
                 }
             }
         }
-        let opts = DrawOptions { shading: Shading::Solid, explode, selected: None, highlight: vec![], cut_plane: None, joint_marker: None, brush: None, ghosts: vec![], section: None, smooth: self.sheet.smooth, sheet: true, ghost: 0.0 };
+        let opts = DrawOptions { shading: Shading::Solid, explode, selected: None, highlight: vec![], cut_plane: None, joint_marker: None, brush: None, ghosts: vec![], section: None, smooth: self.sheet.smooth, sheet: true, ghost: 0.0, gpu: None };
         render::draw_scene(&p, &cam, art, Some(&model), &opts);
         // arrows: from where a part waits to where it goes
         if self.sheet.exploded {

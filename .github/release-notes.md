@@ -1,5 +1,11 @@
 ## What's new in v{{VERSION}}
 
+### In-process native engine (0.19.0)
+- **Cuts and checks no longer wait for Blender to start:** plane cuts (torso clamshells, limb cuts), watertight checks and wall-margin scans now run inside the app, on all CPU cores, in milliseconds — no cold boot and no temporary files between clicks.
+- **Engine & GPU badge in the status bar** shows what is running (native in-process + BVH + rayon) and which graphics adapter draws the window.
+- **Optional faster backends:** `cargo build --features parry3d` swaps the built-in spatial index for parry3d's BVH; `--features manifold` adds in-process watertight CSG through the Manifold kernel (needs CMake + a C++17 compiler); `--features wgpu` renders the window with Vulkan / Metal / DirectX 12 instead of OpenGL.
+- **Blender is now a clearly optional fallback / export helper:** scanning, previewing and cutting no longer depend on it; it is kept for legacy imports and final scene export.
+
 ### Joint Map and single-part workflow (0.16.0)
 - **A separate Joint Map tab in Step 4:** a small front picture of the body sits in the left panel with a checkbox at every discovered joint.
 - **Per-joint type, verify, move and delete:** every joint has a **Type** dropdown (all six built-in joints plus My Templates). Tick a box on the picture or in the list to verify it. Drag a box on the picture (or use the nudge arrows / **Move** for the 3D handles) to move a joint. **🗑** deletes it (Undo brings it back). Changing a type or moving a joint clears its tick until it is checked again.

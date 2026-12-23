@@ -160,30 +160,38 @@ impl Patch {
     }
 
     fn build(model: &Model, c: V3, r: f32, seam: Option<(V3, V3, f32)>) -> Patch {
+        // the triangle gather runs on all cores (same triangles, same order as before)
+        use rayon::prelude::*;
         let mut tris = Vec::new();
         for part in model.parts.iter().filter(|p| p.visible) {
             let (lo, hi) = part.bounds();
             if (0..3).any(|k| lo[k] > c[k] + r || hi[k] < c[k] - r) {
                 continue;
             }
-            for t in &part.tris {
-                let v = [part.positions[t[0] as usize], part.positions[t[1] as usize], part.positions[t[2] as usize]];
-                if v.iter().all(|p| (0..3).any(|k| (p[k] - c[k]).abs() > r)) {
-                    continue;
-                }
-                let n = cross(sub(v[1], v[0]), sub(v[2], v[0]));
-                if length(n) < 1e-12 {
-                    continue;
-                }
-                let n = normalize(n);
-                let on_seam = seam
-                    .map(|(sp, sn, tol)| {
-                        let cen = scale(add(add(v[0], v[1]), v[2]), 1.0 / 3.0);
-                        dot(n, sn).abs() > 0.85 && dot(sub(cen, sp), sn).abs() < tol
-                    })
-                    .unwrap_or(false);
-                tris.push((v, n, on_seam));
-            }
+            let found: Vec<([V3; 3], V3, bool)> = part
+                .tris
+                .par_iter()
+                .with_min_len(4096)
+                .filter_map(|t| {
+                    let v = [part.positions[t[0] as usize], part.positions[t[1] as usize], part.positions[t[2] as usize]];
+                    if v.iter().all(|p| (0..3).any(|k| (p[k] - c[k]).abs() > r)) {
+                        return None;
+                    }
+                    let n = cross(sub(v[1], v[0]), sub(v[2], v[0]));
+                    if length(n) < 1e-12 {
+                        return None;
+                    }
+                    let n = normalize(n);
+                    let on_seam = seam
+                        .map(|(sp, sn, tol)| {
+                            let cen = scale(add(add(v[0], v[1]), v[2]), 1.0 / 3.0);
+                            dot(n, sn).abs() > 0.85 && dot(sub(cen, sp), sn).abs() < tol
+                        })
+                        .unwrap_or(false);
+                    Some((v, n, on_seam))
+                })
+                .collect();
+            tris.extend(found);
         }
         let bvh = Bvh::build(&tris);
         Patch { tris, bvh }

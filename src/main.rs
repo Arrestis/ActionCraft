@@ -1,3 +1,6 @@
+// Style lints this codebase accepts on purpose: mesh code indexes several parallel arrays in one loop,
+// and the background-job channels carry tuple types.
+#![allow(clippy::type_complexity, clippy::needless_range_loop, clippy::too_many_arguments)]
 // ActionCraft: turn reference pictures into articulated, print-ready
 // 5.5-inch (140 mm) action figures for resin and filament 3D printing.
 // Copyright (C) 2026 ActionCraft contributors. Licensed under GPL-3.0-or-later.
@@ -9,16 +12,34 @@ mod articulation;
 mod autoseg;
 mod bench;
 mod canon;
+mod checkpoints;
 mod contain;
 mod formats;
 mod learn;
 mod draw_cut;
+mod engine;
 mod vision;
 mod blender;
 mod body_map;
 mod icon;
 mod gpu;
+mod joints_ui;
+mod e2e;
+#[cfg(feature = "wgpu")]
+mod gpu_view;
+
+/// NVIDIA Optimus: run on the discrete GPU (exported from the .exe, see build.rs).
+#[cfg(all(windows, target_env = "msvc"))]
+#[no_mangle]
+#[used]
+pub static NvOptimusEnablement: u32 = 1;
+/// AMD PowerXpress / switchable graphics: run on the discrete GPU (exported from the .exe).
+#[cfg(all(windows, target_env = "msvc"))]
+#[no_mangle]
+#[used]
+pub static AmdPowerXpressRequestHighPerformance: i32 = 1;
 mod icons;
+mod jobs;
 mod manual;
 mod brain;
 mod brain_ui;
@@ -46,6 +67,32 @@ use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    // --e2e-test <model.stl> [--out <folder>]: the whole pipeline without a window, with a report
+    #[cfg(feature = "manifold")]
+    if let Some(k) = args.iter().position(|a| a == "--e2e-test") {
+        let file = args.get(k + 1).cloned().unwrap_or_else(|| r"D:\jamie.stl".into());
+        let out = args.iter().position(|a| a == "--out").and_then(|j| args.get(j + 1)).map(PathBuf::from);
+        if !std::path::Path::new(&file).exists() {
+            println!("ActionCraft end-to-end test: {file} not found — skipped");
+            return Ok(());
+        }
+        println!("ActionCraft end-to-end test on {file}");
+        match e2e::run_file(std::path::Path::new(&file), out.as_deref()) {
+            Ok(r) => {
+                for l in &r.lines {
+                    println!("  {l}");
+                }
+                println!("RESULT: {} — {} parts ({} watertight), {} of {} joints built, {} pegs verified, {} STL files", if r.passed { "PASS" } else { "FAIL" }, r.parts, r.watertight_parts, r.joints_ok, r.joints_total, r.pegs_verified, r.exported);
+                let clean = r.stances.iter().filter(|s| s.1 == 0).count();
+                println!("STANCES: {clean} of {} without collisions", r.stances.len());
+                std::process::exit(if r.passed { 0 } else { 1 });
+            }
+            Err(e) => {
+                println!("RESULT: FAIL — {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     if args.iter().any(|a| a == "--bench") {
         bench::run();
         return Ok(());
@@ -81,6 +128,12 @@ fn main() -> eframe::Result<()> {
                 i += 1;
             }
             "--check-shoulders" => check_shoulders = true,
+            "--cut-after-open" => app::CUT_AFTER_OPEN.store(true, std::sync::atomic::Ordering::SeqCst),
+            // --open "D:\model.stl": import this model as soon as the window is up
+            "--open" if i + 1 < args.len() => {
+                *app::STARTUP_OPEN.lock().unwrap() = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
             _ => {}
         }
         i += 1;
@@ -108,6 +161,15 @@ fn main() -> eframe::Result<()> {
     }
     #[allow(unused_mut)]
     let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    #[cfg(feature = "wgpu")]
+    {
+        // Render through wgpu and let our own selector pick the surface-compatible discrete GPU.
+        options.renderer = eframe::Renderer::Wgpu;
+        options.wgpu_options = gpu::wgpu_configuration();
+        // the GPU viewport draws real depth-tested, anti-aliased 3D into the window
+        options.depth_buffer = gpu_view::DEPTH_BITS;
+        options.multisampling = gpu_view::MSAA as u16;
+    }
     #[cfg(target_os = "macos")]
     if screenshot.is_some() {
         options.event_loop_builder = Some(Box::new(|b| {

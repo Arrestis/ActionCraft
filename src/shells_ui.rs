@@ -17,13 +17,19 @@ pub struct ClamSettings {
     pub offset: f32,
     pub glue: bool,
     pub chosen: std::collections::BTreeSet<String>,
+    /// Hollow the shell part to an even wall before splitting it.
+    pub hollow: bool,
 }
 
 impl Default for ClamSettings {
     fn default() -> Self {
-        Self { pins: 3, pin_d: 1.50, pin_h: 2.20, offset: 0.0, glue: true, chosen: Default::default() }
+        Self { pins: 3, pin_d: 1.50, pin_h: 2.20, offset: 0.0, glue: true, chosen: Default::default(), hollow: true }
     }
 }
+
+/// A built-in hollow + clamshell split running in the background: per part (name, front or the
+/// hollowed part, back).
+pub type ShellResult = Result<Vec<(String, crate::mesh::Part, Option<crate::mesh::Part>)>, String>;
 
 /// Socket clearances for registration pins: (radial, axial) mm.
 pub fn reg_pin_clearance(m: Material) -> (f32, f32) {
@@ -85,8 +91,114 @@ impl App {
         ui.checkbox(&mut self.clam.glue, "Glue relief ring around each socket");
         ui.label(RichText::new(format!("Pins: 45° bullet tips, {} placed asymmetrically so the shells only close one way. Sockets +{rad:.2} mm around, +{axl:.2} mm deeper, chamfered mouth.", self.clam.pins)).size(11.5).color(Color32::from_gray(160)));
         let n = self.clam.chosen.iter().filter(|c| names.contains(c)).count();
-        if ui.add_enabled(n > 0 && self.blender_ready(), egui::Button::new(RichText::new(format!("🐚 Split {n} part(s) into front & back shells")).strong())).clicked() {
+        // built-in: hollow to an even wall, then split front / back (no Blender needed)
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.clam.hollow, "Hollow inside, wall").on_hover_text("Carves out the inside so the shell is an even wall all round: lighter, less resin or filament, less warping");
+            ui.add_enabled(self.clam.hollow, crate::ui::mm(&mut self.wall_mm, 1.0, 5.0));
+        });
+        #[cfg(feature = "manifold")]
+        {
+            let busy = self.shell_job.is_some();
+            let label = if busy {
+                format!("Working… {:.0} s", self.shell_job.as_ref().map(|j| j.1.elapsed().as_secs_f32()).unwrap_or(0.0))
+            } else if self.clam.hollow {
+                format!("🐚 Hollow & split {n} part(s) front / back (built-in)")
+            } else {
+                format!("🐚 Split {n} part(s) front / back (built-in)")
+            };
+            if ui.add_enabled(n > 0 && !busy, egui::Button::new(RichText::new(label).strong())).on_hover_text("Runs in ActionCraft itself on all CPU cores; Blender isn't needed").clicked() {
+                self.run_builtin_shells(names.clone());
+            }
+        }
+        if self.blender_ready() && ui.add_enabled(n > 0, egui::Button::new(format!("Split {n} part(s) in Blender (with registration pins)"))).clicked() {
             self.run_clamshell();
+        }
+    }
+
+    /// Hollow (optional) and split the chosen shell parts on a background thread.
+    #[cfg(feature = "manifold")]
+    pub fn run_builtin_shells(&mut self, names: Vec<String>) {
+        let Some(model) = &self.model else { return };
+        let chosen: Vec<crate::mesh::Part> = model.parts.iter().filter(|p| self.clam.chosen.contains(&p.name) && names.contains(&p.name)).cloned().collect();
+        if chosen.is_empty() {
+            return;
+        }
+        let (hollow, wall, offset) = (self.clam.hollow, self.wall_mm, self.clam.offset);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            let mut out = Vec::new();
+            for p in &chosen {
+                let (lo, hi) = p.bounds();
+                let seam = (lo[2] + hi[2]) * 0.5 + offset;
+                match hollow_and_split(p, wall, hollow, Some(seam)) {
+                    Ok((front, back)) => out.push((p.name.clone(), front, back)),
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                        return;
+                    }
+                }
+            }
+            crate::app::time_log("hollow + clamshell (background)", t);
+            let _ = tx.send(Ok(out));
+        });
+        self.shell_job = Some((rx, std::time::Instant::now()));
+        self.info(if hollow { "Hollowing and splitting the shell parts in the background…" } else { "Splitting the shell parts in the background…" });
+    }
+
+    /// Put finished built-in shells into the figure: the back shell takes the part's place (so
+    /// everything hanging from it stays attached), the front shell hangs from the back.
+    pub fn poll_shells(&mut self) {
+        let Some((rx, started)) = &self.shell_job else { return };
+        let r = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => {
+                self.shell_job = None;
+                return;
+            }
+        };
+        let secs = started.elapsed().as_secs_f32();
+        self.shell_job = None;
+        match r {
+            Err(e) => self.warn(format!("Couldn't make the shells: {e}. (Fix holes first, or use Blender.)")),
+            Ok(list) => {
+                self.push_undo();
+                let Some(m) = self.model.as_mut() else { return };
+                let mut done = Vec::new();
+                for (name, front, back) in list {
+                    let Some(i) = m.parts.iter().position(|p| p.name == name) else { continue };
+                    let old = m.parts[i].clone();
+                    let keep = |mut p: crate::mesh::Part, n: String| {
+                        p.name = n;
+                        p.color = old.color;
+                        p.pivot = old.pivot;
+                        p.pose = old.pose;
+                        p.visible = true;
+                        p
+                    };
+                    match back {
+                        Some(back) => {
+                            let mut b = keep(back, format!("{name} Back"));
+                            b.parent = old.parent;
+                            let mut f = keep(front, format!("{name} Front"));
+                            f.parent = Some(i);
+                            f.color = [old.color[0].saturating_add(25), old.color[1].saturating_add(25), old.color[2].saturating_add(25)];
+                            m.parts[i] = b;
+                            m.parts.push(f);
+                        }
+                        None => {
+                            let mut h = keep(front, name.clone());
+                            h.parent = old.parent;
+                            m.parts[i] = h;
+                        }
+                    }
+                    done.push(name);
+                }
+                self.clam.chosen.clear();
+                self.manifold = self.model.as_ref().map(|m| m.manifold_report());
+                self.good(format!("🐚 {} done in {secs:.1} s: front & back shells{}", done.join(", "), if self.clam.hollow { format!(", hollow with a {:.1} mm wall", self.wall_mm) } else { String::new() }));
+            }
         }
     }
 
@@ -109,6 +221,220 @@ impl App {
         self.send_model_job("clamshell", json!({ "parts": parts }), "clamshell");
         self.clam.chosen.clear();
         self.info("Blender is splitting the shells and adding registration pins…");
+    }
+}
+
+// ------------------------------------------------------------------ built-in hollow + clamshell
+
+/// Distance (mm) from each grid point inside `part` to its surface, on a regular grid (0 outside).
+/// Inside is found by casting a ray up every grid column (crossings counted), the distance by an
+/// exact Euclidean distance transform. Returns (grid origin, cell size, dims, distances).
+#[cfg(feature = "manifold")]
+fn inside_distance(part: &crate::mesh::Part, cell: f32) -> ([f32; 3], f32, [usize; 3], Vec<f32>) {
+    use rayon::prelude::*;
+    let (lo, hi) = part.bounds();
+    let pad = 2.0 * cell;
+    let o = [lo[0] - pad, lo[1] - pad, lo[2] - pad];
+    let dims = [0, 1, 2].map(|k| (((hi[k] - lo[k]) + 2.0 * pad) / cell).ceil() as usize + 1);
+    let (nx, ny, nz) = (dims[0], dims[1], dims[2]);
+    // triangles bucketed by the x/z columns they cover
+    let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); nx * nz];
+    for (ti, t) in part.tris.iter().enumerate() {
+        let v = t.map(|i| part.positions[i as usize]);
+        let x0 = ((v.iter().map(|p| p[0]).fold(f32::MAX, f32::min) - o[0]) / cell).floor().max(0.0) as usize;
+        let x1 = (((v.iter().map(|p| p[0]).fold(f32::MIN, f32::max) - o[0]) / cell).ceil() as usize).min(nx - 1);
+        let z0 = ((v.iter().map(|p| p[2]).fold(f32::MAX, f32::min) - o[2]) / cell).floor().max(0.0) as usize;
+        let z1 = (((v.iter().map(|p| p[2]).fold(f32::MIN, f32::max) - o[2]) / cell).ceil() as usize).min(nz - 1);
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                buckets[x * nz + z].push(ti as u32);
+            }
+        }
+    }
+    let inf = 1e20f32;
+    // f = 0 outside, inf inside (squared distances in cells)
+    let mut f = vec![0.0f32; nx * ny * nz];
+    let idx = |x: usize, y: usize, z: usize| (x * ny + y) * nz + z;
+    let cols: Vec<(usize, usize, Vec<bool>)> = (0..nx * nz)
+        .into_par_iter()
+        .map(|c| {
+            let (x, z) = (c / nz, c % nz);
+            // a hair off the grid line so rays don't run exactly along edges
+            let px = o[0] + x as f32 * cell + 1.3e-4;
+            let pz = o[2] + z as f32 * cell + 0.7e-4;
+            let mut hits: Vec<f32> = Vec::new();
+            for &ti in &buckets[c] {
+                let t = part.tris[ti as usize];
+                let (a, b, cc) = (part.positions[t[0] as usize], part.positions[t[1] as usize], part.positions[t[2] as usize]);
+                let d = (b[0] - a[0]) * (cc[2] - a[2]) - (cc[0] - a[0]) * (b[2] - a[2]);
+                if d.abs() < 1e-12 {
+                    continue;
+                }
+                let w1 = ((px - a[0]) * (cc[2] - a[2]) - (cc[0] - a[0]) * (pz - a[2])) / d;
+                let w2 = ((b[0] - a[0]) * (pz - a[2]) - (px - a[0]) * (b[2] - a[2])) / d;
+                if w1 < 0.0 || w2 < 0.0 || w1 + w2 > 1.0 {
+                    continue;
+                }
+                hits.push(a[1] + w1 * (b[1] - a[1]) + w2 * (cc[1] - a[1]));
+            }
+            hits.sort_by(|p, q| p.partial_cmp(q).unwrap_or(std::cmp::Ordering::Equal));
+            let mut inside = vec![false; ny];
+            for pair in hits.as_chunks::<2>().0 {
+                for (y, slot) in inside.iter_mut().enumerate() {
+                    let py = o[1] + y as f32 * cell;
+                    if py > pair[0] && py < pair[1] {
+                        *slot = true;
+                    }
+                }
+            }
+            (x, z, inside)
+        })
+        .collect();
+    for (x, z, inside) in cols {
+        for (y, &i) in inside.iter().enumerate() {
+            if i {
+                f[idx(x, y, z)] = inf;
+            }
+        }
+    }
+    // exact squared distance transform, one axis at a time (Felzenszwalb & Huttenlocher)
+    fn edt1(f: &mut [f32]) {
+        let n = f.len();
+        let mut d = vec![0.0f32; n];
+        let mut v = vec![0usize; n];
+        let mut zz = vec![0.0f32; n + 1];
+        let mut k = 0usize;
+        v[0] = 0;
+        zz[0] = f32::NEG_INFINITY;
+        zz[1] = f32::INFINITY;
+        let sect = |f: &[f32], q: usize, p: usize| ((f[q] + (q * q) as f32) - (f[p] + (p * p) as f32)) / (2.0 * (q as f32 - p as f32));
+        for q in 1..n {
+            let mut s = sect(f, q, v[k]);
+            // zz[0] is -inf, so this never runs below k = 0
+            while s <= zz[k] {
+                k -= 1;
+                s = sect(f, q, v[k]);
+            }
+            k += 1;
+            v[k] = q;
+            zz[k] = s;
+            zz[k + 1] = f32::INFINITY;
+        }
+        k = 0;
+        for (q, out) in d.iter_mut().enumerate() {
+            while zz[k + 1] < q as f32 {
+                k += 1;
+            }
+            let p = v[k];
+            *out = (q as f32 - p as f32).powi(2) + f[p];
+        }
+        f.copy_from_slice(&d);
+    }
+    // along z (contiguous)
+    f.par_chunks_mut(nz).for_each(edt1);
+    // along y
+    let mut tmp = f.clone();
+    tmp.par_chunks_mut(ny * nz).enumerate().for_each(|(x, slab)| {
+        let mut line = vec![0.0f32; ny];
+        for z in 0..nz {
+            for y in 0..ny {
+                line[y] = f[(x * ny + y) * nz + z];
+            }
+            edt1(&mut line);
+            for y in 0..ny {
+                slab[y * nz + z] = line[y];
+            }
+        }
+    });
+    // along x
+    let f2 = tmp.clone();
+    let mut out = vec![0.0f32; nx * ny * nz];
+    let yz: Vec<Vec<f32>> = (0..ny * nz)
+        .into_par_iter()
+        .map(|c| {
+            let (y, z) = (c / nz, c % nz);
+            let mut line: Vec<f32> = (0..nx).map(|x| f2[(x * ny + y) * nz + z]).collect();
+            edt1(&mut line);
+            line
+        })
+        .collect();
+    for (c, line) in yz.into_iter().enumerate() {
+        let (y, z) = (c / nz, c % nz);
+        for (x, d2) in line.into_iter().enumerate() {
+            out[(x * ny + y) * nz + z] = if d2 >= inf * 0.5 { 0.0 } else { d2.sqrt() * cell };
+        }
+    }
+    (o, cell, dims, out)
+}
+
+/// Hollow a part to an even wall (the inside is carved out, `wall` mm from the skin everywhere) and,
+/// if `split_z` is given, split it front / back there. Built-in (Manifold kernel), no Blender.
+/// Returns the pieces: (front, back) when split, else (hollowed part, None).
+#[cfg(feature = "manifold")]
+pub fn hollow_and_split(part: &crate::mesh::Part, wall: f32, hollow: bool, split_z: Option<f32>) -> Result<(crate::mesh::Part, Option<crate::mesh::Part>), String> {
+    use manifold_csg::Manifold;
+    let verts: Vec<f32> = part.positions.iter().flat_map(|v| [v[0], v[1], v[2]]).collect();
+    let tris: Vec<u32> = part.tris.iter().flat_map(|t| *t).collect();
+    let mut solid = Manifold::from_mesh_f32(&verts, 3, &tris).map_err(|e| format!("the {} isn't a closed solid ({e:?})", part.name))?;
+    if solid.is_empty() {
+        return Err(format!("the {} isn't a closed solid", part.name));
+    }
+    if hollow {
+        let (lo, hi) = part.bounds();
+        let size = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]);
+        let cell = (size / 140.0).clamp(0.3, 0.8);
+        let t = std::time::Instant::now();
+        let (o, c, dims, dist) = inside_distance(part, cell);
+        crate::app::time_log("hollow: distance field", t);
+        let inside_cells = dist.iter().filter(|d| **d > 0.0).count();
+        let deep = dist.iter().cloned().fold(0.0f32, f32::max);
+        let sample = move |x: f64, y: f64, z: f64| -> f64 {
+            let g = [(x as f32 - o[0]) / c, (y as f32 - o[1]) / c, (z as f32 - o[2]) / c];
+            if g.iter().zip(dims.iter()).any(|(v, n)| *v < 0.0 || *v > (*n - 1) as f32) {
+                return -(wall as f64);
+            }
+            let i = g.map(|v| v.floor() as usize);
+            let i = [i[0].min(dims[0] - 2), i[1].min(dims[1] - 2), i[2].min(dims[2] - 2)];
+            let fr = [g[0] - i[0] as f32, g[1] - i[1] as f32, g[2] - i[2] as f32];
+            let at = |a: usize, b: usize, cc: usize| dist[((i[0] + a) * dims[1] + (i[1] + b)) * dims[2] + (i[2] + cc)];
+            let mut v = 0.0f32;
+            for (a, wa) in [(0, 1.0 - fr[0]), (1, fr[0])] {
+                for (b, wb) in [(0, 1.0 - fr[1]), (1, fr[1])] {
+                    for (cc, wc) in [(0, 1.0 - fr[2]), (1, fr[2])] {
+                        v += wa * wb * wc * at(a, b, cc);
+                    }
+                }
+            }
+            (v - wall) as f64
+        };
+        let t = std::time::Instant::now();
+        let bounds = ([lo[0] as f64, lo[1] as f64, lo[2] as f64], [hi[0] as f64, hi[1] as f64, hi[2] as f64]);
+        let core = Manifold::from_sdf(sample, bounds, cell as f64, 0.0, (cell * 0.1) as f64);
+        crate::app::time_log("hollow: inner wall surface", t);
+        eprintln!("ActionCraft hollow: {} — grid {:?} at {:.2} mm, {} cells inside, deepest {:.1} mm, inner wall {} triangles", part.name, dims, cell, inside_cells, deep, core.num_tri());
+        if !core.is_empty() {
+            let t = std::time::Instant::now();
+            solid = solid.difference(&core);
+            crate::app::time_log("hollow: carve", t);
+        }
+    }
+    let to_part = |m: &Manifold, name: &str| {
+        let (vp, np, tv) = m.to_mesh_f32();
+        let np = np.max(3);
+        let mut out = crate::mesh::Part::new(name, part.color);
+        out.positions = vp.chunks_exact(np).map(|c| [c[0], c[1], c[2]]).collect();
+        out.tris = tv.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
+        out
+    };
+    match split_z {
+        Some(z) => {
+            let (front, back) = solid.split_by_plane([0.0, 0.0, 1.0], z as f64);
+            if front.is_empty() || back.is_empty() {
+                return Err(format!("the seam doesn't cross the {}", part.name));
+            }
+            Ok((to_part(&front, &format!("{} Front", part.name)), Some(to_part(&back, &format!("{} Back", part.name)))))
+        }
+        None => Ok((to_part(&solid, &part.name), None)),
     }
 }
 

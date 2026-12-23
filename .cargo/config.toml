@@ -1,4 +1,4 @@
-# Link the Microsoft C runtime statically into ActionCraft.exe (x64, x86 and ARM64), so the program
-# runs on a fresh Windows install without the "Visual C++ Redistributable" being installed first.
-[target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["-C", "target-feature=+crt-static"]
+# ActionCraft links the Microsoft C runtime dynamically (the default), the same way the Manifold
+# CSG kernel (C++, built with /MD) is compiled, so the bounded body-part cuts can use it. The program
+# needs the standard "Microsoft Visual C++ Redistributable" (installed on almost every Windows PC;
+# the installer can ship it). A static runtime (+crt-static) can't be mixed with the /MD kernel.

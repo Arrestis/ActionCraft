@@ -216,6 +216,8 @@ pub struct DrawOptions {
     pub sheet: bool,
     /// Ghost mesh: 0 = solid, 1 = fully see-through (joints, sockets and pin channels show inside).
     pub ghost: f32,
+    /// Draw the model on the graphics card in this view slot (None = software renderer).
+    pub gpu: Option<u32>,
 }
 
 /// A suggested cut plane + joint marker shown before it is applied.
@@ -247,19 +249,23 @@ pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Opti
     }
 
     let Some(model) = model else { return 0 };
-    let (tris, lines, drawn) = prepare_frame(&view, model, opt, FAST.with(|f| f.get()));
-    let mut mesh = egui::Mesh::default();
-    for t in &tris {
-        if mesh.vertices.len() > 60_000 {
-            painter.add(Shape::mesh(std::mem::take(&mut mesh)));
-        }
-        let i = mesh.vertices.len() as u32;
-        for k in 0..3 {
-            mesh.colored_vertex(t.p[k], t.color[k]);
-        }
-        mesh.add_triangle(i, i + 1, i + 2);
+    #[cfg(feature = "wgpu")]
+    let gpu_drawn = opt.gpu.and_then(|id| crate::gpu_view::draw_model(painter, &view, rect, model, opt, id));
+    #[cfg(not(feature = "wgpu"))]
+    let gpu_drawn: Option<usize> = None;
+    let (tris, lines, drawn) = match gpu_drawn {
+        Some(n) => (Vec::new(), Vec::new(), n),
+        None => prepare_frame(&view, model, opt, FAST.with(|f| f.get())),
+    };
+    if !tris.is_empty() {
+        // Rasterise the projected triangles into one image on every CPU core, then hand the
+        // compositor a single texture. This replaces hundreds of thousands of per-triangle mesh
+        // vertices (and the per-frame tessellation + vertex upload that came with them) with one
+        // GPU texture, so the viewport stays interactive even on multi-million-triangle meshes.
+        let image = rasterize(&tris, rect, painter.pixels_per_point());
+        let tex = viewport_texture(painter.ctx(), image);
+        painter.image(tex, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
     }
-    painter.add(Shape::mesh(mesh));
     if !lines.is_empty() {
         let col = if opt.shading == Shading::XRay { Color32::from_rgba_unmultiplied(160, 210, 255, 40) } else { Color32::from_rgb(120, 190, 255) };
         let stroke = Stroke::new(if opt.shading == Shading::XRay { 0.6 } else { 0.8_f32 }, col);
@@ -331,6 +337,152 @@ pub fn draw_scene(painter: &egui::Painter, cam: &Camera, rect: Rect, model: Opti
     drawn
 }
 
+// The one texture the software rasteriser draws into. Recreated only once, then updated in place
+// every frame, so no texture is leaked when the window is resized.
+thread_local! {
+    static VIEWPORT_TEX: std::cell::RefCell<Option<egui::TextureHandle>> = const { std::cell::RefCell::new(None) };
+}
+
+fn viewport_texture(ctx: &egui::Context, image: egui::ColorImage) -> egui::TextureId {
+    let opts = egui::TextureOptions {
+        magnification: egui::TextureFilter::Linear,
+        minification: egui::TextureFilter::Linear,
+        wrap_mode: egui::TextureWrapMode::ClampToEdge,
+        mipmap_mode: None,
+    };
+    VIEWPORT_TEX.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        match slot.as_mut() {
+            Some(t) => {
+                t.set(image, opts);
+                t.id()
+            }
+            None => {
+                let t = ctx.load_texture("actioncraft-viewport", image, opts);
+                let id = t.id();
+                *slot = Some(t);
+                id
+            }
+        }
+    })
+}
+
+#[inline]
+fn edge(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> f32 {
+    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+}
+
+/// Software-rasterise the projected triangles (already sorted back-to-front) into an RGBA image.
+/// Far-to-near painter order is preserved inside each horizontal band, so the result matches the old
+/// per-triangle painter; the work is spread over every core, and the image is uploaded once per frame.
+fn rasterize(tris: &[Tri], rect: Rect, ppp: f32) -> egui::ColorImage {
+    use rayon::prelude::*;
+    let w_pt = rect.width().max(1.0);
+    let h_pt = rect.height().max(1.0);
+    let cap = 2048.0f32;
+    let mut w = (w_pt * ppp).round().max(1.0) as usize;
+    let mut h = (h_pt * ppp).round().max(1.0) as usize;
+    if (w.max(h) as f32) > cap {
+        let k = cap / (w.max(h) as f32);
+        w = (w as f32 * k).max(1.0) as usize;
+        h = (h as f32 * k).max(1.0) as usize;
+    }
+    if tris.is_empty() {
+        return egui::ColorImage::new([1, 1], Color32::TRANSPARENT);
+    }
+    let sx = w as f32 / w_pt;
+    let sy = h as f32 / h_pt;
+    let (x0, y0) = (rect.min.x, rect.min.y);
+    // Precompute pixel-space vertices and straight-alpha RGBA colours once, outside the band loop.
+    struct Rt {
+        p: [[f32; 2]; 3],
+        c: [[f32; 4]; 3],
+    }
+    let rts: Vec<Rt> = tris
+        .iter()
+        .map(|t| Rt {
+            p: [
+                [(t.p[0].x - x0) * sx, (t.p[0].y - y0) * sy],
+                [(t.p[1].x - x0) * sx, (t.p[1].y - y0) * sy],
+                [(t.p[2].x - x0) * sx, (t.p[2].y - y0) * sy],
+            ],
+            c: [
+                [t.color[0].r() as f32, t.color[0].g() as f32, t.color[0].b() as f32, t.color[0].a() as f32],
+                [t.color[1].r() as f32, t.color[1].g() as f32, t.color[1].b() as f32, t.color[1].a() as f32],
+                [t.color[2].r() as f32, t.color[2].g() as f32, t.color[2].b() as f32, t.color[2].a() as f32],
+            ],
+        })
+        .collect();
+    let mut rgba = vec![0u8; w * h * 4];
+    let bands = rayon::current_num_threads().max(1);
+    let rows = h.div_ceil(bands);
+    rgba.par_chunks_mut(w * 4 * rows.max(1)).enumerate().for_each(|(band, chunk)| {
+        let y_start = band * rows;
+        let band_h = chunk.len() / (w * 4);
+        let y_end = (y_start + band_h).min(h);
+        for rt in &rts {
+            let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+            let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+            for p in &rt.p {
+                min_x = min_x.min(p[0]);
+                max_x = max_x.max(p[0]);
+                min_y = min_y.min(p[1]);
+                max_y = max_y.max(p[1]);
+            }
+            let x0i = (min_x.floor() as i32).max(0);
+            let x1i = (max_x.ceil() as i32).min(w as i32);
+            let y0i = (min_y.floor() as i32).max(y_start as i32);
+            let y1i = (max_y.ceil() as i32).min(y_end as i32);
+            if x1i <= x0i || y1i <= y0i {
+                continue;
+            }
+            let (a, b, c) = (rt.p[0], rt.p[1], rt.p[2]);
+            let area = edge(a, b, c);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let inv_area = 1.0 / area;
+            let opaque = rt.c[0][3] >= 254.0 && rt.c[1][3] >= 254.0 && rt.c[2][3] >= 254.0;
+            for py in y0i..y1i {
+                let yf = py as f32 + 0.5;
+                let row_off = (py - y_start as i32) as usize * w * 4;
+                for px in x0i..x1i {
+                    let xf = px as f32 + 0.5;
+                    let w0 = edge(b, c, [xf, yf]);
+                    let w1 = edge(c, a, [xf, yf]);
+                    let w2 = edge(a, b, [xf, yf]);
+                    let inside = (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) || (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0);
+                    if !inside {
+                        continue;
+                    }
+                    let b0 = w0 * inv_area;
+                    let b1 = w1 * inv_area;
+                    let b2 = w2 * inv_area;
+                    let r = b0 * rt.c[0][0] + b1 * rt.c[1][0] + b2 * rt.c[2][0];
+                    let g = b0 * rt.c[0][1] + b1 * rt.c[1][1] + b2 * rt.c[2][1];
+                    let bl = b0 * rt.c[0][2] + b1 * rt.c[1][2] + b2 * rt.c[2][2];
+                    let idx = row_off + px as usize * 4;
+                    if opaque {
+                        chunk[idx] = r.round() as u8;
+                        chunk[idx + 1] = g.round() as u8;
+                        chunk[idx + 2] = bl.round() as u8;
+                        chunk[idx + 3] = 255;
+                    } else {
+                        let alpha = b0 * rt.c[0][3] + b1 * rt.c[1][3] + b2 * rt.c[2][3];
+                        let sa = alpha / 255.0;
+                        let (dr, dg, db, da) = (chunk[idx] as f32, chunk[idx + 1] as f32, chunk[idx + 2] as f32, chunk[idx + 3] as f32);
+                        chunk[idx] = (r * sa + dr * (1.0 - sa)).round() as u8;
+                        chunk[idx + 1] = (g * sa + dg * (1.0 - sa)).round() as u8;
+                        chunk[idx + 2] = (bl * sa + db * (1.0 - sa)).round() as u8;
+                        chunk[idx + 3] = (alpha + da * (1.0 - sa)).min(255.0).round() as u8;
+                    }
+                }
+            }
+        }
+    });
+    egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba)
+}
+
 // ---------------------------------------------------------------- frame preparation (fast path)
 //
 // The full-resolution mesh is never changed for display. For drawing, each part's per-vertex normals
@@ -358,8 +510,8 @@ pub struct PartCache {
 pub fn fingerprint(p: &Part) -> u64 {
     use rayon::prelude::*;
     let mix = |h: u64, x: u64| (h ^ x).wrapping_mul(0x100_0000_01b3).rotate_left(5);
-    let a = p.positions.par_chunks(4096).map(|c| c.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| mix(mix(mix(h, v[0].to_bits() as u64), v[1].to_bits() as u64), v[2].to_bits() as u64))).reduce(|| 0, |x, y| mix(x, y));
-    let b = p.tris.par_chunks(8192).map(|c| c.iter().fold(7u64, |h, t| mix(mix(mix(h, t[0] as u64), t[1] as u64), t[2] as u64))).reduce(|| 0, |x, y| mix(x, y));
+    let a = p.positions.par_chunks(4096).map(|c| c.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| mix(mix(mix(h, v[0].to_bits() as u64), v[1].to_bits() as u64), v[2].to_bits() as u64))).reduce(|| 0, &mix);
+    let b = p.tris.par_chunks(8192).map(|c| c.iter().fold(7u64, |h, t| mix(mix(mix(h, t[0] as u64), t[1] as u64), t[2] as u64))).reduce(|| 0, &mix);
     mix(mix(a, b), (p.positions.len() as u64) << 32 | p.tris.len() as u64)
 }
 

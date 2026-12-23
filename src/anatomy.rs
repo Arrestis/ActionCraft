@@ -395,23 +395,31 @@ pub(crate) fn limb_outline(part: &Part, point: V3, normal: V3) -> Option<(Vec<[f
     let n = normalize(normal);
     let u = perpendicular(n);
     let v = cross(n, u);
-    let mut segs: Vec<(V3, V3)> = Vec::new();
-    for t in &part.tris {
-        let p = [part.positions[t[0] as usize], part.positions[t[1] as usize], part.positions[t[2] as usize]];
-        let d = p.map(|q| dot(sub(q, point), n));
-        let mut pts = Vec::with_capacity(2);
-        for k in 0..3 {
-            let (a, b) = (k, (k + 1) % 3);
-            if (d[a] < 0.0) != (d[b] < 0.0) {
-                // same edge, same answer from both triangles: interpolate from the lower index
-                let (i, j) = if t[a] < t[b] { (a, b) } else { (b, a) };
-                pts.push(lerp(p[i], p[j], d[i] / (d[i] - d[j])));
+    // slice every triangle on all CPU cores (the segments keep the triangles' order)
+    use rayon::prelude::*;
+    let segs: Vec<(V3, V3)> = part
+        .tris
+        .par_iter()
+        .with_min_len(4096)
+        .filter_map(|t| {
+            let p = [part.positions[t[0] as usize], part.positions[t[1] as usize], part.positions[t[2] as usize]];
+            let d = p.map(|q| dot(sub(q, point), n));
+            let mut pts = [[0.0f32; 3]; 2];
+            let mut m = 0;
+            for k in 0..3 {
+                let (a, b) = (k, (k + 1) % 3);
+                if (d[a] < 0.0) != (d[b] < 0.0) {
+                    // same edge, same answer from both triangles: interpolate from the lower index
+                    let (i, j) = if t[a] < t[b] { (a, b) } else { (b, a) };
+                    if m < 2 {
+                        pts[m] = lerp(p[i], p[j], d[i] / (d[i] - d[j]));
+                    }
+                    m += 1;
+                }
             }
-        }
-        if pts.len() == 2 {
-            segs.push((pts[0], pts[1]));
-        }
-    }
+            (m == 2).then(|| (pts[0], pts[1]))
+        })
+        .collect();
     if segs.len() < 3 {
         return None;
     }
@@ -1851,45 +1859,79 @@ pub fn render_front(model: &Model, size: u32) -> (image::RgbImage, (f32, f32, f3
     let cy = (lo[1] + hi[1]) * 0.5;
     let x0 = cx - span * 0.5;
     let ytop = cy + span * 0.5;
-    let mut img = image::RgbImage::from_pixel(size, size, image::Rgb([255, 255, 255]));
-    let mut zbuf = vec![f32::MIN; (size * size) as usize];
     let light = normalize([0.3, 0.5, 1.0]);
+    // project and shade every front-facing triangle on all cores (kept in the original order)
+    use rayon::prelude::*;
+    struct St {
+        sp: [(f32, f32, f32); 3],
+        shade: u8,
+        miny: i32,
+        maxy: i32,
+        minx: i32,
+        maxx: i32,
+        area: f32,
+    }
+    let mut sts: Vec<St> = Vec::new();
     for part in model.parts.iter().filter(|p| p.visible) {
-        for t in &part.tris {
-            let v = [part.positions[t[0] as usize], part.positions[t[1] as usize], part.positions[t[2] as usize]];
-            let n = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
-            if n[2] <= 0.0 {
-                continue;
-            }
-            let shade = (60.0 + 170.0 * dot(n, light).max(0.0)) as u8;
-            let sp: Vec<(f32, f32, f32)> = v.iter().map(|p| ((p[0] - x0) / mpp, (ytop - p[1]) / mpp, p[2])).collect();
-            let minx = sp.iter().map(|p| p.0).fold(f32::MAX, f32::min).max(0.0) as i32;
-            let maxx = sp.iter().map(|p| p.0).fold(f32::MIN, f32::max).min(size as f32 - 1.0) as i32;
-            let miny = sp.iter().map(|p| p.1).fold(f32::MAX, f32::min).max(0.0) as i32;
-            let maxy = sp.iter().map(|p| p.1).fold(f32::MIN, f32::max).min(size as f32 - 1.0) as i32;
-            let area = (sp[1].0 - sp[0].0) * (sp[2].1 - sp[0].1) - (sp[2].0 - sp[0].0) * (sp[1].1 - sp[0].1);
-            if area.abs() < 1e-6 {
-                continue;
-            }
-            for py in miny..=maxy {
-                for px in minx..=maxx {
+        let found: Vec<St> = part
+            .tris
+            .par_iter()
+            .with_min_len(4096)
+            .filter_map(|t| {
+                let v = [part.positions[t[0] as usize], part.positions[t[1] as usize], part.positions[t[2] as usize]];
+                let n = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
+                if n[2] <= 0.0 {
+                    return None;
+                }
+                let shade = (60.0 + 170.0 * dot(n, light).max(0.0)) as u8;
+                let sp = v.map(|p| ((p[0] - x0) / mpp, (ytop - p[1]) / mpp, p[2]));
+                let minx = sp.iter().map(|p| p.0).fold(f32::MAX, f32::min).max(0.0) as i32;
+                let maxx = sp.iter().map(|p| p.0).fold(f32::MIN, f32::max).min(size as f32 - 1.0) as i32;
+                let miny = sp.iter().map(|p| p.1).fold(f32::MAX, f32::min).max(0.0) as i32;
+                let maxy = sp.iter().map(|p| p.1).fold(f32::MIN, f32::max).min(size as f32 - 1.0) as i32;
+                let area = (sp[1].0 - sp[0].0) * (sp[2].1 - sp[0].1) - (sp[2].0 - sp[0].0) * (sp[1].1 - sp[0].1);
+                if area.abs() < 1e-6 {
+                    return None;
+                }
+                Some(St { sp, shade, miny, maxy, minx, maxx, area })
+            })
+            .collect();
+        sts.extend(found);
+    }
+    // rasterise in horizontal bands, one per core: each pixel sees the triangles in the same order
+    // with the same depth test, so the picture is identical to the one-core version
+    let w = size as usize;
+    let mut rgb = vec![255u8; w * w * 3];
+    let mut zbuf = vec![f32::MIN; w * w];
+    let bands = rayon::current_num_threads().max(1);
+    let rows = w.div_ceil(bands);
+    rgb.par_chunks_mut(rows.max(1) * w * 3).zip(zbuf.par_chunks_mut(rows.max(1) * w)).enumerate().for_each(|(band, (img, zb))| {
+        let y0 = (band * rows) as i32;
+        let y1 = y0 + (zb.len() / w) as i32 - 1;
+        for st in &sts {
+            let sp = &st.sp;
+            for py in st.miny.max(y0)..=st.maxy.min(y1) {
+                for px in st.minx..=st.maxx {
                     let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
-                    let w0 = ((sp[1].0 - x) * (sp[2].1 - y) - (sp[2].0 - x) * (sp[1].1 - y)) / area;
-                    let w1 = ((sp[2].0 - x) * (sp[0].1 - y) - (sp[0].0 - x) * (sp[2].1 - y)) / area;
+                    let w0 = ((sp[1].0 - x) * (sp[2].1 - y) - (sp[2].0 - x) * (sp[1].1 - y)) / st.area;
+                    let w1 = ((sp[2].0 - x) * (sp[0].1 - y) - (sp[0].0 - x) * (sp[2].1 - y)) / st.area;
                     let w2 = 1.0 - w0 - w1;
                     if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
                         continue;
                     }
                     let z = w0 * sp[0].2 + w1 * sp[1].2 + w2 * sp[2].2;
-                    let k = (py as u32 * size + px as u32) as usize;
-                    if z > zbuf[k] {
-                        zbuf[k] = z;
-                        img.put_pixel(px as u32, py as u32, image::Rgb([shade, shade, shade.saturating_add(8)]));
+                    let k = (py - y0) as usize * w + px as usize;
+                    if z > zb[k] {
+                        zb[k] = z;
+                        img[k * 3] = st.shade;
+                        img[k * 3 + 1] = st.shade;
+                        img[k * 3 + 2] = st.shade.saturating_add(8);
                     }
                 }
             }
         }
-    }
+    });
+    let img = image::RgbImage::from_raw(size, size, rgb).unwrap_or_else(|| image::RgbImage::from_pixel(size, size, image::Rgb([255, 255, 255])));
     (img, (x0, ytop, mpp))
 }
 

@@ -1,6 +1,10 @@
-//! Headless Blender bridge: finds a local Blender, runs
+//! Optional headless Blender bridge (fallback / export helper).
+//!
+//! ActionCraft's cuts, manifold checks and wall-margin scans run in-process in Rust
+//! (`crate::engine`) and do not need Blender. Blender stays as a warm, on-demand worker
+//! for legacy imports and final scene export: it finds a local Blender and runs
 //! `blender --background --factory-startup --python actioncraft_bridge.py -- job.json`
-//! on a worker thread, and hands back OBJ meshes plus a JSON report.
+//! on a worker thread, handing back OBJ meshes plus a JSON report.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -238,6 +242,28 @@ impl Bridge {
 /// Map a viewport (Y-up) point to Blender (Z-up) coordinates, matching the OBJ axis settings.
 pub fn to_blender(p: [f32; 3]) -> [f32; 3] { [p[0], -p[2], p[1]] }
 
+/// Plain words for a Blender job, shown in the status bar while it runs.
+pub fn job_label(op: &str, tag: &str) -> String {
+    match op {
+        "ping" => "Starting Blender".into(),
+        "import" => "Loading the model (full quality)".into(),
+        "check" if tag == "fix" => "Closing holes".into(),
+        "check" => "Checking the model".into(),
+        "remesh" => "Remeshing".into(),
+        "hollow" => "Hollowing parts".into(),
+        "joint" | "joints" => "Building joints and relief cuts".into(),
+        "clamshell" => "Splitting front / back shells".into(),
+        "anatomy" => "Scanning the anatomy".into(),
+        "autosplit" => "Auto-detecting joints (offline solver)".into(),
+        "draw_cut" => "Cutting along the drawn line".into(),
+        "export" => "Saving the file".into(),
+        "transform" => "Applying transforms".into(),
+        "gpu" => "Checking graphics cards".into(),
+        "template_import" | "template_save" => "Working on the joint template".into(),
+        other => format!("Blender: {other}"),
+    }
+}
+
 #[cfg(test)]
 mod bundle_tests {
     use super::*;
@@ -260,27 +286,5 @@ mod bundle_tests {
         let _ = std::fs::remove_file(&custom);
         let _ = std::fs::remove_file(&exe);
         let _ = std::fs::remove_dir(&dir);
-    }
-}
-
-/// Plain words for a Blender job, shown in the status bar while it runs.
-pub fn job_label(op: &str, tag: &str) -> String {
-    match op {
-        "ping" => "Starting Blender".into(),
-        "import" => "Loading the model (full quality)".into(),
-        "check" if tag == "fix" => "Closing holes".into(),
-        "check" => "Checking the model".into(),
-        "remesh" => "Remeshing".into(),
-        "hollow" => "Hollowing parts".into(),
-        "joint" | "joints" => "Building joints and relief cuts".into(),
-        "clamshell" => "Splitting front / back shells".into(),
-        "anatomy" => "Scanning the anatomy".into(),
-        "autosplit" => "Auto-detecting joints (offline solver)".into(),
-        "draw_cut" => "Cutting along the drawn line".into(),
-        "export" => "Saving the file".into(),
-        "transform" => "Applying transforms".into(),
-        "gpu" => "Checking graphics cards".into(),
-        "template_import" | "template_save" => "Working on the joint template".into(),
-        other => format!("Blender: {other}"),
     }
 }

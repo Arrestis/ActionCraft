@@ -414,11 +414,12 @@ impl App {
     /// The Joint Map page.
     pub fn joint_map_ui(&mut self, ui: &mut egui::Ui) {
         section(ui, "4 · Add Joints — Joint Map");
-        let Some(model) = self.model.clone() else {
+        // only a few facts about the model are needed each frame: never copy the whole mesh
+        let Some((n_parts, first_name, model_bounds)) = self.model.as_ref().map(|m| (m.parts.len(), m.parts.first().map(|p| p.name.clone()).unwrap_or_default(), m.bounds())) else {
             ui.label("Load a model first (File › Import or a sample in the Scene panel).");
             return;
         };
-        let single = model.parts.len() == 1 && !self.is_separated();
+        let single = n_parts == 1 && !self.is_separated();
         if !single && !self.is_separated() {
             ui.label(RichText::new("⚠ This model has several loose parts but no cut body yet. Cut it into body parts first, then come back to add joints.").color(WARN));
             if ui.add_sized([ui.available_width(), 34.0], egui::Button::new(RichText::new("◀ Go to 3. Cut").strong())).clicked() {
@@ -432,7 +433,7 @@ impl App {
                 .color(Color32::from_gray(185)),
         );
         if single {
-            let part_name = model.parts[0].name.clone();
+            let part_name = first_name.clone();
             let mut add = false;
             let mut cut = false;
             egui::Frame::new()
@@ -462,6 +463,7 @@ impl App {
             }
             ui.add_space(4.0);
         }
+        ui.horizontal_wrapped(|ui| self.pin_snap_ui(ui));
         self.ensure_body_map_texture(ui.ctx());
         let map = self.body_map_map;
         let mut hovered_after: Option<usize> = None;
@@ -577,7 +579,7 @@ impl App {
         }
         if let Some((i, x, y)) = drag_apply {
             if let Some(s) = self.suggestions.get_mut(i) {
-                let (lo, hi) = model.bounds();
+                let (lo, hi) = model_bounds;
                 let nx = x.clamp(lo[0], hi[0]);
                 let ny = y.clamp(lo[1], hi[1]);
                 if (s.point[0] - nx).abs() > 1e-4 || (s.point[1] - ny).abs() > 1e-4 {
@@ -884,6 +886,15 @@ impl App {
         }
         let single = model.parts.len() == 1 && !self.is_separated();
         let blender_ready = self.blender_ready();
+        // no Blender: build the joints in ActionCraft itself (pegs, sockets, gaps, hinge pins)
+        #[cfg(feature = "manifold")]
+        if !blender_ready && self.is_separated() {
+            let joints: Vec<crate::anatomy::Suggestion> = self.suggestions.iter().filter(|s| s.enabled && s.parts.is_some()).cloned().collect();
+            if !joints.is_empty() {
+                self.start_native_joints(joints);
+                return;
+            }
+        }
         self.apply_suggestions(true);
         if self.suggestions.is_empty() {
             self.joint_panel = JointPanel::Map;

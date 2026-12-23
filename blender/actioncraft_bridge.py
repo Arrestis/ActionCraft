@@ -1053,6 +1053,45 @@ def op_clamshell(job):
     return {"ok": bool(ok), "output": job["output"], "message": msg, "clamshell": reports, "manifold": report}
 
 
+def detect_and_enable_gpu():
+    """Auto-detect and enable the fastest available GPU compute backend in Blender Preferences.
+    Windows/Linux (NVIDIA): OPTIX -> CUDA -> HIP -> ONEAPI -> CPU; macOS (Apple Silicon): METAL.
+    Never raises: a machine without a usable GPU falls back to the CPU cleanly."""
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        order = ["OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"]
+        if sys.platform == "darwin":
+            order = ["METAL"] + [k for k in order if k != "METAL"]
+        for kind in order:
+            try:
+                prefs.compute_device_type = kind
+            except Exception:
+                continue
+            try:
+                prefs.refresh_devices()
+            except Exception:
+                try:
+                    prefs.get_devices()
+                except Exception:
+                    pass
+            gpu_devices = [d for d in prefs.devices if d.type == kind]
+            if not gpu_devices:
+                continue
+            name = gpu_devices[0].name
+            try:
+                prefs.compute_device_type = kind
+                for d in prefs.devices:
+                    d.use = (d.type == kind)
+            except Exception:
+                pass
+            log("GPU: enabled %s (%s) in Blender" % (name, kind))
+            return "%s (%s)" % (name, kind)
+    except Exception:
+        pass
+    log("GPU: no Cycles GPU device found - Blender falls back to the CPU")
+    return "CPU"
+
+
 def op_gpu(job):
     """Blender Cycles' view of the graphics cards (OptiX / CUDA / HIP / Metal / oneAPI)."""
     found = []
@@ -1300,6 +1339,10 @@ def build_joint(p, by_name):
     b = by_name.get(p["part_b"])
     if a is None or b is None:
         raise RuntimeError("Could not find parts %r / %r" % (p["part_a"], p["part_b"]))
+    # Snapshot both parts so a joint that goes wrong can be rolled back whole: a socket / pocket
+    # sized for a thin limb must never delete the section it cuts into.
+    keep_a = a.data.copy()
+    keep_b = b.data.copy()
     trimmed = 0.0
     if p.get("trim_seam"):
         trimmed = trim_seam(a, b, Vector(p["point"]), max(6.0, min(20.0, 1.6 * float(p.get("diameter_mm", 5.0)))))
@@ -1733,6 +1776,23 @@ def build_joint(p, by_name):
             if m < need:
                 warn.append("%s: only %.2f mm of wall outside the joint (needs %.1f mm)%s" % (
                     rep["label"], m, need, " (override on)" if ct.get("override") else ""))
+    # Never leave a part empty: if this joint's socket/pocket cut swallowed the whole limb (a boolean
+    # that went wrong), put both parts back and drop the parts it made, so no section is ever deleted.
+    broken = [o for o in (a, b) if not o.data.polygons]
+    if broken:
+        for o, keep in ((a, keep_a), (b, keep_b)):
+            old = o.data
+            o.data = keep
+            bpy.data.meshes.remove(old)
+        for e in extras:
+            if e.name in bpy.data.objects:
+                me = e.data
+                bpy.data.objects.remove(e, do_unlink=True)
+                bpy.data.meshes.remove(me)
+        raise RuntimeError("%s: the socket/pocket was larger than %s; rolled back (no section lost)" % (
+            rep["label"], " and ".join(o.name.replace("_", " ") for o in broken)))
+    bpy.data.meshes.remove(keep_a)
+    bpy.data.meshes.remove(keep_b)
     return rep
 
 
@@ -2354,6 +2414,10 @@ def run_joints(joints, prep_voxel=0.0):
             if prep_voxel > 0:
                 # even out coarse or decimated limbs before cutting, keeping their sculpted shape
                 remesh_part(by_name[name], prep_voxel, preserve=True)
+    # Snapshot every part a joint will touch, so a bad boolean can never delete a whole section.
+    # Used as a last-resort restore below (covers the hip barbell and any path that misses the
+    # per-joint rollback).
+    snapshots = {name: by_name[name].data.copy() for name in touched if name in by_name}
     before = {c["name"]: c["self_intersections"] for c in validate([by_name[n] for n in touched if n in by_name])}
     total = len(joints)
     for k, p in enumerate(joints):
@@ -2373,6 +2437,18 @@ def run_joints(joints, prep_voxel=0.0):
         except Exception as e:
             traceback.print_exc()
             failed.append("hips: %s" % e)
+    # Last resort: if any part a joint touched came out empty (a cutter bigger than the limb), put the
+    # original back so the OBJ reader never drops a whole section.
+    for name, snap in snapshots.items():
+        ob = by_name.get(name)
+        if ob is not None and not ob.data.polygons and snap.polygons:
+            old = ob.data
+            ob.data = snap
+            bpy.data.meshes.remove(old)
+            log("joints: restored emptied part", name, "- the joint's cutter was bigger than the limb")
+            failed.append("%s: a joint cutter was larger than the part; the section was restored" % name.replace("_", " "))
+        else:
+            bpy.data.meshes.remove(snap)
     # range of motion: swing each joint through its bend and twist/swing range and relieve whatever binds.
     # Besides the mating part, the limb is checked against that part's own parent and any loose part
     # (armour, accessories) near the joint; parts that move with the limb and other limbs are left alone.
@@ -2460,6 +2536,14 @@ def op_joints(job):
     reset_scene()
     import_any(job["input"])
     apply_transforms(mesh_objects())
+    # Strict "bible" assertion: only the approved checkpoints passed by the Cut Checkpoints tab are
+    # built here. Nothing is re-invented or re-added, and the exact checkpoint IDs are printed so the
+    # build log is auditable. An empty list means the app asked for no cuts/joints at all.
+    joints = job["params"]["joints"]
+    ids = [str(j.get("label") or j.get("name") or j.get("part_b", "?")).replace("_", " ") for j in joints]
+    log("CHECKPOINTS LOCKED: executing %d approved checkpoint(s): %s" % (len(ids), ", ".join(ids)))
+    if not joints:
+        log("CHECKPOINTS LOCKED: no approved checkpoints passed - nothing is cut or jointed.")
     prep = float(job["params"].get("prep_voxel_mm", 0.0) or 0.0)
     reports, failed, checks = run_joints(job["params"]["joints"], prep)
     export_obj(job["output"])
@@ -3431,6 +3515,7 @@ def main():
     job = json.load(open(argv[0], encoding="utf-8"))
     global PROGRESS_FILE
     PROGRESS_FILE = job.get("progress")
+    detect_and_enable_gpu()
     try:
         result = OPS[job["op"]](job)
     except Exception as e:  # report every failure back to the app

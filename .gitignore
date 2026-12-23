@@ -93,6 +93,10 @@ investigation.cany/
 usage.json
 ACTIONCRAFT_SUMMARY.md
 
+# cached import snapshots and local AI caches
+cache/
+snapshots/
+
 # kept from the published repository
 session-log
 reference-pictures
@@ -116,3 +120,6 @@ ai_config.local.json
 *.local.json
 .env
 .env.*
+
+# build tools downloaded for local builds (CMake)
+/.tools/
