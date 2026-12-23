@@ -722,13 +722,35 @@ impl App {
                             });
                         });
                         ui.horizontal(|ui| {
+                            // a cut-away picture of the joint this type builds
+                            let design = crate::engine::joints::design_for_joint(self.suggestions[i].region, cur_kind);
+                            if let Some(t) = crate::joints_ui::joint_thumb(ui.ctx(), design) {
+                                ui.add(egui::Image::new((t, egui::vec2(40.0, 40.0)))).on_hover_ui(|ui| {
+                                    ui.add(egui::Image::new((t, egui::vec2(160.0, 160.0))));
+                                    ui.label(design);
+                                });
+                            }
                             ui.label(RichText::new("Type").size(11.5).color(Color32::from_gray(165)));
                             egui::ComboBox::from_id_salt(("body_map_kind", i))
                                 .selected_text(cur_label)
                                 .width((ui.available_width() - 2.0).max(120.0))
                                 .show_ui(ui, |ui| {
                                     for k in JointKind::ALL {
-                                        if ui.selectable_label(cur_template.is_none() && cur_kind == k, k.label()).clicked() {
+                                        let design = crate::engine::joints::design_for(k);
+                                        let clicked = ui
+                                            .horizontal(|ui| {
+                                                if let Some(t) = crate::joints_ui::joint_thumb(ui.ctx(), design) {
+                                                    ui.add(egui::Image::new((t, egui::vec2(56.0, 56.0))));
+                                                }
+                                                ui.vertical(|ui| {
+                                                    let c = ui.selectable_label(cur_template.is_none() && cur_kind == k, RichText::new(k.label()).strong()).clicked();
+                                                    ui.label(RichText::new(format!("builds: {design}")).size(10.5).color(Color32::from_gray(150)));
+                                                    c
+                                                })
+                                                .inner
+                                            })
+                                            .inner;
+                                        if clicked {
                                             picked = Some(KindPick::BuiltIn(k));
                                         }
                                     }

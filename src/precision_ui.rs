@@ -135,7 +135,7 @@ impl App {
 
     /// Keep the live containment results current (quick rest-pose check, only for joints that moved).
     pub fn refresh_containment(&mut self) {
-        if !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) || self.suggestions.is_empty() {
+        if !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check | Tab::Checkpoints) || self.suggestions.is_empty() {
             return;
         }
         let Some(model) = &self.model else { return };
@@ -255,7 +255,7 @@ impl App {
             Some(SelItem::Manual(i)) => i < self.manual_cuts.len(),
             None => true,
         };
-        if !ok || !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) {
+        if !ok || !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check | Tab::Checkpoints) {
             if !ok {
                 self.sel_item = None;
             }
@@ -281,7 +281,7 @@ impl App {
     /// (so it doesn't also select a part). While a handle is dragged `xdrag` is set and orbit is off.
     pub fn xform_viewport(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: egui::Rect, sculpting: bool) -> bool {
         self.validate_selection();
-        if sculpting || !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) {
+        if sculpting || !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check | Tab::Checkpoints) {
             return false;
         }
         let view = self.cam.view(rect);
@@ -388,7 +388,7 @@ impl App {
     /// Keyboard: W / E / R gizmo mode, L local/world, arrows + PageUp/PageDown nudge
     /// (0.1 mm; Shift 0.5 mm; Ctrl 0.05 mm), Esc deselects.
     pub fn xform_keys(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() || !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) {
+        if ctx.wants_keyboard_input() || !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check | Tab::Checkpoints) {
             return;
         }
         let (w, e, r, l, esc, nudges) = ctx.input(|i| {
@@ -591,7 +591,7 @@ impl App {
     /// Joint markers and cut planes, depth-tested: what's hidden inside a limb is drawn as a dashed
     /// X-ray ghost, what's in front is solid. Then the gizmo of the selected item.
     pub fn draw_xform_overlays(&self, p: &egui::Painter, view: &View) {
-        if !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) {
+        if !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check | Tab::Checkpoints) {
             return;
         }
         let model = self.model.as_ref();

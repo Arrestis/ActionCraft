@@ -74,8 +74,13 @@ fn box_manifold(b: &BoxSpec) -> manifold_csg::Manifold {
 
 /// A bounded cut with a cutter made of several boxes joined together (e.g. the arm plus the
 /// shoulder cap above it), see `box_cut`.
+
+/// A cylinder (from, to, radius) in a cutter.
+pub type CylSpec = (V3, V3, f32);
+
+/// `boxes_cut` with cylinders joined into the cutter as well (a neck plug under a head box).
 #[cfg(feature = "manifold")]
-pub fn boxes_cut(part: &Part, pin: V3, boxes: &[BoxSpec]) -> Option<(Part, Part)> {
+pub fn shapes_cut(part: &Part, pin: V3, boxes: &[BoxSpec], cyls: &[CylSpec]) -> Option<(Part, Part)> {
     use manifold_csg::Manifold;
     use rayon::prelude::*;
     let first = boxes.first()?;
@@ -106,6 +111,16 @@ pub fn boxes_cut(part: &Part, pin: V3, boxes: &[BoxSpec]) -> Option<(Part, Part)
     let mut cutter = box_manifold(first);
     for b in &boxes[1..] {
         cutter = cutter.union(&box_manifold(b));
+    }
+    for &(a, b, r) in cyls {
+        let d = mesh::sub(b, a);
+        let len = mesh::length(d).max(0.05);
+        let z = mesh::scale(d, 1.0 / len);
+        let x = mesh::perpendicular(z);
+        let y = mesh::cross(z, x);
+        let cyl = Manifold::cylinder(len as f64, r as f64, r as f64, ((r * 14.0) as i32).clamp(32, 96), false)
+            .transform(&[x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2], a[0], a[1], a[2]].map(|v| v as f64));
+        cutter = cutter.union(&cyl);
     }
     let (inside, outside) = solid.split(&cutter);
     if inside.is_empty() || outside.is_empty() {

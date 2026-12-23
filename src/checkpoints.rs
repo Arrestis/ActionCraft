@@ -250,6 +250,14 @@ impl App {
         if resp.drag_started_by(egui::PointerButton::Primary) {
             if let Some(i) = press.and_then(hit_at) {
                 begin_drag = Some(i);
+                // remember where the pin and the pointer were, so the pin keeps its offset (no jump to
+                // the pointer) and Shift can slow it down for fine placing
+                if let (Some(p), Some(s)) = (press, self.suggestions.get(i)) {
+                    let ptr = screen_to_world(map, img, zoom, center, p);
+                    let pin = (if front { s.point[0] } else { s.point[2] }, s.point[1]);
+                    let shift = ui.input(|inp| inp.modifiers.shift);
+                    self.pin_grab = Some((i, front, ptr, pin, shift));
+                }
             } else if zoom > 1.01 {
                 // dragging empty space pans the (zoomed) view
                 self.checkpoint_panning = true;
@@ -263,7 +271,22 @@ impl App {
             );
         } else if resp.dragged_by(egui::PointerButton::Primary) {
             if let (Some(i), Some(p)) = (dragging, press) {
-                let (x, y) = screen_to_world(map, img, zoom, center, p);
+                let ptr = screen_to_world(map, img, zoom, center, p);
+                let shift = ui.input(|inp| inp.modifiers.shift);
+                let (x, y) = match self.pin_grab {
+                    Some((gi, gf, start_ptr, start_pin, gshift)) if gi == i && gf == front => {
+                        if gshift != shift {
+                            // Shift pressed or let go mid-drag: carry on from where the pin is now
+                            let cur = self.pin_target.filter(|t| t.0 == i).map(|t| (t.2, t.3)).unwrap_or(start_pin);
+                            self.pin_grab = Some((i, front, ptr, cur, shift));
+                            cur
+                        } else {
+                            let k = if shift { 0.25 } else { 1.0 };
+                            (start_pin.0 + (ptr.0 - start_ptr.0) * k, start_pin.1 + (ptr.1 - start_ptr.1) * k)
+                        }
+                    }
+                    _ => ptr,
+                };
                 drag_apply = Some((i, front, x, y));
             }
         } else if resp.clicked() {
@@ -331,7 +354,7 @@ impl App {
         let mut rescan = false;
         egui::CollapsingHeader::new(RichText::new("🔎 Anatomy Scan Options").strong().size(13.0))
             .id_salt("ckpt_scan_opts")
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| {
                 egui::Grid::new("ckpt_scan_opts_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                     ui.label(RichText::new("Proportion preset").strong().size(12.0));
@@ -510,6 +533,7 @@ impl App {
                     ui.label(RichText::new("Moving pins:").strong());
                     self.pin_snap_ui(ui);
                     ui.checkbox(&mut self.checkpoints_symmetry, "L ↔ R symmetry lock");
+                    ui.checkbox(&mut self.ckpt_3d, "🧊 3D view (rotate freely)").on_hover_text("Show a live 3D view next to the front picture: orbit all the way round (right-drag), zoom, pan, and drag the pins' handles in 3D. Off: the flat side picture.");
                 });
                 ui.horizontal_wrapped(|ui| {
                     self.cut_style_ui(ui);
@@ -557,7 +581,17 @@ impl App {
                 ui.add_space(pad);
                 let f = self.checkpoint_canvas(ui, true, "FRONT", size);
                 ui.add_space(gap);
-                let s = self.checkpoint_canvas(ui, false, "SIDE", size);
+                // the live 3D view (rotates freely, pins drag in 3D) or the flat side picture
+                let s = if self.ckpt_3d {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(r), |ui| {
+                        ui.set_clip_rect(r);
+                        self.viewport(ui);
+                    });
+                    CanvasEvents { toggle: None, begin_drag: None, drag_apply: None, drag_done: None, focus: None, hovered: None }
+                } else {
+                    self.checkpoint_canvas(ui, false, "SIDE", size)
+                };
                 (f, s)
             })
             .inner;
@@ -583,13 +617,16 @@ impl App {
         if let Some((i, front, wx, wy)) = front_ev.drag_apply.or(side_ev.drag_apply) {
             let (lo, hi) = (model_lo, model_hi);
             let mut mirror = None;
+            self.pin_target = Some((i, front, wx, wy));
             if let Some(s) = self.suggestions.get_mut(i) {
+                // glide towards the pointer (smooth, never jumpy); the last step lands exactly on it
+                let k = 0.6;
                 if front {
-                    s.point[0] = wx.clamp(lo[0], hi[0]);
-                    s.point[1] = wy.clamp(lo[1], hi[1]);
+                    s.point[0] += (wx.clamp(lo[0], hi[0]) - s.point[0]) * k;
+                    s.point[1] += (wy.clamp(lo[1], hi[1]) - s.point[1]) * k;
                 } else {
-                    s.point[2] = wx.clamp(lo[2], hi[2]);
-                    s.point[1] = wy.clamp(lo[1], hi[1]);
+                    s.point[2] += (wx.clamp(lo[2], hi[2]) - s.point[2]) * k;
+                    s.point[1] += (wy.clamp(lo[1], hi[1]) - s.point[1]) * k;
                 }
                 s.locked = true;
                 s.source = "hand-placed";
@@ -611,6 +648,19 @@ impl App {
         }
         if let Some(i) = front_ev.drag_done.or(side_ev.drag_done) {
             self.checkpoints_drag = None;
+            // land exactly where the pointer left the pin (the glide may still be a hair behind)
+            if let Some((ti, tfront, wx, wy)) = self.pin_target.take() {
+                let (lo, hi) = (model_lo, model_hi);
+                if let Some(s) = self.suggestions.get_mut(ti) {
+                    if tfront {
+                        s.point[0] = wx.clamp(lo[0], hi[0]);
+                    } else {
+                        s.point[2] = wx.clamp(lo[2], hi[2]);
+                    }
+                    s.point[1] = wy.clamp(lo[1], hi[1]);
+                }
+            }
+            self.pin_grab = None;
             if i < self.suggestions.len() {
                 self.after_joint_edit(i);
                 let s = &self.suggestions[i];

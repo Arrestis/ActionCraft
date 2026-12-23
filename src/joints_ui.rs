@@ -7,6 +7,86 @@ use crate::mesh::*;
 use crate::ui::section;
 use eframe::egui::{self, Color32, RichText};
 
+/// Draw a small model in colour (each part its own colour), seen slightly from the side and above.
+pub fn render_thumb(model: &Model, size: usize) -> egui::ColorImage {
+    let (yaw, pitch) = (28f32.to_radians(), 14f32.to_radians());
+    let rot = |p: V3| {
+        let (x, z) = (p[0] * yaw.cos() - p[2] * yaw.sin(), p[0] * yaw.sin() + p[2] * yaw.cos());
+        let (y, z) = (p[1] * pitch.cos() - z * pitch.sin(), p[1] * pitch.sin() + z * pitch.cos());
+        [x, y, z]
+    };
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in model.parts.iter().flat_map(|p| p.positions.iter()) {
+        let q = rot(*p);
+        for k in 0..3 {
+            lo[k] = lo[k].min(q[k]);
+            hi[k] = hi[k].max(q[k]);
+        }
+    }
+    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-3) * 1.1;
+    let (cx, cy) = ((lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5);
+    let s = size as f32 / span;
+    let mut img = egui::ColorImage::new([size, size], Color32::from_rgb(28, 32, 40));
+    let mut zb = vec![f32::MIN; size * size];
+    let light = normalize([0.4, 0.6, 0.7]);
+    for part in &model.parts {
+        for t in &part.tris {
+            let v = t.map(|i| rot(part.positions[i as usize]));
+            let n = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
+            if n[2] <= 0.0 {
+                continue;
+            }
+            let k = 0.35 + 0.65 * dot(n, light).max(0.0);
+            let col = Color32::from_rgb((part.color[0] as f32 * k) as u8, (part.color[1] as f32 * k) as u8, (part.color[2] as f32 * k) as u8);
+            let sp = v.map(|p| ((p[0] - cx) * s + size as f32 * 0.5, (cy - p[1]) * s + size as f32 * 0.5, p[2]));
+            let area = (sp[1].0 - sp[0].0) * (sp[2].1 - sp[0].1) - (sp[2].0 - sp[0].0) * (sp[1].1 - sp[0].1);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let x0 = sp.iter().map(|p| p.0).fold(f32::MAX, f32::min).max(0.0) as usize;
+            let x1 = (sp.iter().map(|p| p.0).fold(f32::MIN, f32::max).min(size as f32 - 1.0)) as usize;
+            let y0 = sp.iter().map(|p| p.1).fold(f32::MAX, f32::min).max(0.0) as usize;
+            let y1 = (sp.iter().map(|p| p.1).fold(f32::MIN, f32::max).min(size as f32 - 1.0)) as usize;
+            for py in y0..=y1 {
+                for px in x0..=x1 {
+                    let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let w0 = ((sp[1].0 - x) * (sp[2].1 - y) - (sp[2].0 - x) * (sp[1].1 - y)) / area;
+                    let w1 = ((sp[2].0 - x) * (sp[0].1 - y) - (sp[0].0 - x) * (sp[2].1 - y)) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                        continue;
+                    }
+                    let z = w0 * sp[0].2 + w1 * sp[1].2 + w2 * sp[2].2;
+                    let i = py * size + px;
+                    if z > zb[i] {
+                        zb[i] = z;
+                        img.pixels[i] = col;
+                    }
+                }
+            }
+        }
+    }
+    img
+}
+
+thread_local! {
+    static THUMBS: std::cell::RefCell<std::collections::HashMap<&'static str, Option<egui::TextureHandle>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The cut-away picture of a joint design (made once, then kept).
+pub fn joint_thumb(ctx: &egui::Context, design: &'static str) -> Option<egui::TextureId> {
+    if let Some(t) = THUMBS.with(|m| m.borrow().get(design).cloned()) {
+        return t.map(|t| t.id());
+    }
+    #[cfg(feature = "manifold")]
+    let tex = crate::engine::joints::demo_joint(design).map(|m| ctx.load_texture(format!("joint-thumb-{design}"), render_thumb(&m, 128), egui::TextureOptions::LINEAR));
+    #[cfg(not(feature = "manifold"))]
+    let tex: Option<egui::TextureHandle> = { let _ = ctx; None };
+    let id = tex.as_ref().map(|t| t.id());
+    THUMBS.with(|m| m.borrow_mut().insert(design, tex));
+    id
+}
+
 impl App {
     /// Undo / Redo buttons (disabled when there's nothing to undo / redo). Ctrl+Z / Cmd+Z undo,
     /// Ctrl+Y / Ctrl+Shift+Z redo.
@@ -98,7 +178,81 @@ impl App {
 
     /// The Joint Knowledge Base: what the joint builder has learned from real kit joints, and a button
     /// to add more JointCraft profiles.
+    /// Character Options 5" "Silurian" preset: on/off, a picture of each piece and every size as a slider.
+    #[cfg(feature = "manifold")]
+    pub fn silurian_ui(&mut self, ui: &mut egui::Ui) {
+        use crate::engine::joints::silurian::{self, SilurianParams, DESIGNS, PRINT_TIP};
+        let mut p = silurian::params();
+        let before = p;
+        egui::CollapsingHeader::new(RichText::new(format!("🦎 Silurian preset (Character Options 5\") · {}", if p.enabled { "ON" } else { "off" })).strong())
+            .id_salt("silurian_preset")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.checkbox(&mut p.enabled, "Use the Silurian joints")
+                    .on_hover_text("Knees & elbows: hinge tongue in a round clevis with a pin. Shoulders & hips: disc-and-peg hub. Neck & waist: double-peg ball. Ankles: flanged snap peg. Wrists and swivels keep their usual joints.");
+                ui.horizontal_wrapped(|ui| {
+                    for d in DESIGNS {
+                        if let Some(t) = joint_thumb(ui.ctx(), d) {
+                            ui.vertical(|ui| {
+                                ui.add(egui::Image::new((t, egui::vec2(64.0, 64.0)))).on_hover_ui(|ui| {
+                                    ui.add(egui::Image::new((t, egui::vec2(180.0, 180.0))));
+                                });
+                                ui.label(RichText::new(d).size(10.0).color(Color32::from_gray(170)));
+                            });
+                        }
+                    }
+                });
+                let mm = |ui: &mut egui::Ui, v: &mut f32, lo: f32, hi: f32, label: &str| {
+                    ui.add(egui::Slider::new(v, lo..=hi).step_by(0.01).suffix(" mm").text(label));
+                };
+                egui::CollapsingHeader::new("Knee / elbow block").id_salt("sil_knee").default_open(true).show(ui, |ui| {
+                    mm(ui, &mut p.tongue_d, 3.0, 9.0, "hinge tongue Ø");
+                    mm(ui, &mut p.tongue_w, 1.5, 5.0, "tongue width");
+                    mm(ui, &mut p.pocket_d, 3.1, 9.5, "clevis pocket Ø");
+                    mm(ui, &mut p.pocket_w, 1.6, 5.5, "pocket width");
+                    mm(ui, &mut p.pin_hole_d, 0.8, 3.0, "pin hole Ø");
+                    mm(ui, &mut p.dowel_d, 0.8, 3.0, "dowel / pin Ø");
+                    ui.add(egui::Slider::new(&mut p.relief_deg, 30.0..=60.0).suffix("°").text("rear relief (bend ≈ 2×)"));
+                    ui.add(egui::Slider::new(&mut p.segments, 32..=128).text("round segments"));
+                    ui.checkbox(&mut p.pin_caps, "Make knee pin caps (loose parts)");
+                });
+                egui::CollapsingHeader::new("Ankle peg").id_salt("sil_ankle").default_open(false).show(ui, |ui| {
+                    ui.checkbox(&mut p.ankle_peg, "Flanged snap peg at ankles / sock tops");
+                    mm(ui, &mut p.ankle_peg_d, 2.0, 2.5, "peg Ø");
+                    mm(ui, &mut p.ankle_peg_len, 2.5, 7.0, "peg length");
+                    mm(ui, &mut p.ankle_clr, 0.05, 0.3, "socket clearance");
+                });
+                egui::CollapsingHeader::new("Shoulder / hip hub").id_salt("sil_hub").default_open(false).show(ui, |ui| {
+                    mm(ui, &mut p.hub_peg_d, 3.0, 3.2, "shoulder peg Ø");
+                    mm(ui, &mut p.hub_peg_len, 3.0, 9.0, "peg depth");
+                    mm(ui, &mut p.hub_clr, 0.10, 0.12, "peg clearance");
+                    mm(ui, &mut p.hub_disc_w, 1.5, 5.0, "disc thickness");
+                });
+                egui::CollapsingHeader::new("Ball & collar pegs (neck, waist, hips)").id_salt("sil_ball").default_open(false).show(ui, |ui| {
+                    mm(ui, &mut p.ball_d, 4.8, 5.0, "ball Ø");
+                    mm(ui, &mut p.collar_peg_d, 2.0, 3.5, "post / hip peg Ø");
+                    mm(ui, &mut p.collar_clr, 0.05, 0.3, "clearance");
+                    mm(ui, &mut p.fillet_r, 0.0, 1.0, "root fillet");
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Reset sizes").clicked() {
+                        p = SilurianParams { enabled: p.enabled, ..SilurianParams::DEFAULT };
+                    }
+                    ui.label(RichText::new("ℹ Print tip").color(ACCENT)).on_hover_text(PRINT_TIP);
+                });
+                ui.label(RichText::new("Changes apply the next time you build joints.").size(11.0).color(Color32::from_gray(150)));
+            });
+        // pocket never smaller than its tongue
+        p.pocket_d = p.pocket_d.max(p.tongue_d + 0.1);
+        p.pocket_w = p.pocket_w.max(p.tongue_w + 0.1);
+        if p != before {
+            silurian::set_params(p);
+        }
+    }
+
     pub fn joint_knowledge_ui(&mut self, ui: &mut egui::Ui) {
+        #[cfg(feature = "manifold")]
+        self.silurian_ui(ui);
         let kb = crate::joint_kb::get();
         let t = kb.tuning();
         egui::CollapsingHeader::new(RichText::new(format!("📚 Joint knowledge base · {} kit parts, {} joints", kb.sources.len(), t.samples)).strong())

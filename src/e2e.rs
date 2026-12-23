@@ -53,6 +53,8 @@ pub fn run_model(mut model: Model, out: Option<&Path>) -> Result<E2eReport, Stri
         .fresh
         .iter()
         .filter(|s| all || matches!(s.region, anatomy::Region::Neck | anatomy::Region::Shoulder | anatomy::Region::Elbow | anatomy::Region::Hip | anatomy::Region::Knee))
+        // ACTIONCRAFT_E2E_UNTICK="Shoulder R,..." leaves those spots out (as unticked in Cut Points)
+        .filter(|s| std::env::var("ACTIONCRAFT_E2E_UNTICK").map(|u| !u.split(',').any(|n| n.trim() == s.name())).unwrap_or(true))
         .cloned()
         .map(|mut s| {
             s.enabled = true;
@@ -111,8 +113,12 @@ pub fn run_model(mut model: Model, out: Option<&Path>) -> Result<E2eReport, Stri
         }
     }
     lines.push(format!("watertight: {watertight} of {} parts", jointed.parts.len()));
-    // diagnosis (ACTIONCRAFT_E2E_DIAG): where two pieces overlap at rest
+    // diagnosis (ACTIONCRAFT_E2E_DIAG): every part's extent, and where two pieces overlap at rest
     if std::env::var_os("ACTIONCRAFT_E2E_DIAG").is_some() {
+        for p in &jointed.parts {
+            let (a, b) = p.bounds();
+            lines.push(format!("  part {:<16} x {:6.1}..{:6.1}  y {:6.1}..{:6.1}  z {:6.1}..{:6.1}", p.name, a[0], b[0], a[1], b[1], a[2], b[2]));
+        }
         let names: Vec<&str> = jointed.parts.iter().map(|p| p.name.as_str()).collect();
         for (a, b) in [("Bicep L", "Torso"), ("Torso", "Bicep L"), ("Lower Thigh L", "Pelvis"), ("Pelvis", "Lower Thigh L")] {
             let (Some(ia), Some(ib)) = (names.iter().position(|n| *n == a), names.iter().position(|n| *n == b)) else { continue };

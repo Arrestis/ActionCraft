@@ -144,6 +144,14 @@ pub struct App {
     pub cut_job: Option<crate::separate_ui::CutJob>,
     /// Camera glide towards a focused joint / limb: (target, distance).
     pub cam_goal: Option<([f32; 3], f32)>,
+    /// Pin being dragged on Cut Points: (pin, front view?, pointer at grab, pin at grab, Shift held).
+    pub pin_grab: Option<(usize, bool, (f32, f32), (f32, f32), bool)>,
+    /// Where the dragged pin is gliding to: (pin, front view?, x, y).
+    pub pin_target: Option<(usize, bool, f32, f32)>,
+    /// Orbit speed left over after letting go of the 3D view (yaw, pitch degrees per frame).
+    pub orbit_spin: (f32, f32),
+    /// Cut Points shows a live 3D view (free rotation, draggable pins) instead of the side picture.
+    pub ckpt_3d: bool,
     /// Built-in joint build running in the background.
     pub joint_job: Option<(std::sync::mpsc::Receiver<(Model, Vec<crate::engine::joints::JointReport>)>, std::time::Instant)>,
     /// Joint & clearance preview: see-through parts so pegs, sockets and gaps show.
@@ -380,6 +388,10 @@ impl App {
             scan_job: None,
             cut_job: None,
             cam_goal: None,
+            pin_grab: None,
+            pin_target: None,
+            orbit_spin: (0.0, 0.0),
+            ckpt_3d: true,
             joint_job: None,
             joint_preview: false,
             joint_labels: false,
@@ -1604,10 +1616,16 @@ impl App {
 /// A bounded (box) cut on part `ti`, see `engine::boolean::box_cut`; returns the new part's index.
 #[cfg(feature = "manifold")]
 pub fn box_cut_into(model: &mut Model, ti: usize, pin: V3, boxes: &[crate::engine::boolean::BoxSpec]) -> Option<usize> {
+    shapes_cut_into(model, ti, pin, boxes, &[])
+}
+
+/// `box_cut_into` with cylinders in the cutter too (the neck plug under the head box).
+#[cfg(feature = "manifold")]
+pub fn shapes_cut_into(model: &mut Model, ti: usize, pin: V3, boxes: &[crate::engine::boolean::BoxSpec], cyls: &[crate::engine::boolean::CylSpec]) -> Option<usize> {
     let part = model.parts[ti].clone();
     let n = boxes.first()?.n;
     let tt = Instant::now();
-    let (mut body, mut child) = crate::engine::boolean::boxes_cut(&part, pin, boxes)?;
+    let (mut body, mut child) = crate::engine::boolean::shapes_cut(&part, pin, boxes, cyls)?;
     time_log("  box cut", tt);
     let base_name = part.name.clone();
     body.name = base_name.clone();

@@ -15,6 +15,17 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
 
+### What's new in 0.23.0 — Character Options 5" "Silurian" joint preset
+- **🦎 Silurian preset** (Joint Map → *Silurian preset*, on by default), built with Manifold booleans:
+  - **Silurian three-stage knee block** (knees, elbows): a Ø6.0 × 3.0 mm hinge tongue fused to the shin, seated in a slotted U-clevis in the thigh. The clevis is a Ø6.2 × 3.2 mm pocket with a true cylindrical ceiling on the pivot (0.1 mm all round). A Ø1.6 mm pin channel takes a 1.5 mm dowel, and a 45–60° rear relief bevel lets the knee fold past 90°. The fold angle is measured and reported. Knee pin caps are optional.
+  - **Disc-and-peg swivel-hinge hub** (shoulders, hips): a separate hub part. Its disc rides in a clevis slot with a pin hole, and a collared, chamfered peg (Ø3.1 × 6 mm, 0.11 mm; hips Ø2.8 mm, 0.15 mm, 0.5 mm root fillet) swivels in the body.
+  - **Double-peg ball** (neck, waist): a separate Ø4.9 mm ball with opposing Ø2.8 mm posts and root fillets. One side swivels; the other has a flared bore so it can tilt.
+  - **Flanged ankle peg** (ankles / sock tops): a Ø2.2 × 4.5 mm split peg with a 45° chamfered tip and a retaining flange, snapping into a grooved socket with 0.10 mm clearance.
+  - Every size is a slider. Seams too small for the full size are scaled down evenly, and the report says so. Every part is checked to be watertight with no overlap.
+- **Print tip** on Export and in the preset: print pins flat, or use 1.5 mm steel dowels / brass rod, and mix 10–20% flexible resin into ABS-like resin.
+- **Cut Points:** a live 3D view next to the front picture rotates freely all the way round. Pins glide smoothly (hold Shift for fine moves), and the anatomy scan is denser.
+- **Joint pictures** in the joint selectors. Mirror fix for left/right pin pairs, and a neck-and-head plug cut that keeps the collar.
+
 ### What's new in 0.20.0 — Manifold CSG engine enabled and released
 - **🧩 The in-process Manifold CSG engine is now enabled and released:** the CI and Release pipelines build with `--features manifold`, so the shipped binaries compile in the Manifold kernel (manifold3d, C++17) for watertight CSG booleans — ball sockets, range-of-motion relief and pin channels — alongside the native in-process cutter. The engine badge shows **Manifold CSG + BVH + rayon**.
 - **🔧 Building from source stays easy:** the plain `cargo build` still uses the native in-process engine so it compiles everywhere with no C++ toolchain. Add `--features manifold` (needs CMake + a C++17 compiler, already on every GitHub-hosted runner) to match the released build.

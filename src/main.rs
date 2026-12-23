@@ -126,6 +126,25 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    // --joint-thumbs <folder>: save the joint type pictures (for checking)
+    #[cfg(feature = "manifold")]
+    if let Some(k) = args.iter().position(|a| a == "--joint-thumbs") {
+        let dir = PathBuf::from(args.get(k + 1).cloned().unwrap_or_else(|| "shots".into()));
+        let _ = std::fs::create_dir_all(&dir);
+        for d in ["Captive Ball Peg", "Knuckle Pin Hinge", "Mushroom Swivel Peg", "Friction peg", "Silurian Knee Block", "Disc-and-Peg Hub", "Double-Peg Ball", "Flanged Ankle Peg"] {
+            match engine::joints::demo_joint(d) {
+                Some(m) => {
+                    let img = joints_ui::render_thumb(&m, 256);
+                    let raw: Vec<u8> = img.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b(), 255]).collect();
+                    let path = dir.join(format!("joint_{}.png", d.replace(' ', "_")));
+                    let _ = image::RgbaImage::from_raw(256, 256, raw).map(|i| i.save(&path));
+                    println!("{d}: {} parts -> {}", m.parts.len(), path.display());
+                }
+                None => println!("{d}: could not build the demo"),
+            }
+        }
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--bench") {
         bench::run();
         return Ok(());

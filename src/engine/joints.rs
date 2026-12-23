@@ -19,6 +19,11 @@ use crate::anatomy::Suggestion;
 use crate::mesh::*;
 use crate::settings::{JointKind, PrintSettings};
 
+/// Character Options 5" "Silurian" preset (knee block, disc-and-peg hub, double-peg ball, ankle peg).
+#[cfg(feature = "manifold")]
+#[path = "silurian.rs"]
+pub mod silurian;
+
 /// What happened to one joint.
 #[derive(Clone, Debug)]
 pub struct JointReport {
@@ -262,11 +267,45 @@ pub fn build_joints(model: &Model, joints: &[Suggestion], st: &PrintSettings, ro
             let (lo, hi) = m.parts[ci].bounds();
             eprintln!("joint diag {name}: point {:?} dir {:?} section r {section_r:.2} lens {:?}; {cname} box {:?}..{:?}", s.point, z, lens, lo, hi);
         }
+        // the Character Options 5" "Silurian" preset, when it covers this seam
+        let sp = silurian::params();
+        let mut sil_note = String::new();
+        if let Some(design) = silurian::design_for_region(s.region, &sp) {
+            match silurian::build(design, &f, section_r, lens, s, &parent, &child, &sp) {
+                Ok((pn, cn, extras, note, info, pivot)) if !pn.is_empty() && !cn.is_empty() => {
+                    let mut pp = from_m(&pn, &m.parts[pi]);
+                    let mut cp = from_m(&cn, &m.parts[ci]);
+                    pp.name = pname.clone();
+                    cp.name = cname.clone();
+                    cp.pivot = pivot;
+                    m.parts[pi] = pp;
+                    m.parts[ci] = cp;
+                    for (ename, em) in extras {
+                        if em.is_empty() {
+                            continue;
+                        }
+                        let mut ep = from_m(&em, &m.parts[ci]);
+                        ep.name = format!("{cname} {ename}");
+                        ep.color = [196, 188, 170];
+                        ep.parent = Some(pi);
+                        ep.pivot = pivot;
+                        m.parts.push(ep);
+                    }
+                    let (design, sizes, dir, hinge, host) = info;
+                    reports.push(JointReport { name: name.clone(), ok: true, note: format!("{note}{repaired_note}"), sizes, at: s.point, dir, hinge, child: cname.clone(), host: if host { pname.clone() } else { cname.clone() }, design });
+                    continue;
+                }
+                Ok(_) => sil_note = format!(" ({design} not possible: it swallowed a part)"),
+                Err(why) => sil_note = format!(" ({design} not possible: {why})"),
+            }
+        }
         use crate::anatomy::Region;
-        let built = if matches!(s.region, Region::Bicep | Region::Thigh | Region::Boot) {
+        // the joint type picked in the Joint Map decides the design (see `design_for`)
+        let _ = Region::Bicep;
+        let built = if design_for(s.kind) == "Mushroom Swivel Peg" {
             // swivels inside a limb: twist only, snapped in
             mushroom_swivel(&f, section_r, lens, &parent, &child, st, &kb).or_else(|why| plain_peg(&f, section_r, lens, s, &parent, &child, st, rom_relief).map(|r| (r.0, r.1, format!("{} (snap swivel not possible: {why})", r.2), r.3, r.4)))
-        } else if s.kind.is_hinge() && s.kind != JointKind::SwivelHinge {
+        } else if design_for(s.kind) == "Knuckle Pin Hinge" {
             knuckle_hinge(&f, section_r, &parent, &child, st, &kb).or_else(|why| plain_peg(&f, section_r, lens, s, &parent, &child, st, rom_relief).map(|r| (r.0, r.1, format!("{} (knuckle hinge not possible: {why})", r.2), r.3, r.4)))
         } else {
             captive_ball(&f, section_r, lens, &m.parts[ci], &parent, &child, st).or_else(|why| plain_peg(&f, section_r, lens, s, &parent, &child, st, rom_relief).map(|r| (r.0, r.1, format!("{} (captive ball not possible: {why})", r.2), r.3, r.4)))
@@ -286,9 +325,9 @@ pub fn build_joints(model: &Model, joints: &[Suggestion], st: &PrintSettings, ro
                 m.parts[pi] = pp;
                 m.parts[ci] = cp;
                 let (design, sizes, dir, hinge, host) = info;
-                reports.push(JointReport { name: name.clone(), ok: true, note: format!("{note}{repaired_note}"), sizes, at: s.point, dir, hinge, child: cname.clone(), host: if host { pname.clone() } else { cname.clone() }, design });
+                reports.push(JointReport { name: name.clone(), ok: true, note: format!("{note}{sil_note}{repaired_note}"), sizes, at: s.point, dir, hinge, child: cname.clone(), host: if host { pname.clone() } else { cname.clone() }, design });
             }
-            Err(why) => reports.push(fail(why)),
+            Err(why) => reports.push(fail(format!("{why}{sil_note}"))),
         }
     }
     (m, reports)
@@ -535,6 +574,92 @@ fn plain_peg(f: &Frame, section_r: f32, lens: (f32, f32), s: &Suggestion, parent
     let body = parent.difference(&f.cyl(r + clr, sock_len, [0.0, 0.0, (0.6 - depth - clr - 0.3) * 0.5], 2));
     let note = format!("Friction peg: Ø{:.1} mm peg into a Ø{:.1} mm socket, {:.1} mm deep, {:.2} mm gap", 2.0 * r, 2.0 * (r + clr), depth, gap);
     Ok((body, limb, note, ("Friction peg", [r, r + clr, depth, gap], scale(z, -1.0), [0.0; 3], false), f.o))
+}
+
+/// Which design a joint type builds (what the Joint Map's type picker means).
+pub fn design_for(kind: JointKind) -> &'static str {
+    match kind {
+        JointKind::Peg => "Mushroom Swivel Peg",
+        JointKind::Hinge | JointKind::DoublePin => "Knuckle Pin Hinge",
+        JointKind::Ball | JointKind::SwivelHinge | JointKind::TBar => "Captive Ball Peg",
+    }
+}
+
+/// The design a joint will really get: the Silurian preset's (when on and it covers the region),
+/// else the one its type builds.
+pub fn design_for_joint(region: crate::anatomy::Region, kind: JointKind) -> &'static str {
+    #[cfg(feature = "manifold")]
+    if let Some(d) = silurian::design_for_region(region, &silurian::params()) {
+        return d;
+    }
+    let _ = region;
+    design_for(kind)
+}
+
+/// A small cut-away demo of a joint design for the type picker: two short limb cylinders with the
+/// real joint built between them, pulled a little apart and sliced down the middle so the ball,
+/// socket, pin or peg shows.
+#[cfg(feature = "manifold")]
+pub fn demo_joint(design: &str) -> Option<Model> {
+    use manifold_csg::Manifold;
+    let r = 5.0f32;
+    let cyl = |y0: f32, y1: f32| Manifold::cylinder((y1 - y0) as f64, r as f64, r as f64, 64, false).rotate(-90.0, 0.0, 0.0).translate(0.0, y0 as f64, 0.0);
+    let parent = cyl(-12.0, 0.0);
+    let child = cyl(0.0, 12.0);
+    let f = Frame { x: [1.0, 0.0, 0.0], y: [0.0, 0.0, -1.0], z: [0.0, 1.0, 0.0], o: [0.0, 0.0, 0.0] };
+    let st = PrintSettings::resin();
+    let kb = crate::joint_kb::tuning();
+    let mut s = Suggestion::new(crate::anatomy::Region::Bicep, 1, [0.0; 3], [0.0, 1.0, 0.0], 5.0, "demo");
+    s.measured = Some((2.0 * r, 0.0));
+    let (b0, l0, extras): (Manifold, Manifold, Vec<Manifold>) = if silurian::DESIGNS.contains(&design) {
+        use crate::anatomy::Region;
+        s.region = match design {
+            silurian::KNEE => Region::Knee,
+            silurian::HUB => Region::Shoulder,
+            silurian::BALL => Region::Waist,
+            _ => Region::Ankle,
+        };
+        let mut sp = silurian::params();
+        sp.pin_caps = false;
+        let b = silurian::build(design, &f, r, (12.0, 12.0), &s, &parent, &child, &sp).ok()?;
+        (b.0, b.1, b.2.into_iter().map(|e| e.1).collect())
+    } else {
+        let built = match design {
+            "Captive Ball Peg" => captive_ball(&f, r, (12.0, 12.0), &demo_part(&child), &parent, &child, &st),
+            "Knuckle Pin Hinge" => knuckle_hinge(&f, r, &parent, &child, &st, &kb),
+            "Mushroom Swivel Peg" => mushroom_swivel(&f, r, (12.0, 12.0), &parent, &child, &st, &kb),
+            _ => plain_peg(&f, r, (12.0, 12.0), &s, &parent, &child, &st, false),
+        }
+        .ok()?;
+        (built.0, built.1, Vec::new())
+    };
+    // pull the limb up a little, slice both down the middle (keep the back half: its cut face looks
+    // at the camera); loose hardware (hub, ball) sits between them
+    let body = b0.split_by_plane([0.0, 0.0, 1.0], 0.0).1;
+    let limb = l0.translate(0.0, 2.5, 0.0).split_by_plane([0.0, 0.0, 1.0], 0.0).1;
+    let mut parts = vec![Part::new("body", [150, 160, 180]), Part::new("limb", [210, 180, 150])];
+    let mut meshes = vec![body, limb];
+    for e in extras {
+        parts.push(Part::new("hardware", [230, 205, 120]));
+        meshes.push(e.translate(0.0, 1.2, 0.0).split_by_plane([0.0, 0.0, 1.0], 0.0).1);
+    }
+    for (p, mm) in parts.iter_mut().zip(meshes.iter()) {
+        let (vp, np, tv) = mm.to_mesh_f32();
+        let np = np.max(3);
+        p.positions = vp.chunks_exact(np).map(|c| [c[0], c[1], c[2]]).collect();
+        p.tris = tv.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    }
+    Some(Model { name: design.into(), parts })
+}
+
+#[cfg(feature = "manifold")]
+fn demo_part(m: &manifold_csg::Manifold) -> Part {
+    let mut p = Part::new("demo", [200, 200, 200]);
+    let (vp, np, tv) = m.to_mesh_f32();
+    let np = np.max(3);
+    p.positions = vp.chunks_exact(np).map(|c| [c[0], c[1], c[2]]).collect();
+    p.tris = tv.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    p
 }
 
 /// Built-in joint kinds the limits of a stance are checked against (by the limb's name).

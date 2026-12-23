@@ -13,6 +13,9 @@
 //! lines in the 3D view, and the optional AI vision assistant (see brain::openai).
 
 use crate::anatomy::{self, Region, Suggestion};
+
+/// Shown on the Export button (same advice as the Silurian preset's print tip).
+const EXPORT_PRINT_TIP: &str = "Resin (SLA/DLP): print loose hinge pins lying flat (horizontal), or use 1.5 mm steel dowels / brass rod instead. Mix 10–20% flexible resin (for example Siraya Tech Tenacious) into ABS-like resin so pegs and clevis cheeks don't snap.";
 use crate::app::*;
 use crate::brain::openai::{self, AiConfig, AiMode, AiTask, TestReport};
 use crate::canon::{self, CanonPreset, TorsoSplit};
@@ -1317,9 +1320,10 @@ impl App {
                 ui.checkbox(&mut self.steps.numbered, "Numbered file names (01_Head.stl, 02_Torso.stl …)");
                 ui.horizontal(|ui| {
                     let all_ok = lines.iter().all(|l| l.0);
-                    if ui.button(RichText::new(if all_ok { "💾 Export" } else { "💾 Export anyway" }).strong()).clicked() {
+                    if ui.button(RichText::new(if all_ok { "💾 Export" } else { "💾 Export anyway" }).strong()).on_hover_text(EXPORT_PRINT_TIP).clicked() {
                         go = Some(true);
                     }
+                    ui.label(RichText::new("ℹ Print tip").color(ACCENT)).on_hover_text(EXPORT_PRINT_TIP);
                     if ui.button("Cancel").clicked() {
                         go = Some(false);
                     }

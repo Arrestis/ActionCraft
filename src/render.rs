@@ -44,7 +44,10 @@ impl Camera {
     pub fn view(&self, rect: Rect) -> View {
         let eye = self.eye();
         let fwd = normalize(sub(self.target, eye));
-        let right = normalize(cross(fwd, [0.0, 1.0, 0.0]));
+        // "right" from the yaw alone: always level and never undefined, so the camera can tumble
+        // smoothly right over the top and underneath (full 360° orbit, no stop at the poles)
+        let y = self.yaw.to_radians();
+        let right = [y.cos(), 0.0, -y.sin()];
         let up = cross(right, fwd);
         let focal = rect.height() * 0.5 / (self.fov_deg.to_radians() * 0.5).tan();
         View { eye, right, up, fwd, focal, rect }

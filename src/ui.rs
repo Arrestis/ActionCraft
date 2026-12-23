@@ -96,6 +96,11 @@ impl eframe::App for App {
                 self.start_native_joints(joints);
             }
         }
+        if cutting && self.cut_job.is_none() && std::env::var("ACTIONCRAFT_OPEN_TAB").as_deref() == Ok("joints") {
+            // check: show the Joint Map after the cut
+            self.tab = Tab::Joints;
+            self.joint_panel = crate::body_map::JointPanel::Map;
+        }
         if cutting && self.cut_job.is_none() && std::env::var_os("ACTIONCRAFT_COMPLETE_TEST").is_some() {
             // check: the real buttons — open Add Joints (the Joint Map finds the joints) and press Complete
             self.tab = Tab::Joints;
@@ -730,7 +735,7 @@ impl App {
         }
     }
 
-    fn viewport(&mut self, ui: &mut egui::Ui) {
+    pub fn viewport(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let sculpting = self.tab == Tab::Sculpt && self.brush_on;
@@ -747,10 +752,27 @@ impl App {
         let pan = (left_nav && self.mouse.nav == crate::mouse_ui::NavMode::Pan && !alt)
             || resp.dragged_by(egui::PointerButton::Middle)
             || (resp.dragged_by(egui::PointerButton::Secondary) && shift);
+        // full, smooth orbit: no limit at the poles (upside down the side-to-side drag turns the other
+        // way, so it still follows the hand), and a spin keeps coasting a moment after letting go
+        let wrap = |a: f32| (a + 180.0).rem_euclid(360.0) - 180.0;
+        let upside_down = self.cam.pitch.to_radians().cos() < 0.0;
         if orbit {
             let d = resp.drag_delta();
-            self.cam.yaw -= d.x * 0.4;
-            self.cam.pitch = (self.cam.pitch + d.y * 0.4).clamp(-89.0, 89.0);
+            let dyaw = if upside_down { d.x * 0.4 } else { -d.x * 0.4 };
+            self.cam.yaw = wrap(self.cam.yaw + dyaw);
+            self.cam.pitch = wrap(self.cam.pitch + d.y * 0.4);
+            self.orbit_spin = (dyaw, d.y * 0.4);
+        } else if !resp.dragged() && (self.orbit_spin.0.abs() > 0.02 || self.orbit_spin.1.abs() > 0.02) {
+            self.cam.yaw = wrap(self.cam.yaw + self.orbit_spin.0);
+            self.cam.pitch = wrap(self.cam.pitch + self.orbit_spin.1);
+            self.orbit_spin = (self.orbit_spin.0 * 0.90, self.orbit_spin.1 * 0.90);
+        } else if !resp.dragged() {
+            self.orbit_spin = (0.0, 0.0);
+        }
+        if pan {
+            self.orbit_spin = (0.0, 0.0);
+        }
+        if orbit {
         } else if pan {
             let d = resp.drag_delta();
             self.cam.pan(d.x, d.y, rect);
@@ -926,9 +948,15 @@ impl App {
 
         // where the view info line goes: just below where the floating toolbar sits by default,
         // so the text never hides behind the icons (even when the toolbar has been moved)
+        // embedded in the Cut Points page: a clean view (no toolbar, short hint)
+        let embedded = self.tab == Tab::Checkpoints;
         let n_icons = if self.mouse.toolbar.customize { crate::toolbar::ToolId::ALL.len() } else { self.config.toolbar.visible().len() };
         let bar_lay = crate::toolbar::compute_layout(n_icons, self.mouse.toolbar.customize, (rect.width() - 20.0).max(240.0));
-        let info_y = rect.top() + 8.0 + bar_lay.bar_h + 6.0;
+        let info_y = if embedded { rect.top() + 8.0 } else { rect.top() + 8.0 + bar_lay.bar_h + 6.0 };
+        if embedded {
+            painter.text(rect.left_top() + egui::vec2(8.0, 6.0), egui::Align2::LEFT_TOP, "3D · right-drag rotate · scroll zoom", egui::FontId::proportional(11.0), Color32::from_gray(150));
+            return;
+        }
         let hint = if self.draw.active {
             "Draw on the model (mouse, pen or touch) · drag a node to refine · Enter apply · Esc clear · Alt+drag orbit"
         } else if sculpting {

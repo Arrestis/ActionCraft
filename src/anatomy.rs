@@ -868,8 +868,9 @@ pub fn scan_geometric_with_pose(model: &Model, pose: PoseMode) -> Result<ScanRes
     if pts.len() < 50 {
         return Err("The model is too simple to scan.".into());
     }
-    if pts.len() > 250_000 {
-        let step = pts.len() / 250_000 + 1;
+    // a dense sample (up to 600 000 surface points) for a detailed scan
+    if pts.len() > 600_000 {
+        let step = pts.len() / 600_000 + 1;
         pts = pts.into_iter().step_by(step).collect();
     }
     let (lo, hi) = model.bounds();

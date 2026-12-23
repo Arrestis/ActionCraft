@@ -211,6 +211,8 @@ pub enum ExactKind {
     LimbFlat,
     /// a limb: a box hugging the limb's own slice (u, v across it), `depth` long, only that piece goes
     LimbBox { boxes: Vec<BoxSpec> },
+    /// boxes and cylinders joined (the head with a neck plug inside the collar)
+    Shapes { boxes: Vec<BoxSpec>, cyls: Vec<crate::engine::boolean::CylSpec> },
 }
 
 pub fn compute_cut_approved(original: &Model, approved: Vec<Suggestion>, _canon_preset: CanonPreset, _torso_mode: TorsoSplit) -> AutoCutResult {
@@ -266,6 +268,18 @@ fn plan_exact_cut(s: &Suggestion, approved: &[Suggestion], part: &Part, h: f32, 
         let torso_cut = matches!(s.region, Region::Waist | Region::Diaphragm);
         let reach = if s.cut_reach > 0.0 { s.cut_reach } else if torso_cut { 0.25 * h } else { (0.03 * h).clamp(2.0, 8.0).max(s.diameter * 0.8) };
         let mut plane = CutPlane { name: name.clone(), point: s.point, normal: normalize(s.normal), hinge_deg: s.hinge_deg, reach, enabled: true, auto: false, role: CutRole::General };
+        // head and neck together with a plug that goes down inside the collar (the collar stays on the
+        // torso); falls back to a flat cut under the chin when the neck can't be measured
+        #[cfg(feature = "manifold")]
+        if s.region == Region::Neck && NECK_WITH_HEAD.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some((pin, boxes, cyls, note)) = plan_neck_plug(part, s.point, h) {
+                plane.point = pin;
+                plane.normal = [0.0, 1.0, 0.0];
+                plane.name = "Head".into();
+                let _ = note;
+                return Ok((plane, ExactKind::Shapes { boxes, cyls }));
+            }
+        }
         if s.side == 0 || matches!(s.region, Region::Neck | Region::NeckBase | Region::Diaphragm | Region::Waist) {
             return Ok((plane, ExactKind::Body));
 
@@ -480,6 +494,95 @@ fn follow_limb(part: &Part, p: V3, n: V3, u: V3, v: V3, side: i8, cx: f32, h: f3
     ((u0, u1), (v0, v1), last.max(max_depth.min(4.0)))
 }
 
+/// Cut the head and the neck off together, leaving the collar: the narrowest ring round the neck pin
+/// is the neck; going down, the first slice that widens sharply is the collar top. The cutter is
+/// everything above the narrow neck (the head) plus a neck-sized cylinder reaching a little way down
+/// inside the collar, so the collar ring round it stays on the torso. Returns (pin, boxes, cylinders,
+/// what was measured).
+pub static NECK_WITH_HEAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[allow(clippy::type_complexity)]
+fn plan_neck_plug(part: &Part, pin: V3, h: f32) -> Option<(V3, Vec<BoxSpec>, Vec<crate::engine::boolean::CylSpec>, String)> {
+    let patch = crate::anatomy::local_patch(part, pin, 0.16 * h);
+    let up = [0.0, 1.0, 0.0];
+    // the slice ring round the neck's centre line at height y: (width, centre)
+    let central = |y: f32| -> Option<(f32, V3)> {
+        let p = [pin[0], y, pin[2]];
+        slice_rings(&patch, p, up)
+            .into_iter()
+            .filter(|r| {
+                let mut inside = false;
+                for i in 0..r.len() {
+                    let (a, b) = (r[i], r[(i + 1) % r.len()]);
+                    if (a[2] > p[2]) != (b[2] > p[2]) && p[0] < a[0] + (p[2] - a[2]) * (b[0] - a[0]) / (b[2] - a[2]) {
+                        inside = !inside;
+                    }
+                }
+                inside
+            })
+            .map(|r| {
+                let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                for q in &r {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(q[k]);
+                        hi[k] = hi[k].max(q[k]);
+                    }
+                }
+                (0.5 * ((hi[0] - lo[0]) + (hi[2] - lo[2])), scale(add(lo, hi), 0.5))
+            })
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+    };
+    // the narrow neck near the pin
+    let mut best: Option<(f32, f32, V3)> = None;
+    let mut y = pin[1] - 0.05 * h;
+    while y <= pin[1] + 0.03 * h {
+        if let Some((w, c)) = central(y) {
+            if w > 0.03 * h && best.map(|b| w < b.0).unwrap_or(true) {
+                best = Some((w, y, c));
+            }
+        }
+        y += 0.5;
+    }
+    let (w_n, y_n, c_n) = best?;
+    // down to the collar top: the first slice much wider than the neck
+    let mut y_c = y_n - 0.04 * h;
+    let mut y = y_n - 0.5;
+    while y >= y_n - 0.12 * h {
+        if let Some((w, _)) = central(y) {
+            if w > 1.45 * w_n {
+                y_c = y;
+                break;
+            }
+        }
+        y -= 0.5;
+    }
+    let r = 0.5 * w_n;
+    let plug_bottom = y_c - 0.035 * h;
+    let cyl = ([c_n[0], plug_bottom, c_n[2]], [c_n[0], y_n + 0.5, c_n[2]], r);
+    let (u, v) = across_axes(up);
+    let head = BoxSpec { origin: [c_n[0], y_n, c_n[2]], u, v, n: up, ur: (-0.3 * h, 0.3 * h), vr: (-0.3 * h, 0.3 * h), depth: 0.4 * h };
+    let note = format!("neck Ø{:.1} mm at {:.1} mm, collar top {:.1} mm, plug down to {:.1} mm", w_n, y_n, y_c, plug_bottom);
+    Some(([c_n[0], plug_bottom + 0.5, c_n[2]], vec![head], vec![cyl], note))
+}
+
+/// A box hugging one limb from the pin to the limb's end (its slices followed along `n`), for a cut
+/// that must not take any of the body the limb happens to touch.
+fn limb_follow_boxes(part: &Part, pin: V3, n: V3, side: i8, cx: f32, h: f32) -> Option<Vec<BoxSpec>> {
+    let (p, ring) = find_limb_ring(part, pin, n, side, cx, h, 0.012 * h, false, 0.07 * h)?;
+    let (u, v) = across_axes(n);
+    let (mut u0, mut u1, mut v0, mut v1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for q in &ring {
+        let d = sub(*q, p);
+        u0 = u0.min(dot(d, u));
+        u1 = u1.max(dot(d, u));
+        v0 = v0.min(dot(d, v));
+        v1 = v1.max(dot(d, v));
+    }
+    let (fu, fv, last) = follow_limb(part, p, n, u, v, side, cx, h, 0.5 * h, (u0, u1, v0, v1));
+    let m = 1.5;
+    Some(vec![BoxSpec { origin: p, u, v, n, ur: (fu.0 - m, fu.1 + m), vr: (fv.0 - m, fv.1 + m), depth: last + 4.0 }])
+}
+
 /// Two directions across a cut with normal `n` (x / z for up-down cuts).
 fn across_axes(n: V3) -> (V3, V3) {
     let u = if n[1].abs() > 0.9 { normalize(sub([1.0, 0.0, 0.0], scale(n, n[0]))) } else { perpendicular(n) };
@@ -594,7 +697,7 @@ pub fn separate_model_exact(model: &Model, planes: &[(CutPlane, ExactKind)]) -> 
             continue;
         };
         let n = normalize(c.normal);
-        let limb = !matches!(kind, ExactKind::Body);
+        let limb = !matches!(kind, ExactKind::Body | ExactKind::Shapes { .. });
         let backup = limb.then(|| m.clone());
         let before_tris = m.parts[ti].tris.len();
         let result = match kind {
@@ -615,12 +718,31 @@ pub fn separate_model_exact(model: &Model, planes: &[(CutPlane, ExactKind)]) -> 
             ExactKind::LimbBox { boxes } => crate::app::box_cut_into(&mut m, ti, c.point, boxes).or_else(|| crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true)),
             #[cfg(not(feature = "manifold"))]
             ExactKind::LimbBox { .. } => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true),
+            #[cfg(feature = "manifold")]
+            ExactKind::Shapes { boxes, cyls } => crate::app::shapes_cut_into(&mut m, ti, c.point, boxes, cyls).or_else(|| crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, false)),
+            #[cfg(not(feature = "manifold"))]
+            ExactKind::Shapes { .. } => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, false),
         };
         // a limb cut must take only the limb: never across the body's centre line, never most of it
         let bad = |m: &Model, ci: usize| {
             let (a, b) = m.parts[ci].bounds();
             let _ = before_tris;
             (a[0] < cx - 1.0 && b[0] > cx + 1.0) || m.parts[ci].tris.len() as f32 > 0.4 * total_tris as f32
+        };
+        // a limb that touches the body (a hand resting on the hip) makes a flat cut take body with it:
+        // retry with a box that follows just this limb from the pin to its end
+        #[cfg(feature = "manifold")]
+        let result = match (result, limb) {
+            (Some(ci), true) if bad(&m, ci) => {
+                m = backup.clone().unwrap();
+                let side = if c.point[0] >= cx { 1 } else { -1 };
+                let h0 = (hi0[1] - lo0[1]).max(1.0);
+                match limb_follow_boxes(&m.parts[ti], c.point, n, side, cx, h0) {
+                    Some(boxes) => crate::app::box_cut_into(&mut m, ti, c.point, &boxes),
+                    None => Some(ci).filter(|_| false),
+                }
+            }
+            (r, _) => r,
         };
         match result {
             Some(ci) if limb && bad(&m, ci) => {
@@ -1312,6 +1434,14 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
                     }
                 });
                 ui.horizontal_wrapped(|ui| self.cut_style_ui(ui));
+                let mut neck = NECK_WITH_HEAD.load(std::sync::atomic::Ordering::Relaxed);
+                if ui
+                    .checkbox(&mut neck, "Head & neck come off together (the collar stays on the torso)")
+                    .on_hover_text("On: the neck goes with the head as a plug that sits down inside the collar. Off: the head comes off under the chin and the neck stays on the torso.")
+                    .changed()
+                {
+                    NECK_WITH_HEAD.store(neck, std::sync::atomic::Ordering::Relaxed);
+                }
                 ui.horizontal_wrapped(|ui| self.pin_snap_ui(ui));
                 ui.label(RichText::new("Only the ticked spots are cut. Shoulders come off down the side of the chest (the shoulder ball goes with the arm); legs come off along the briefs line.").size(11.0).color(Color32::from_gray(170)));
             });

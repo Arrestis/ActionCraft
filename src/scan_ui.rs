@@ -1,4 +1,4 @@
-﻿//! "Scan Anatomy & Suggest Joints" workflow and the Resize & Orient bar.
+//! "Scan Anatomy & Suggest Joints" workflow and the Resize & Orient bar.
 
 use crate::anatomy::{self, Region};
 use crate::app::*;
@@ -1065,7 +1065,7 @@ impl App {
 
     /// Gizmo handles on the selected joint, and the swing-arc ghost (range of motion) for joints that bend.
     pub fn draw_joint_overlays(&self, p: &egui::Painter, view: &crate::render::View) {
-        if !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check) {
+        if !matches!(self.tab, Tab::Cut | Tab::Joints | Tab::Check | Tab::Checkpoints) {
             return;
         }
         for (i, s) in self.suggestions.iter().enumerate() {
@@ -1149,6 +1149,11 @@ pub fn compute_scan(inp: &ScanInput) -> Result<ScanOutput, String> {
     // da Vinci Engine: torso policy (locked by default) and shoulder arm-socket planes
     let torso_notes = crate::canon::sync_torso_suggestions(&mut fresh, lo, hi, inp.canon, inp.torso);
     let guard_notes = crate::canon::guard_suggestions(&mut fresh, lo, hi, inp.canon, inp.torso);
+    // left / right agreement: on a symmetric figure a pair whose two sides disagree a lot (one landed
+    // near the middle of the body, say) is fixed by mirroring the side that sits out on its limb
+    let mirrored = mirror_fix_pairs(&mut fresh, lo, hi);
+    let mut canon_notes = canon_notes;
+    canon_notes.extend(mirrored);
     // remember where the scan put each joint, for "Reset to auto-detect"
     for s in fresh.iter_mut().filter(|s| !s.locked) {
         s.auto = Some((s.point, s.normal, s.kind));
@@ -1185,6 +1190,40 @@ pub fn compute_scan(inp: &ScanInput) -> Result<ScanOutput, String> {
         contained.extend(msg);
     }
     Ok(ScanOutput { fresh, n_locked, pose: base.pose, canon_notes, torso_notes, guard_notes, thin, contain, contained })
+}
+
+/// Make left / right pairs agree. For each joint found on both sides (neither placed by hand), if
+/// their distances from the centre line or their heights differ a lot, the side that sits further out
+/// on its limb (the more plausible one) is mirrored onto the other. Returns a note per fixed pair.
+pub fn mirror_fix_pairs(list: &mut [anatomy::Suggestion], lo: V3, hi: V3) -> Vec<String> {
+    let h = (hi[1] - lo[1]).max(1e-3);
+    let cx = (lo[0] + hi[0]) * 0.5;
+    let mut notes = Vec::new();
+    let n = list.len();
+    for i in 0..n {
+        if list[i].side != 1 || list[i].locked {
+            continue;
+        }
+        let Some(j) = (0..n).find(|&j| list[j].region == list[i].region && list[j].side == -1 && !list[j].locked) else { continue };
+        let (l, r) = (list[i].point, list[j].point);
+        let (dl, dr) = (l[0] - cx, cx - r[0]);
+        let off_x = (dl - dr).abs();
+        let off_y = (l[1] - r[1]).abs();
+        if off_x < 0.035 * h && off_y < 0.03 * h {
+            continue;
+        }
+        // keep the one further out on its limb, mirror it across the centre line
+        let (keep, fix) = if dl >= dr { (i, j) } else { (j, i) };
+        let p = list[keep].point;
+        let nrm = list[keep].normal;
+        let (name_fix, name_keep) = (list[fix].name(), list[keep].name());
+        list[fix].point = [2.0 * cx - p[0], p[1], p[2]];
+        list[fix].normal = [-nrm[0], nrm[1], nrm[2]];
+        list[fix].diameter = list[keep].diameter;
+        list[fix].depth = list[keep].depth;
+        notes.push(format!("{name_fix} mirrored from {name_keep}"));
+    }
+    notes
 }
 
 /// Re-scan merge: keep every locked (hand-placed) joint exactly as it is and only take the scanner's

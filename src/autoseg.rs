@@ -253,7 +253,7 @@ fn sample_points(model: &Model, max: usize) -> Vec<V3> {
 
 /// Up axis, facing and the bilateral symmetry plane of a figure.
 pub fn study_orientation(model: &Model) -> Orientation {
-    let pts = sample_points(model, 60_000);
+    let pts = sample_points(model, 150_000);
     let (lo, hi) = model.bounds();
     let ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     let mut o = Orientation { up_axis: 1, upside_down: false, faces_back: false, sym_x: (lo[0] + hi[0]) * 0.5, sym_score: 0.0 };
@@ -459,7 +459,7 @@ pub fn auto_detect_with_pose(model: &Model, preset: OutfitPreset, pose: crate::a
     crate::app::time_log("autoseg: geometric scan", tt);
     let tt = std::time::Instant::now();
     // ---- pass 2: extremities, traced from the torso core along each limb
-    let pts = sample_points(model, 120_000);
+    let pts = sample_points(model, 300_000);
     let mut extremities: Vec<(&'static str, V3)> = Vec::new();
     if let Some(top) = pts.iter().copied().max_by(|a, b| a[1].partial_cmp(&b[1]).unwrap()) {
         extremities.push(("Head", top));
