@@ -80,7 +80,7 @@ pub type CylSpec = (V3, V3, f32);
 
 /// `boxes_cut` with cylinders joined into the cutter as well (a neck plug under a head box).
 #[cfg(feature = "manifold")]
-pub fn shapes_cut(part: &Part, pin: V3, boxes: &[BoxSpec], cyls: &[CylSpec]) -> Option<(Part, Part)> {
+pub fn shapes_cut(part: &Part, pin: V3, boxes: &[BoxSpec], cyls: &[CylSpec], keep_whole_inside: bool) -> Option<(Part, Part)> {
     use manifold_csg::Manifold;
     use rayon::prelude::*;
     let first = boxes.first()?;
@@ -141,9 +141,24 @@ pub fn shapes_cut(part: &Part, pin: V3, boxes: &[BoxSpec], cyls: &[CylSpec]) -> 
     if !pieces.is_empty() {
         let key = |q: &V3| [(q[0] * 50.0).round() as i64, (q[1] * 50.0).round() as i64, (q[2] * 50.0).round() as i64];
         let child_keys: std::collections::HashSet<[i64; 3]> = from_m(&child, part).positions.iter().map(key).collect();
+        // a piece the cutter didn't cut at all (none of it lies on the cutter's surface) was wholly
+        // inside: with `keep_whole_inside` (the head) it goes with the cut-off piece — a separate hair,
+        // ear or crest shell is never left behind on the body
+        let on_cutter = |q: &V3| {
+            boxes.iter().any(|b| mesh::dot(mesh::sub(*q, b.origin), mesh::normalize(b.n)).abs() < 2e-3)
+                || cyls.iter().any(|&(a, c, r)| {
+                    let d = mesh::sub(c, a);
+                    let len = mesh::length(d).max(1e-6);
+                    let z = mesh::scale(d, 1.0 / len);
+                    let w = mesh::sub(*q, a);
+                    let t = mesh::dot(w, z);
+                    t >= -2e-3 && t <= len + 2e-3 && (mesh::length(mesh::sub(w, mesh::scale(z, t))) - r).abs() < 2e-3
+                })
+        };
         for extra in pieces {
             let ep = from_m(&extra, part);
-            if ep.positions.iter().any(|q| child_keys.contains(&key(q))) {
+            let whole = keep_whole_inside && !ep.positions.iter().any(on_cutter);
+            if whole || ep.positions.iter().any(|q| child_keys.contains(&key(q))) {
                 child = child.union(&extra);
             } else {
                 body = body.union(&extra);

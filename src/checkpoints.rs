@@ -120,6 +120,9 @@ impl App {
     /// Called when a model import finishes: refresh the snapshots, run the offline anatomy scanner
     /// and jump to the Cut Checkpoints tab.
     pub fn after_import_checkpoints(&mut self) {
+        // a new figure starts without body symmetry (off by default; the old copy belongs to the old figure)
+        self.body_sym = false;
+        self.sym_backup = None;
         self.checkpoints_key = 0;
         self.checkpoints_side_key = 0;
         self.suggestions.clear();
@@ -343,6 +346,11 @@ impl App {
             }
         }
         painter.text(egui::pos2(img.left() + 8.0, img.top() + 6.0), Align2::LEFT_TOP, label, egui::FontId::proportional(9.5), Color32::from_gray(130));
+        // the head / collar / neck zones the scanner found
+        if front {
+            let to_screen = |y: f32| world_to_screen(map, img, zoom, center, 0.0, y);
+            self.neck_scan_overlay(&painter, &to_screen, img.left() + 6.0, img.right() - 6.0);
+        }
 
         CanvasEvents { toggle, begin_drag, drag_apply, drag_done, focus, hovered }
     }
@@ -556,6 +564,17 @@ impl App {
         // Scan options sit directly inside this tab, next to the snapshots: proportion, pose /
         // garment, material and AI vision, with a Re-Scan button.
         self.checkpoint_scan_options(ui);
+        // Body Symmetry sits here too, before any cut point is measured or cut
+        egui::Frame::new()
+            .fill(Color32::from_rgb(28, 36, 50))
+            .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(80, 110, 160)))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.label(RichText::new("Pipeline / Model Processing").strong().color(ACCENT));
+                self.body_symmetry_controls(ui);
+            });
+        self.neck_scan_ui(ui);
 
         if self.suggestions.is_empty() {
             ui.add_space(20.0);
@@ -579,14 +598,22 @@ impl App {
         let (front_ev, side_ev) = ui
             .horizontal(|ui| {
                 ui.add_space(pad);
+                let t0 = std::time::Instant::now();
                 let f = self.checkpoint_canvas(ui, true, "FRONT", size);
+                if t0.elapsed().as_millis() > 50 {
+                    crate::app::time_log("cut points: front picture", t0);
+                }
                 ui.add_space(gap);
                 // the live 3D view (rotates freely, pins drag in 3D) or the flat side picture
                 let s = if self.ckpt_3d {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(r), |ui| {
                         ui.set_clip_rect(r);
+                        let t0 = std::time::Instant::now();
                         self.viewport(ui);
+                        if t0.elapsed().as_millis() > 50 {
+                            crate::app::time_log("cut points: 3D view", t0);
+                        }
                     });
                     CanvasEvents { toggle: None, begin_drag: None, drag_apply: None, drag_done: None, focus: None, hovered: None }
                 } else {

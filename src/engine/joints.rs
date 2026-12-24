@@ -211,7 +211,38 @@ pub fn build_joints(model: &Model, joints: &[Suggestion], st: &PrintSettings, ro
     let mut reports = Vec::new();
     // construction rules learned from real kit joints (the Joint Knowledge Base)
     let kb = crate::joint_kb::tuning();
-    for s in joints {
+    if let Ok(mut l) = silurian::LAST_PINS.lock() {
+        l.clear();
+    }
+    // the cross-section at every cut, measured on the figure as it is now; with body symmetry on,
+    // both sides of a left / right pair use the source side's measurement (identical joints)
+    let mut sections: Vec<Option<silurian::Section>> = joints
+        .iter()
+        .map(|s| {
+            // the neck is sized from the scanned neck (the cut face of a neck plug is much smaller)
+            if matches!(s.region, crate::anatomy::Region::Neck | crate::anatomy::Region::NeckBase) {
+                if let Some((w, d)) = crate::neck_ui::scanned_neck() {
+                    // never wider than what fits inside the collar's opening
+                    let cap = crate::neck_scan::bore().map(|b| b.max_neck_d()).unwrap_or(f32::MAX);
+                    return Some(silurian::Section { width: w.min(cap), depth: d.min(cap) });
+                }
+            }
+            measure_at(model, s)
+        })
+        .collect();
+    let src = silurian::SYM_SOURCE.load(std::sync::atomic::Ordering::Relaxed);
+    if src != 0 {
+        for i in 0..joints.len() {
+            if joints[i].side == -src {
+                if let Some(j) = joints.iter().position(|o| o.region == joints[i].region && o.side == src) {
+                    if let Some(sj) = sections[j] {
+                        sections[i] = Some(sj);
+                    }
+                }
+            }
+        }
+    }
+    for (ji, s) in joints.iter().enumerate() {
         let name = s.name();
         let child_name = s.parts.as_ref().map(|p| p.1.clone()).unwrap_or_default();
         let fail = |note: String| JointReport {
@@ -247,7 +278,12 @@ pub fn build_joints(model: &Model, joints: &[Suggestion], st: &PrintSettings, ro
         let h = s.hinge_axis();
         let x = normalize(sub(h, scale(z, dot(h, z))));
         let x = if length(x) < 0.5 { perpendicular(z) } else { x };
-        let f = Frame { x, y: cross(z, x), z, o: s.point };
+        // the neck's centreline goes through the middle of the collar opening, not the cut point
+        let o = match (s.region, crate::neck_scan::bore()) {
+            (crate::anatomy::Region::Neck | crate::anatomy::Region::NeckBase, Some(b)) => [b.center.0, s.point[1], b.center.1],
+            _ => s.point,
+        };
+        let f = Frame { x, y: cross(z, x), z, o };
         let width = s.measured.map(|w| w.0).filter(|w| *w > 0.5).unwrap_or(s.diameter * 1.8);
         let section_r = 0.5 * width;
         // how far each piece runs from the seam: hardware must stay inside the piece it goes into
@@ -271,7 +307,8 @@ pub fn build_joints(model: &Model, joints: &[Suggestion], st: &PrintSettings, ro
         let sp = silurian::params();
         let mut sil_note = String::new();
         if let Some(design) = silurian::design_for_region(s.region, &sp) {
-            match silurian::build(design, &f, section_r, lens, s, &parent, &child, &sp) {
+            let sec = sections.get(ji).copied().flatten().unwrap_or_else(|| silurian::Section::round(section_r));
+            match silurian::build(design, &f, section_r, lens, s, &parent, &child, &sp, sec) {
                 Ok((pn, cn, extras, note, info, pivot)) if !pn.is_empty() && !cn.is_empty() => {
                     let mut pp = from_m(&pn, &m.parts[pi]);
                     let mut cp = from_m(&cn, &m.parts[ci]);
@@ -331,6 +368,42 @@ pub fn build_joints(model: &Model, joints: &[Suggestion], st: &PrintSettings, ro
         }
     }
     (m, reports)
+}
+
+#[cfg(feature = "manifold")]
+/// The cross-section at a seam joint's cut, on the limb side: its extent across the hinge axis
+/// (width) and front to back (depth), from the limb's points within ~1 mm of the cut.
+fn measure_at(model: &Model, s: &Suggestion) -> Option<silurian::Section> {
+    let (_, cname) = s.parts.as_ref()?;
+    let limb = model.parts.iter().find(|p| &p.name == cname)?;
+    let mut z = normalize(s.normal);
+    if dot(sub(limb.centroid(), s.point), z) < 0.0 {
+        z = scale(z, -1.0);
+    }
+    let h = s.hinge_axis();
+    let x = normalize(sub(h, scale(z, dot(h, z))));
+    let x = if length(x) < 0.5 { perpendicular(z) } else { x };
+    let y = cross(z, x);
+    let width = s.measured.map(|w| w.0).filter(|w| *w > 0.5).unwrap_or(s.diameter * 1.8);
+    let reach = (0.9 * width).max(3.0);
+    let (mut xl, mut xh, mut yl, mut yh, mut n) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN, 0usize);
+    for q in &limb.positions {
+        let v = sub(*q, s.point);
+        let dz = dot(v, z);
+        if !(-0.3..=1.2).contains(&dz) {
+            continue;
+        }
+        let (a, b) = (dot(v, x), dot(v, y));
+        if a * a + b * b > reach * reach {
+            continue;
+        }
+        xl = xl.min(a);
+        xh = xh.max(a);
+        yl = yl.min(b);
+        yh = yh.max(b);
+        n += 1;
+    }
+    (n >= 12 && xh - xl > 0.5 && yh - yl > 0.5).then_some(silurian::Section { width: xh - xl, depth: yh - yl })
 }
 
 /// (design, sizes, hardware direction, hinge axis, hardware on the parent?)
@@ -615,13 +688,15 @@ pub fn demo_joint(design: &str) -> Option<Model> {
         use crate::anatomy::Region;
         s.region = match design {
             silurian::KNEE => Region::Knee,
-            silurian::HUB => Region::Shoulder,
-            silurian::BALL => Region::Waist,
+            silurian::HUB => Region::Hip,
+            silurian::SHOULDER_BALL => Region::Shoulder,
+            silurian::COLLAR => Region::Waist,
+            silurian::BALL => Region::Neck,
             _ => Region::Ankle,
         };
         let mut sp = silurian::params();
         sp.pin_caps = false;
-        let b = silurian::build(design, &f, r, (12.0, 12.0), &s, &parent, &child, &sp).ok()?;
+        let b = silurian::build(design, &f, r, (12.0, 12.0), &s, &parent, &child, &sp, silurian::Section::round(r)).ok()?;
         (b.0, b.1, b.2.into_iter().map(|e| e.1).collect())
     } else {
         let built = match design {

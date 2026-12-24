@@ -15,6 +15,17 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
 
+### What's new in 0.23.1 — hotfix: head protection, neck inside the collar, Body Symmetry
+- **🔒 The head is read-only.** The head seam is measured on the mesh at the underside of the chin and of the hair or skull, and the cut goes 0.8 mm below the lowest of them. It never goes through the jaw, the chin or hanging hair. Any separate hair, ear or crest piece lying wholly above the seam stays with the head. Where the head and the collar overlap, only the collar or torso is changed. A **head guard** checks that every head vertex above the seam is unchanged, both after the cut and again on export, and reports the count.
+- **Neck inside the collar.** The collar's real opening is measured at its top and halfway down. The neck peg and the neck joint (trapped collar or double-peg ball) are centred in that opening, not on the cut point. Their size is clamped to *opening − 2 × 0.15 mm* while keeping a ≥ 0.8 mm collar wall, shrinking in 0.1 mm steps. A containment check confirms no peg point stands outside the collar. The torso pocket gets the 0.15 mm running gap.
+- **Body Symmetry is back in view.** It now sits at the top of Step 2 under *Pipeline / Model Processing* and on the Cut Points page:
+  - **Enable Body Symmetry (Exclude Head)**, off by default.
+  - Three modes: *Mirror Left ← Right*, *Mirror Right ← Left* and the new *Average / Blend*.
+  - A **Midline Offset (mm)** slider and a **Head Excluded (Locked)** badge.
+  - Ticking the box applies symmetry straight away, before the cut points are re-measured and before anything is cut. Unticking puts the figure back.
+- Only ticked cut points are cut. Scanned spots start unticked, Auto Cut follows your ticks, and by default the head comes off under the chin.
+- Long joint builds no longer hang on dense or open meshes: range-of-motion relief has a time limit and closes open parts first. Closing ActionCraft also stops its background Blender job.
+
 ### What's new in 0.23.0 — Character Options 5" "Silurian" joint preset
 - **🦎 Silurian preset** (Joint Map → *Silurian preset*, on by default), built with Manifold booleans:
   - **Silurian three-stage knee block** (knees, elbows): a Ø6.0 × 3.0 mm hinge tongue fused to the shin, seated in a slotted U-clevis in the thigh. The clevis is a Ø6.2 × 3.2 mm pocket with a true cylindrical ceiling on the pivot (0.1 mm all round). A Ø1.6 mm pin channel takes a 1.5 mm dowel, and a 45–60° rear relief bevel lets the knee fold past 90°. The fold angle is measured and reported. Knee pin caps are optional.

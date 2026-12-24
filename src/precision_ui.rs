@@ -595,11 +595,14 @@ impl App {
             return;
         }
         let model = self.model.as_ref();
-        // depth tests ray-cast the model; on very heavy meshes only the selected item is tested
-        let heavy = model.map(|m| m.tri_count() > 120_000).unwrap_or(true);
+        // depth tests ray-cast every triangle; on heavy meshes only the selected item is tested, and
+        // on very heavy ones (millions of triangles) none, so a selected pin never stalls the frame
+        let tris = model.map(|m| m.tri_count()).unwrap_or(0);
+        let heavy = tris > 120_000;
+        let huge = tris > 400_000;
         let hidden = |q: V3, force: bool| -> bool {
             match model {
-                Some(m) if !heavy || force => xform::occluded(m, view.eye, q),
+                Some(m) if !huge && (!heavy || force) => xform::occluded(m, view.eye, q),
                 _ => false,
             }
         };

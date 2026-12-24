@@ -26,6 +26,10 @@ mod gpu;
 mod joints_ui;
 mod e2e;
 mod joint_kb;
+mod sculpt;
+mod sculpt_ui;
+mod neck_scan;
+mod neck_ui;
 #[cfg(feature = "wgpu")]
 mod gpu_view;
 
@@ -94,6 +98,21 @@ fn main() -> eframe::Result<()> {
             }
         }
     }
+    // --test-cut <model> [--tick "Neck / Head,Shoulder L"] [--png out.png]: scan, cut only the ticked spots, list the pieces
+    #[cfg(feature = "manifold")]
+    if let Some(k) = args.iter().position(|a| a == "--test-cut") {
+        let get = |flag: &str| args.iter().position(|a| a == flag).and_then(|j| args.get(j + 1)).cloned();
+        let file = args.get(k + 1).cloned().unwrap_or_default();
+        let tick = get("--tick").map(|t| t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect());
+        match e2e::run_cut_check(std::path::Path::new(&file), tick, get("--png").as_deref().map(std::path::Path::new)) {
+            Ok(lines) => lines.iter().for_each(|l| println!("{l}")),
+            Err(e) => {
+                println!("RESULT: FAIL — {e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     // --ingest-joints <folder> [--out <file>]: add JointCraft joint profiles to the knowledge base
     if let Some(k) = args.iter().position(|a| a == "--ingest-joints") {
         let Some(dir) = args.get(k + 1) else {
@@ -131,7 +150,7 @@ fn main() -> eframe::Result<()> {
     if let Some(k) = args.iter().position(|a| a == "--joint-thumbs") {
         let dir = PathBuf::from(args.get(k + 1).cloned().unwrap_or_else(|| "shots".into()));
         let _ = std::fs::create_dir_all(&dir);
-        for d in ["Captive Ball Peg", "Knuckle Pin Hinge", "Mushroom Swivel Peg", "Friction peg", "Silurian Knee Block", "Disc-and-Peg Hub", "Double-Peg Ball", "Flanged Ankle Peg"] {
+        for d in ["Captive Ball Peg", "Knuckle Pin Hinge", "Mushroom Swivel Peg", "Friction peg", "Silurian Knee Block", "Slotted Ball Shoulder", "Disc-and-Peg Hub", "Trapped Collar Swivel", "Double-Peg Ball", "Flanged Swivel Peg"] {
             match engine::joints::demo_joint(d) {
                 Some(m) => {
                     let img = joints_ui::render_thumb(&m, 256);
@@ -233,6 +252,8 @@ fn main() -> eframe::Result<()> {
     // Don't leave AI downloads running in the background after the window closes: they'd hold the
     // download locks. The next Resume carries on from the part-downloaded files.
     brain::stop_all_helpers();
+    // and never leave a Blender job grinding on in the background once the window is gone
+    blender::stop_all();
     result
 }
 

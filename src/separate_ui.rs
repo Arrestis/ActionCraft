@@ -250,8 +250,96 @@ pub fn compute_cut_approved(original: &Model, approved: Vec<Suggestion>, _canon_
     if made.is_empty() {
         return AutoCutResult::Failed("None of the approved cut locations passed through the model. Re-scan or move them in Cut Checkpoints.".into());
     }
+    // head / collar / neck finishing from the scanner: three-piece collar ring, hair clearance relief
+    #[allow(unused_mut)]
+    let mut sep = sep;
+    #[cfg(feature = "manifold")]
+    if let Some((_, ExactKind::Shapes { boxes, cyls })) = planes.iter().find(|(c, _)| c.name == "Head") {
+        notes.extend(protect_head_and_seat_neck(part, &mut sep, boxes, cyls, h));
+    }
+    #[cfg(feature = "manifold")]
+    {
+        let t = std::time::Instant::now();
+        notes.extend(crate::neck_ui::finish_neck(&mut sep));
+        crate::app::time_log("cut approved locations: neck finishing", t);
+    }
     let manifold = sep.manifold_report();
     AutoCutResult::Done(Box::new(AutoCutOut { model: sep, manifold, joints: approved, cavities: Vec::new(), skipped, guard_notes: notes, rotated: false }))
+}
+
+/// After the head cut: remember the source head for the export guard and check it came through
+/// untouched, measure the collar opening for the neck joint, and with a neck peg open the torso's
+/// pocket by the running gap and check the peg sits wholly inside the collar.
+#[cfg(feature = "manifold")]
+fn protect_head_and_seat_neck(source: &Part, sep: &mut Model, boxes: &[BoxSpec], cyls: &[crate::engine::boolean::CylSpec], h: f32) -> Vec<String> {
+    use crate::neck_scan::{self, COLLAR_WALL, NECK_GAP};
+    use manifold_csg::Manifold;
+    let mut notes = Vec::new();
+    let Some(head_box) = boxes.first() else { return notes };
+    let seam = head_box.origin[1];
+    let center = (head_box.origin[0], head_box.origin[2]);
+    let scan = crate::neck_ui::finish_scan().or_else(|| neck_scan::scan(&Model { name: "figure".into(), parts: vec![source.clone()] }));
+    let bore = scan.as_ref().and_then(|s| neck_scan::measure_collar_bore(source, s, h));
+    neck_scan::set_bore(bore);
+    if let Some(s) = &scan {
+        let hs = neck_scan::head_seam(source, s, seam + 10.0, h);
+        notes.push(format!(
+            "head seam at {seam:.1} mm: chin underside {:.1} mm, hair / skull underside {:.1} mm, {:.1} mm clear of the head{}",
+            hs.chin_low,
+            hs.hair_low,
+            hs.head_low - seam,
+            if hs.overlap { format!(" — the head hangs below the collar top ({:.1} mm), so the seam stays under the head and only collar / torso was given back", hs.floor) } else { String::new() }
+        ));
+    }
+    let n_src = neck_scan::set_head_ref(source, seam, center, 0.3 * h);
+    if let Some(hi) = sep.parts.iter().position(|p| p.name == "Head") {
+        if let Some((kept, total)) = neck_scan::head_guard(&sep.parts[hi]) {
+            notes.push(if kept == total {
+                format!("head guard: all {total} head vertices above the seam unchanged (0 sliced)")
+            } else {
+                format!("HEAD GUARD WARNING: {} of {total} head vertices above the seam were changed", total - kept)
+            });
+        }
+    }
+    let _ = n_src;
+    // neck peg: the torso pocket gets the running gap round and under the peg
+    if let (Some(&(a, b, r)), Some(ti)) = (cyls.first(), sep.parts.iter().position(|p| p.name == "Torso")) {
+        let to_m = |p: &Part| {
+            let verts: Vec<f32> = p.positions.iter().flat_map(|v| [v[0], v[1], v[2]]).collect();
+            let tris: Vec<u32> = p.tris.iter().flat_map(|t| *t).collect();
+            Manifold::from_mesh_f32(&verts, 3, &tris).ok().filter(|m| !m.is_empty())
+        };
+        if let Some(torso) = to_m(&sep.parts[ti]) {
+            let (lo, hi) = (a[1] - NECK_GAP, b[1]);
+            let rr = r + NECK_GAP;
+            let pocket = Manifold::cylinder((hi - lo) as f64, rr as f64, rr as f64, ((rr * 14.0) as i32).clamp(32, 96), false).rotate(-90.0, 0.0, 0.0).translate(a[0] as f64, lo as f64, a[2] as f64);
+            let opened = torso.difference(&pocket);
+            if !opened.is_empty() {
+                let (vp, np, tv) = opened.to_mesh_f32();
+                let np = np.max(3);
+                sep.parts[ti].positions = vp.chunks_exact(np).map(|c| [c[0], c[1], c[2]]).collect();
+                sep.parts[ti].tris = tv.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
+            }
+        }
+        // containment: no peg vertex at or below the collar rim may stand outside the peg's circle, and
+        // the circle plus the gap must leave the collar wall
+        if let Some(hi) = sep.parts.iter().position(|p| p.name == "Head") {
+            let rim = bore.map(|b| b.top).unwrap_or(b[1]);
+            let worst = sep.parts[hi].positions.iter().filter(|q| q[1] <= rim).map(|q| (q[0] - a[0]).hypot(q[2] - a[2])).fold(0.0f32, f32::max);
+            let wall = bore.map(|bb| 0.5 * bb.outer_d - (r + NECK_GAP)).unwrap_or(f32::MAX);
+            let inside = worst <= r + 2e-3 && wall >= COLLAR_WALL - 1e-3;
+            notes.push(format!(
+                "neck peg Ø{:.2} mm centred in the collar ({}){}: {:.2} mm gap all round, {} — {}",
+                2.0 * r,
+                bore.map(|b| format!("collar {:.1}–{:.1} mm, opening Ø{:.2} mm, outer Ø{:.2} mm, {}", b.bottom, b.top, b.inner_d, b.outer_d, if b.open { "open collar" } else { "collar fused to the neck" })).unwrap_or_else(|| "no collar found".into()),
+                if bore.is_some() { format!(", collar wall {wall:.2} mm") } else { String::new() },
+                NECK_GAP,
+                format!("widest peg point {worst:.2} mm from the centre"),
+                if inside { "fully inside the collar" } else { "WARNING: the peg reaches outside the collar" }
+            ));
+        }
+    }
+    notes
 }
 
 /// Plan one ticked spot's cut (see `ExactKind`), or say why it can't be cut.
@@ -268,16 +356,31 @@ fn plan_exact_cut(s: &Suggestion, approved: &[Suggestion], part: &Part, h: f32, 
         let torso_cut = matches!(s.region, Region::Waist | Region::Diaphragm);
         let reach = if s.cut_reach > 0.0 { s.cut_reach } else if torso_cut { 0.25 * h } else { (0.03 * h).clamp(2.0, 8.0).max(s.diameter * 0.8) };
         let mut plane = CutPlane { name: name.clone(), point: s.point, normal: normalize(s.normal), hinge_deg: s.hinge_deg, reach, enabled: true, auto: false, role: CutRole::General };
-        // head and neck together with a plug that goes down inside the collar (the collar stays on the
-        // torso); falls back to a flat cut under the chin when the neck can't be measured
+        // The head is read-only: its seam goes at or below the underside of the chin and the hair
+        // (never through them), and only the head's footprint above that seam is taken. With "head +
+        // neck peg" the neck goes too, as a peg centred in the collar opening and sized to sit inside it.
         #[cfg(feature = "manifold")]
-        if s.region == Region::Neck && NECK_WITH_HEAD.load(std::sync::atomic::Ordering::Relaxed) {
-            if let Some((pin, boxes, cyls, note)) = plan_neck_plug(part, s.point, h) {
-                plane.point = pin;
-                plane.normal = [0.0, 1.0, 0.0];
+        if s.region == Region::Neck {
+            let scan = crate::neck_ui::finish_scan().or_else(|| crate::neck_scan::scan(&Model { name: "figure".into(), parts: vec![part.clone()] }));
+            if let Some(scan) = scan {
+                let seam = crate::neck_scan::head_seam(part, &scan, s.point[1], h);
+                let (ax, az) = scan.neck_axis;
+                if NECK_WITH_HEAD.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Some((pin, boxes, cyls, _note)) = plan_neck_plug(part, s.point, h, &seam, crate::neck_scan::measure_collar_bore(part, &scan, h)) {
+                        plane.point = pin;
+                        plane.normal = [0.0, 1.0, 0.0];
+                        plane.name = "Head".into();
+                        return Ok((plane, ExactKind::Shapes { boxes, cyls }));
+                    }
+                }
+                // clean seam: everything of the head's footprint above the seam
+                let up = [0.0, 1.0, 0.0];
+                let (u, v) = across_axes(up);
+                let head = BoxSpec { origin: [ax, seam.y, az], u, v, n: up, ur: (-0.3 * h, 0.3 * h), vr: (-0.3 * h, 0.3 * h), depth: 0.4 * h };
+                plane.point = [ax, seam.y, az];
+                plane.normal = up;
                 plane.name = "Head".into();
-                let _ = note;
-                return Ok((plane, ExactKind::Shapes { boxes, cyls }));
+                return Ok((plane, ExactKind::Shapes { boxes: vec![head], cyls: Vec::new() }));
             }
         }
         if s.side == 0 || matches!(s.region, Region::Neck | Region::NeckBase | Region::Diaphragm | Region::Waist) {
@@ -502,7 +605,7 @@ fn follow_limb(part: &Part, p: V3, n: V3, u: V3, v: V3, side: i8, cx: f32, h: f3
 pub static NECK_WITH_HEAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 #[allow(clippy::type_complexity)]
-fn plan_neck_plug(part: &Part, pin: V3, h: f32) -> Option<(V3, Vec<BoxSpec>, Vec<crate::engine::boolean::CylSpec>, String)> {
+fn plan_neck_plug(part: &Part, pin: V3, h: f32, seam: &crate::neck_scan::HeadSeam, bore: Option<crate::neck_scan::CollarBore>) -> Option<(V3, Vec<BoxSpec>, Vec<crate::engine::boolean::CylSpec>, String)> {
     let patch = crate::anatomy::local_patch(part, pin, 0.16 * h);
     let up = [0.0, 1.0, 0.0];
     // the slice ring round the neck's centre line at height y: (width, centre)
@@ -556,13 +659,24 @@ fn plan_neck_plug(part: &Part, pin: V3, h: f32) -> Option<(V3, Vec<BoxSpec>, Vec
         }
         y -= 0.5;
     }
-    let r = 0.5 * w_n;
     let plug_bottom = y_c - 0.035 * h;
-    let cyl = ([c_n[0], plug_bottom, c_n[2]], [c_n[0], y_n + 0.5, c_n[2]], r);
+    // the head box starts at the head seam (under the chin and hair), never higher
+    let y_box = seam.y.min(y_n);
+    // centre the peg in the collar's opening and size it to sit inside it with the running gap and a
+    // collar wall all round, shrinking in 0.1 mm steps
+    let (cx, cz, d) = match bore {
+        Some(b) => {
+            let d = b.fit(w_n, 2.0)?;
+            (b.center.0, b.center.1, d)
+        }
+        None => (c_n[0], c_n[2], w_n),
+    };
+    let r = 0.5 * d;
+    let cyl = ([cx, plug_bottom, cz], [cx, y_box + 0.5, cz], r);
     let (u, v) = across_axes(up);
-    let head = BoxSpec { origin: [c_n[0], y_n, c_n[2]], u, v, n: up, ur: (-0.3 * h, 0.3 * h), vr: (-0.3 * h, 0.3 * h), depth: 0.4 * h };
-    let note = format!("neck Ø{:.1} mm at {:.1} mm, collar top {:.1} mm, plug down to {:.1} mm", w_n, y_n, y_c, plug_bottom);
-    Some(([c_n[0], plug_bottom + 0.5, c_n[2]], vec![head], vec![cyl], note))
+    let head = BoxSpec { origin: [cx, y_box, cz], u, v, n: up, ur: (-0.3 * h, 0.3 * h), vr: (-0.3 * h, 0.3 * h), depth: 0.4 * h };
+    let note = format!("neck Ø{:.1} mm at {:.1} mm, head seam {:.1} mm, collar top {:.1} mm, peg Ø{:.1} mm down to {:.1} mm", w_n, y_n, y_box, y_c, d, plug_bottom);
+    Some(([cx, plug_bottom + 0.5, cz], vec![head], vec![cyl], note))
 }
 
 /// A box hugging one limb from the pin to the limb's end (its slices followed along `n`), for a cut
@@ -590,7 +704,7 @@ fn across_axes(n: V3) -> (V3, V3) {
 }
 
 /// Every closed ring where the plane (p, n) slices `part`, in 3D.
-fn slice_rings(part: &Part, p: V3, n: V3) -> Vec<Vec<V3>> {
+pub(crate) fn slice_rings(part: &Part, p: V3, n: V3) -> Vec<Vec<V3>> {
     use rayon::prelude::*;
     let segs: Vec<(V3, V3)> = part
         .tris
@@ -719,7 +833,7 @@ pub fn separate_model_exact(model: &Model, planes: &[(CutPlane, ExactKind)]) -> 
             #[cfg(not(feature = "manifold"))]
             ExactKind::LimbBox { .. } => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true),
             #[cfg(feature = "manifold")]
-            ExactKind::Shapes { boxes, cyls } => crate::app::shapes_cut_into(&mut m, ti, c.point, boxes, cyls).or_else(|| crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, false)),
+            ExactKind::Shapes { boxes, cyls } => crate::app::shapes_cut_into(&mut m, ti, c.point, boxes, cyls, true).or_else(|| crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, false)),
             #[cfg(not(feature = "manifold"))]
             ExactKind::Shapes { .. } => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, false),
         };
@@ -854,13 +968,8 @@ fn auto_cut_spots(list: &[Suggestion], torso_mode: TorsoSplit) -> Vec<Suggestion
 /// are some and the figure already stands upright; otherwise it scans the figure itself.
 pub fn compute_auto_cut_with(original: &Model, outfit: anatomy::OutfitPreset, canon_preset: CanonPreset, torso_mode: TorsoSplit, checkpoints: Vec<Suggestion>) -> AutoCutResult {
     if !checkpoints.is_empty() {
-        let m = App::merged_one_piece(original);
-        if anatomy::study_orientation(&m).fixes().is_empty() {
-            let spots = auto_cut_spots(&checkpoints, torso_mode);
-            if !spots.is_empty() {
-                return compute_cut_approved(&m, spots, canon_preset, torso_mode);
-            }
-        }
+        // the ticked Cut Points, exactly as ticked: nothing is added, re-ticked or dropped
+        return compute_cut_approved(original, checkpoints.into_iter().filter(|s| s.enabled).collect(), canon_preset, torso_mode);
     }
     // a one-piece figure's first scan is reused below when it doesn't need turning upright
     let mut first_scan = None;
@@ -1359,7 +1468,8 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         let (tx, rx) = std::sync::mpsc::channel();
         let input = original.clone();
         // the scanned Cut Points (when the figure is still one piece), so Auto Cut cuts where they show
-        let checkpoints: Vec<Suggestion> = if self.is_separated() { Vec::new() } else { self.suggestions.iter().filter(|s| s.parts.is_none()).cloned().collect() };
+        // only the ticked ones: an unticked Cut Point is never cut
+        let checkpoints: Vec<Suggestion> = if self.is_separated() { Vec::new() } else { self.suggestions.iter().filter(|s| s.enabled && s.parts.is_none()).cloned().collect() };
         std::thread::spawn(move || {
             let t = std::time::Instant::now();
             let r = compute_auto_cut_with(&input, outfit, canon_preset, torso, checkpoints);
@@ -1375,6 +1485,10 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
     pub fn cut_approved_now(&mut self) {
         if self.cut_job.is_some() {
             self.info("A cut is already running in the background…");
+            return;
+        }
+        if self.sym_job.is_some() {
+            self.info("Body Symmetry is still being applied — the cut waits for it, then press CUT again.");
             return;
         }
         let Some(original) = self.model.clone() else {
@@ -1434,16 +1548,18 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
                     }
                 });
                 ui.horizontal_wrapped(|ui| self.cut_style_ui(ui));
-                let mut neck = NECK_WITH_HEAD.load(std::sync::atomic::Ordering::Relaxed);
+                // (the neck scanner's separation mode is the one setting; the cut reads it every frame)
+                let mut neck = self.sep_mode != 0;
                 if ui
-                    .checkbox(&mut neck, "Head & neck come off together (the collar stays on the torso)")
-                    .on_hover_text("On: the neck goes with the head as a plug that sits down inside the collar. Off: the head comes off under the chin and the neck stays on the torso.")
+                    .checkbox(&mut neck, "Head & neck come off together (neck peg into the collar)")
+                    .on_hover_text("Off (default): the head comes off under the chin, at the Neck / Head cut point, and the neck and collar stay on the torso. On: the neck goes with the head as a plug that sits down inside the collar.")
                     .changed()
                 {
+                    self.sep_mode = if neck { 1 } else { 0 };
                     NECK_WITH_HEAD.store(neck, std::sync::atomic::Ordering::Relaxed);
                 }
                 ui.horizontal_wrapped(|ui| self.pin_snap_ui(ui));
-                ui.label(RichText::new("Only the ticked spots are cut. Shoulders come off down the side of the chest (the shoulder ball goes with the arm); legs come off along the briefs line.").size(11.0).color(Color32::from_gray(170)));
+                ui.label(RichText::new("Only the ticked spots are cut — nothing is added. Shoulders come off down the side of the chest (the shoulder ball goes with the arm); legs come off along the briefs line.").size(11.0).color(Color32::from_gray(170)));
             });
         if cut {
             self.cut_approved_now();
@@ -1591,6 +1707,17 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
     pub fn auto_cut_now(&mut self) {
         if self.cut_job.is_some() {
             self.info("Auto Cut is already working on this figure in the background…");
+            return;
+        }
+        // The figure has Cut Points: only the ticked ones are cut, never anything the scanner found
+        // that you didn't tick.
+        if !self.is_separated() && self.suggestions.iter().any(|s| s.parts.is_none()) {
+            if self.suggestions.iter().any(|s| s.enabled && s.parts.is_none()) {
+                self.cut_approved_now();
+            } else {
+                self.tab = Tab::Checkpoints;
+                self.warn("Nothing is ticked yet: tick the cut points you want (or pick a Cut style) in Cut Points, then press CUT. Only ticked points are cut.");
+            }
             return;
         }
         // big figures are cut on a background thread with every CPU core, so the window stays live
@@ -1922,6 +2049,22 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
         // Cut Checkpoints is the single source of truth ("bible") for every auto-cut: only the
         // checkpoints ticked in Step 2 are cut here, one plane and one joint anchor per approved point.
         let approved = self.suggestions.iter().filter(|s| s.enabled && s.parts.is_none()).count();
+        if approved == 0 && !self.is_separated() && self.suggestions.iter().any(|s| s.parts.is_none()) {
+            egui::Frame::new()
+                .fill(Color32::from_rgb(52, 44, 24))
+                .stroke(egui::Stroke::new(1.5_f32, Color32::from_rgb(210, 170, 70)))
+                .corner_radius(12.0)
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("No cut points ticked yet").size(16.0).strong().color(Color32::WHITE));
+                    ui.label(RichText::new("Only the cut points you tick are cut — nothing is added for you. Tick them in Cut Points (or pick a Cut style there), then come back and press CUT.").size(12.0).color(Color32::from_gray(205)));
+                    ui.add_space(6.0);
+                    if big_button(ui, "◀ Tick cut points").clicked() {
+                        self.tab = Tab::Checkpoints;
+                    }
+                });
+            ui.add_space(8.0);
+        }
         if approved > 0 && !self.is_separated() {
             // the simple page: the approved spots and one big red button; everything else folded away
             ui.label(RichText::new("Your cut locations are approved. Press the red button to cut the figure into body parts.").size(12.5));

@@ -1027,15 +1027,30 @@ pub enum Brush {
     PushPull,
     Flatten,
     Crease,
+    /// drag a patch of surface with the pointer (Nomad's Move)
+    Grab,
+    /// build up volume toward a plane above the surface (Nomad's Clay)
+    Clay,
+    /// even swelling along the normals (Nomad's Inflate)
+    Inflate,
+    /// pull the surface in toward the stroke line, no depth change
+    Pinch,
+    /// flatten only what sticks up above the local plane
+    Scrape,
 }
 
 impl Brush {
     pub fn label(self) -> &'static str {
         match self {
             Brush::Smooth => "Smooth",
-            Brush::PushPull => "Push / Pull (Inflate)",
+            Brush::PushPull => "Push / Pull",
             Brush::Flatten => "Flatten / Trim",
             Brush::Crease => "Crease / Sharpen",
+            Brush::Grab => "Move (Grab)",
+            Brush::Clay => "Clay / Build",
+            Brush::Inflate => "Inflate",
+            Brush::Pinch => "Pinch",
+            Brush::Scrape => "Scrape",
         }
     }
 }
@@ -1154,6 +1169,8 @@ pub fn apply_brush(part: &mut Part, hit: V3, brush: Brush, radius: f32, strength
                 part.positions[i] = sub(moved, scale(area_n, sign * w * strength * radius * 0.06));
             }
         }
+        // the newer brushes live in the fast sculpt engine (crate::sculpt)
+        Brush::Grab | Brush::Clay | Brush::Inflate | Brush::Pinch | Brush::Scrape => {}
     }
 }
 

@@ -202,10 +202,28 @@ impl App {
                         }
                     }
                 });
+                ui.checkbox(&mut p.auto_size, "Auto-size from the mesh").on_hover_text("Every joint is sized from the cross-section at its own cut (disc Ø 70% of the depth, disc width 38% of the width, pegs 42% of the narrowest span, balls 62%), shrunk until every wall is at least 0.8 mm; the print clearances are then added as fixed millimetres. The joint report shows the sizes and the percentages. Off: the sliders below.");
+                ui.checkbox(&mut p.contour, "Disc edges follow the figure's surface").on_hover_text("Where a hinge disc shows on the outside, its rim is trimmed to the sculpt's own surface so it blends in; the pivot core stays perfectly round.");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Shoulders");
+                    ui.selectable_value(&mut p.shoulder_mode, 0, "Slotted ball (default)").on_hover_text("A ball in a torso socket, slotted to hold a disc-and-peg hub on a centre pin");
+                    ui.selectable_value(&mut p.shoulder_mode, 1, "Disc-and-peg hub");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Wrists");
+                    ui.selectable_value(&mut p.wrist_mode, 0, "Cut swivel (default)");
+                    ui.selectable_value(&mut p.wrist_mode, 1, "Mini ball");
+                    ui.selectable_value(&mut p.wrist_mode, 2, "Hinge");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Neck");
+                    ui.selectable_value(&mut p.neck_mode, 0, "Trapped collar (default)");
+                    ui.selectable_value(&mut p.neck_mode, 1, "Ball joint");
+                });
                 let mm = |ui: &mut egui::Ui, v: &mut f32, lo: f32, hi: f32, label: &str| {
                     ui.add(egui::Slider::new(v, lo..=hi).step_by(0.01).suffix(" mm").text(label));
                 };
-                egui::CollapsingHeader::new("Knee / elbow block").id_salt("sil_knee").default_open(true).show(ui, |ui| {
+                egui::CollapsingHeader::new(if p.auto_size { "Knee / elbow block (manual sizes — auto-size is on)" } else { "Knee / elbow block" }).id_salt("sil_knee").default_open(!p.auto_size).show(ui, |ui| {
                     mm(ui, &mut p.tongue_d, 3.0, 9.0, "hinge tongue Ø");
                     mm(ui, &mut p.tongue_w, 1.5, 5.0, "tongue width");
                     mm(ui, &mut p.pocket_d, 3.1, 9.5, "clevis pocket Ø");
@@ -216,16 +234,16 @@ impl App {
                     ui.add(egui::Slider::new(&mut p.segments, 32..=128).text("round segments"));
                     ui.checkbox(&mut p.pin_caps, "Make knee pin caps (loose parts)");
                 });
-                egui::CollapsingHeader::new("Ankle peg").id_salt("sil_ankle").default_open(false).show(ui, |ui| {
-                    ui.checkbox(&mut p.ankle_peg, "Flanged snap peg at ankles / sock tops");
+                egui::CollapsingHeader::new("Swivel pegs (wrists, biceps, ankles)").id_salt("sil_ankle").default_open(false).show(ui, |ui| {
+                    ui.checkbox(&mut p.ankle_peg, "Flanged snap pegs at biceps, thigh / sock swivels and ankles");
                     mm(ui, &mut p.ankle_peg_d, 2.0, 2.5, "peg Ø");
                     mm(ui, &mut p.ankle_peg_len, 2.5, 7.0, "peg length");
-                    mm(ui, &mut p.ankle_clr, 0.05, 0.3, "socket clearance");
+                    mm(ui, &mut p.ankle_clr, 0.05, 0.3, "socket clearance (on Ø)");
                 });
                 egui::CollapsingHeader::new("Shoulder / hip hub").id_salt("sil_hub").default_open(false).show(ui, |ui| {
                     mm(ui, &mut p.hub_peg_d, 3.0, 3.2, "shoulder peg Ø");
                     mm(ui, &mut p.hub_peg_len, 3.0, 9.0, "peg depth");
-                    mm(ui, &mut p.hub_clr, 0.10, 0.12, "peg clearance");
+                    mm(ui, &mut p.hub_clr, 0.10, 0.12, "peg clearance (on Ø)");
                     mm(ui, &mut p.hub_disc_w, 1.5, 5.0, "disc thickness");
                 });
                 egui::CollapsingHeader::new("Ball & collar pegs (neck, waist, hips)").id_salt("sil_ball").default_open(false).show(ui, |ui| {

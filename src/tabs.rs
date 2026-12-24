@@ -137,6 +137,8 @@ impl App {
     }
 
     pub fn tab_sculpt(&mut self, ui: &mut egui::Ui) {
+        // first thing on the step: Body Symmetry runs before the cut points are measured and cut
+        self.pipeline_processing_ui(ui);
         section(ui, "2 · Sculpt & Fix — scale & stand upright");
         ui.label(RichText::new("Make the figure 5.5 in (140 mm) tall and stand it flat on the ground before separating it into parts.").size(12.0).color(Color32::from_gray(160)));
         self.transform_ui(ui);
@@ -147,7 +149,7 @@ impl App {
             self.brush_on = !self.brush_on;
         }
         ui.horizontal_wrapped(|ui| {
-            for b in [Brush::Smooth, Brush::PushPull, Brush::Flatten, Brush::Crease] {
+            for b in [Brush::Clay, Brush::Inflate, Brush::Smooth, Brush::Flatten, Brush::Scrape, Brush::Pinch, Brush::Crease, Brush::Grab, Brush::PushPull] {
                 if ui.selectable_label(self.brush == b, b.label()).clicked() {
                     self.brush = b;
                     self.brush_on = true;
@@ -158,6 +160,7 @@ impl App {
         ui.add(egui::Slider::new(&mut self.strength, 0.05..=1.0).text("Strength"));
         ui.checkbox(&mut self.invert, "Invert (pull out / dig in)");
         ui.checkbox(&mut self.symmetry, "X-axis symmetry (left ↔ right)");
+        self.sculpt_extras_ui(ui);
         ui.horizontal(|ui| {
             if ui.add_enabled(!self.history.undo.is_empty(), egui::Button::new("↶ Undo")).on_hover_text("Ctrl+Z").clicked() {
                 self.do_undo();
@@ -168,6 +171,7 @@ impl App {
             ui.label(RichText::new(format!("{} undo · {} redo", self.history.undo.len(), self.history.redo.len())).color(Color32::from_gray(140)));
         });
         ui.checkbox(&mut self.smooth_shading, "Smooth shading in the view");
+        self.pose_ui(ui);
         ui.label(RichText::new("Tip: simple parts sculpt better after 'Add detail'.").size(12.0).color(Color32::from_gray(150)));
         if ui.button("➕ Add detail (selected part, or all)").clicked() {
             self.push_undo();

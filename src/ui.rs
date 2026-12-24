@@ -46,7 +46,64 @@ pub fn mm(v: &mut f32, lo: f32, hi: f32) -> egui::DragValue<'_> {
     egui::DragValue::new(v).speed(0.01).range(lo..=hi).suffix(" mm").fixed_decimals(2)
 }
 
+/// Test hook `ACTIONCRAFT_DRAG_TEST="x0,y0,x1,y1,start_frame[,shift]"`: a real mouse drag (press at
+/// x0,y0, glide to x1,y1 over 30 frames, release) fed into the window, so pin dragging can be checked.
+fn drag_test_events(raw: &mut egui::RawInput, ready: bool) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static FRAME: AtomicU32 = AtomicU32::new(0);
+    let Ok(spec) = std::env::var("ACTIONCRAFT_DRAG_TEST") else { return };
+    let v: Vec<f32> = spec.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    if v.len() < 5 {
+        return;
+    }
+    if !ready {
+        return;
+    }
+    let n = FRAME.fetch_add(1, Ordering::Relaxed) as i64;
+    let s = v[4] as i64;
+    let (p0, p1) = (egui::pos2(v[0], v[1]), egui::pos2(v[2], v[3]));
+    let mods = egui::Modifiers { shift: v.get(5).copied().unwrap_or(0.0) > 0.5, ..Default::default() };
+    raw.focused = true;
+    raw.modifiers = mods;
+    let t = n - s;
+    if t == 0 {
+        raw.events.push(egui::Event::PointerMoved(p0));
+    } else if t == 2 {
+        raw.events.push(egui::Event::PointerButton { pos: p0, button: egui::PointerButton::Primary, pressed: true, modifiers: mods });
+    } else if (3..=33).contains(&t) {
+        let k = (t - 3) as f32 / 30.0;
+        raw.events.push(egui::Event::PointerMoved(p0 + (p1 - p0) * k));
+    } else if t == 36 {
+        raw.events.push(egui::Event::PointerButton { pos: p1, button: egui::PointerButton::Primary, pressed: false, modifiers: mods });
+    }
+    if t == 45 {
+        DRAG_TEST_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if t == -1 || t == 40 {
+        DRAG_TEST_REPORT.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+static DRAG_TEST_REPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DRAG_TEST_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if std::env::var_os("ACTIONCRAFT_DRAG_TEST").is_some() {
+            _ctx.request_repaint();
+        }
+        let n_before = raw_input.events.len();
+        drag_test_events(raw_input, !self.suggestions.is_empty() && self.scan_job.is_none());
+        if std::env::var_os("ACTIONCRAFT_DRAG_DEBUG").is_some() && raw_input.events.len() > n_before {
+            let st = _ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.pointer.is_decidedly_dragging()));
+            eprintln!("drag debug: events {:?} | prev state {:?} dragged {:?} ckpt_drag {:?} xdrag {} grab {:?}", &raw_input.events[n_before..], st, _ctx.dragged_id(), self.checkpoints_drag, self.xdrag.is_some(), self.pin_grab.map(|g| g.0));
+        }
+        if DRAG_TEST_REPORT.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            let pts: Vec<String> = self.suggestions.iter().map(|s| format!("{} ({:.2},{:.2},{:.2})", s.name(), s.point[0], s.point[1], s.point[2])).collect();
+            eprintln!("drag test: {}", pts.join(" | "));
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.gpu.gl_renderer.is_empty() {
             // which graphics chip draws this window (the desktop counterpart of WebGL's UNMASKED_RENDERER)
@@ -59,7 +116,7 @@ impl eframe::App for App {
                 None => "not OpenGL (wgpu)".into(),
             };
         }
-        if self.shot.is_some() {
+        if self.shot.is_some() && std::env::var_os("ACTIONCRAFT_DRAG_TEST").is_none() {
             // Automated screenshots should show the app, not whatever button the pointer happens to rest on.
             ctx.input_mut(|i| {
                 i.pointer = Default::default();
@@ -94,6 +151,30 @@ impl eframe::App for App {
                 let joints = crate::anatomy::seam_joints(m, st.min_wall, st.swivel, crate::scan_ui::fig_scale(m));
                 self.suggestions = joints.clone();
                 self.start_native_joints(joints);
+            }
+        }
+        // check hook ACTIONCRAFT_SCULPT_TEST=<Smooth|PushPull|Flatten|Crease|Grab|arms|legs>: once the
+        // scan is done, open Sculpt with that brush on (or widen the arm / leg gap and time it)
+        if let Ok(which) = std::env::var("ACTIONCRAFT_SCULPT_TEST") {
+            static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if self.model.is_some() && self.scan_job.is_none() && !self.suggestions.is_empty() && !DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                self.tab = Tab::Sculpt;
+                let t = std::time::Instant::now();
+                match which.as_str() {
+                    "arms" => self.widen_gap(false, 12.0),
+                    "legs" => self.widen_gap(true, 6.0),
+                    b => {
+                        self.brush_on = true;
+                        self.brush = match b {
+                            "PushPull" => mesh::Brush::PushPull,
+                            "Flatten" => mesh::Brush::Flatten,
+                            "Crease" => mesh::Brush::Crease,
+                            "Grab" => mesh::Brush::Grab,
+                            _ => mesh::Brush::Smooth,
+                        };
+                    }
+                }
+                crate::app::time_log(&format!("sculpt test {which}"), t);
             }
         }
         if cutting && self.cut_job.is_none() && std::env::var("ACTIONCRAFT_OPEN_TAB").as_deref() == Ok("joints") {
@@ -142,6 +223,8 @@ impl eframe::App for App {
         self.poll_collisions();
         self.poll_fit_jobs();
         self.poll_shells();
+        self.poll_sculpt_jobs();
+        self.ensure_neck_scan();
         self.poll_joints();
         if self.model.is_some() && self.loading.is_none() && self.scan_job.is_none() && crate::app::STARTUP_OPEN.lock().map(|o| o.is_none()).unwrap_or(true) && crate::app::CUT_AFTER_OPEN.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.tab = Tab::Cut;
@@ -738,8 +821,16 @@ impl App {
     pub fn viewport(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
-        let sculpting = self.tab == Tab::Sculpt && self.brush_on;
         let alt = ui.input(|i| i.modifiers.alt);
+        // the primary button is held down on the view (a click as well as a drag)
+        let pressing = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+        // limb posing (Sculpt step): a left-drag swings the chosen limb about its joint
+        let posing = self.tab == Tab::Sculpt && self.pose_view && self.pose_joint.is_some() && !alt;
+        if posing {
+            let v0 = self.cam.view(rect);
+            self.pose_view_drag(&v0, &resp);
+        }
+        let sculpting = self.tab == Tab::Sculpt && self.brush_on && !posing;
         // joints and cut planes: click to select, drag the gizmo handles (camera orbit is off while dragging one)
         // the draw tool owns the primary drag while it is on (pen / touch / mouse); Alt+drag still orbits
         let drawing = self.draw_cut_viewport(ui, &resp, rect) || (self.draw.active && !alt);
@@ -747,7 +838,7 @@ impl App {
         // mouse navigation: right-drag orbits, middle-drag or Shift+right-drag pans, and a left-drag
         // on empty space does what the toolbar's Orbit / Pan toggle says (Alt+left-drag always orbits)
         let shift = ui.input(|i| i.modifiers.shift);
-        let left_nav = resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && self.xdrag.is_none() && !drawing;
+        let left_nav = resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && !posing && self.xdrag.is_none() && !drawing;
         let orbit = (left_nav && (self.mouse.nav == crate::mouse_ui::NavMode::Orbit || alt)) || (resp.dragged_by(egui::PointerButton::Secondary) && !shift);
         let pan = (left_nav && self.mouse.nav == crate::mouse_ui::NavMode::Pan && !alt)
             || resp.dragged_by(egui::PointerButton::Middle)
@@ -860,14 +951,27 @@ impl App {
                 self.place_ball_at(&view, pos);
             }
         }
+        // Grab brush: once a grab has started, the picked surface follows the pointer (no ray-cast)
+        let grabbing = sculpting && self.brush == mesh::Brush::Grab && self.grab_pick.is_some() && resp.dragged_by(egui::PointerButton::Primary) && !alt;
+        if grabbing {
+            let d = resp.drag_delta();
+            if d != egui::Vec2::ZERO {
+                // move in the screen plane at the grabbed point's depth, so it stays under the pointer
+                let at = self.grab_pick.as_ref().map(|g| g.3).unwrap_or(self.cam.target);
+                let depth = mesh::dot(mesh::sub(at, view.eye), view.fwd).max(1.0);
+                let k = depth / view.focal;
+                let delta = mesh::add(mesh::scale(view.right, d.x * k), mesh::scale(view.up, -d.y * k));
+                self.grab_move(delta);
+            }
+        }
         if let (Some(pos), Some(model)) = (hover, &self.model) {
-            if !drawing && !ball_click && (sculpting || (resp.clicked() && !ghost_clicked)) {
+            if !drawing && !ball_click && !grabbing && (sculpting || (resp.clicked() && !ghost_clicked)) {
                 let xfs = render::part_transforms(model, self.explode);
                 let (o, d) = view.ray(pos);
-                // rest pose: ray-cast the model directly (no copy) so brushes stay responsive on big meshes
+                // rest pose: ray-cast the model directly (no copy, all cores) so brushes stay responsive on big meshes
                 let rest = self.explode == 0.0 && model.parts.iter().all(|p| p.pose == [0.0; 3]);
                 let hit = if rest {
-                    mesh::raycast(model, o, d)
+                    crate::sculpt::raycast(model, o, d)
                 } else {
                     let mut posed = model.clone();
                     for (i, p) in posed.parts.iter_mut().enumerate() {
@@ -875,7 +979,7 @@ impl App {
                             *v = xfs[i].apply(*v);
                         }
                     }
-                    mesh::raycast(&posed, o, d)
+                    crate::sculpt::raycast(&posed, o, d)
                 };
                 match hit {
                     Some((pi, hit)) => {
@@ -883,22 +987,39 @@ impl App {
                             self.selected = if self.selected == Some(pi) { None } else { Some(pi) };
                         }
                         if sculpting {
-                            self.brush_hover = Some((hit, self.radius));
-                            if resp.dragged_by(egui::PointerButton::Primary) && !alt {
+                            // brush size: millimetres, or screen pixels turned into mm at the hit's depth
+                            let radius = if self.sculpt_px_mode {
+                                let depth = mesh::dot(mesh::sub(hit, view.eye), view.fwd).max(1.0);
+                                (self.sculpt_px * depth / view.focal).clamp(0.2, 60.0)
+                            } else {
+                                self.radius
+                            };
+                            self.brush_hover = Some((hit, radius));
+                            // a click dabs too (not only a drag), so a single tap carves
+                            if (resp.dragged_by(egui::PointerButton::Primary) || pressing) && !alt {
                                 if !self.stroke {
                                     self.push_undo();
                                     self.stroke = true;
                                 }
                                 let local = inverse_apply(&xfs[pi], hit);
-                                // space dabs along the stroke (an eighth of the brush) so holding still doesn't keep piling up
-                                let spaced = self.last_dab.map(|p| mesh::length(mesh::sub(p, local)) >= self.radius * 0.125).unwrap_or(true);
-                                if spaced {
-                                    self.last_dab = Some(local);
-                                    let (brush, r, s, inv, sym) = (self.brush, self.radius, self.strength * 0.35, self.invert, self.symmetry);
-                                    if let Some(m) = self.model.as_mut() {
-                                        mesh::sculpt_dab(m, pi, local, brush, r, s, inv, sym);
-                                        #[cfg(feature = "wgpu")]
-                                        crate::gpu_view::invalidate();
+                                if self.brush == mesh::Brush::Grab {
+                                    // first frame of a grab: pick the surface under the brush
+                                    if self.grab_pick.is_none() {
+                                        self.grab_begin(pi, local, radius);
+                                        if let Some(g) = self.grab_pick.as_mut() {
+                                            g.3 = hit;
+                                        }
+                                    }
+                                } else {
+                                    // space dabs along the stroke (an eighth of the brush) so holding still doesn't keep piling up
+                                    let spaced = self.last_dab.map(|p| mesh::length(mesh::sub(p, local)) >= radius * 0.125).unwrap_or(true);
+                                    if spaced {
+                                        self.last_dab = Some(local);
+                                        // pen / touch pressure scales the strength (a mouse reports none)
+                                        let pressure = ui.input(|i| i.raw.events.iter().rev().find_map(|e| if let egui::Event::Touch { force, .. } = e { *force } else { None })).unwrap_or(1.0);
+                                        // only the vertices under the brush are touched, and only they are
+                                        // re-sent to the graphics card
+                                        self.fast_dab(pi, local, radius, pressure);
                                     }
                                 }
                             }
@@ -912,10 +1033,12 @@ impl App {
                 }
             }
         }
-        if self.stroke && !resp.dragged() {
+        if self.stroke && !resp.dragged() && !pressing {
             self.stroke = false;
             self.last_dab = None;
-            self.manifold = self.model.as_ref().map(|m| m.manifold_report());
+            // brushes only move vertices, so the watertight report can't change: no re-check (it
+            // took seconds on multi-million-triangle figures)
+            self.sculpt_stroke_end();
         }
 
         // live Mesh Containment for joints moved, scaled or mirrored (cheap: only changed ones)
@@ -938,13 +1061,22 @@ impl App {
             self.draw_guides(&painter, &view, rect, &ctx);
             n
         };
+        let tq = std::time::Instant::now();
         self.draw_joint_overlays(&painter, &view);
+        let t1 = tq.elapsed().as_millis();
         self.draw_joint_preview(&painter, &view);
+        let t2 = tq.elapsed().as_millis();
         if !self.draw.active {
             self.draw_xform_overlays(&painter, &view);
         }
+        let t3 = tq.elapsed().as_millis();
         self.draw_autoseg_overlay(&painter, &view);
+        let t4 = tq.elapsed().as_millis();
         self.draw_cut_overlay(&painter, &view);
+        let t5 = tq.elapsed().as_millis();
+        if t5 > 100 {
+            eprintln!("ActionCraft timing: viewport overlays slow (ms): joints {t1} preview {} handles {} autoseg {} cut {}", t2 - t1, t3 - t2, t4 - t3, t5 - t4);
+        }
 
         // where the view info line goes: just below where the floating toolbar sits by default,
         // so the text never hides behind the icons (even when the toolbar has been moved)
@@ -1012,7 +1144,8 @@ impl App {
             }
             ctx.request_repaint();
         }
-        if !shot.requested && shot.frames >= 120 && sized && minimized != Some(true) && (!blender_busy || waited > std::env::var("ACTIONCRAFT_SHOT_WAIT").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(50.0)) {
+        let drag_wait = std::env::var_os("ACTIONCRAFT_DRAG_TEST").is_some() && !DRAG_TEST_DONE.load(std::sync::atomic::Ordering::Relaxed);
+        if !shot.requested && !drag_wait && shot.frames >= 120 && sized && minimized != Some(true) && (!blender_busy || waited > std::env::var("ACTIONCRAFT_SHOT_WAIT").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(50.0)) {
             shot.requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }

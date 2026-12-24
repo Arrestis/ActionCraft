@@ -233,6 +233,38 @@ pub struct App {
     pub section_center: Option<V3>,
     pub smooth_shading: bool,
     pub last_dab: Option<V3>,
+    /// fast sculpting: per-part vertex adjacency, parts patched in video memory this stroke,
+    /// the Grab brush's picked vertices (part, verts, mirrored part + verts), the joint picked for posing
+    pub sculpt_cache: std::collections::HashMap<usize, crate::sculpt::Cache>,
+    pub sculpt_pinned: Vec<usize>,
+    pub grab_pick: Option<(usize, Vec<(u32, f32)>, Option<(usize, Vec<(u32, f32)>)>, V3)>,
+    pub pose_joint: Option<usize>,
+    pub pose_view: bool,
+    /// sculpt brush falloff, screen-size radius (px) option, head excluded from mirrored strokes,
+    /// the manifold re-check running in the background
+    pub sculpt_falloff: crate::sculpt::Falloff,
+    pub sculpt_px_mode: bool,
+    pub sculpt_px: f32,
+    pub sym_skip_head: bool,
+    pub manifold_job: Option<std::sync::mpsc::Receiver<ManifoldReport>>,
+    /// head / collar / neck scan (and the shape it was made for), manual neck plane
+    pub neck_scan: Option<crate::neck_scan::NeckScan>,
+    pub neck_scan_key: u64,
+    pub neck_override: Option<f32>,
+    /// head / collar / neck separation: 0 clean seam, 1 head + neck peg, 2 three pieces;
+    /// hair on the collar: 0 preserve & relief-fit, 1 undercut seat, 2 hard seam clip
+    pub sep_mode: u8,
+    pub hair_fit: u8,
+    /// optional body symmetry (head excluded): on/off, 0 = left from right, 1 = right from left,
+    /// midline offset (mm), and the job running it
+    pub body_sym: bool,
+    pub body_sym_mode: u8,
+    pub body_sym_offset: f32,
+    pub sym_job: Option<std::sync::mpsc::Receiver<Result<Model, String>>>,
+    /// the figure as it was before Body Symmetry (each pass starts from it; unticking restores it)
+    pub sym_backup: Option<Model>,
+    pub pose_step: f32,
+    pub pose_drag: Option<Vec<(crate::sculpt::Limb, Vec<usize>, bool)>>,
     pub remesh_preserve: bool,
     /// Voxel size for smoothing limbs in Blender before joints are cut (0 = off).
     pub joint_prep_mm: f32,
@@ -454,6 +486,30 @@ impl App {
             section_center: None,
             smooth_shading: true,
             last_dab: None,
+            sculpt_cache: Default::default(),
+            sculpt_pinned: Vec::new(),
+            grab_pick: None,
+            pose_joint: None,
+            pose_view: false,
+            sculpt_falloff: Default::default(),
+            sculpt_px_mode: false,
+            sculpt_px: 60.0,
+            sym_skip_head: true,
+            manifold_job: None,
+            neck_scan: None,
+            neck_scan_key: 0,
+            neck_override: None,
+            // the head comes off under the chin by default (a clean seam): the neck and collar stay on
+            // the torso and nothing round the collar is cut unless "Head + neck peg" is chosen
+            sep_mode: 0,
+            hair_fit: 0,
+            body_sym: false,
+            body_sym_mode: 0,
+            body_sym_offset: 0.0,
+            sym_job: None,
+            sym_backup: None,
+            pose_step: 5.0,
+            pose_drag: None,
             remesh_preserve: true,
             joint_prep_mm: 0.0,
             swing_preview_all: false,
@@ -1507,6 +1563,17 @@ impl App {
 
     /// Report on a finished export: what went in, what the file holds when read back (100% expected).
     fn export_report(&mut self, parts: &[&Part], file: &std::path::Path) -> String {
+        // head guard: the head that goes out must still hold every vertex of the scanned head above the seam
+        let guard = parts.iter().find(|p| p.name == "Head").and_then(|h| crate::neck_scan::head_guard(h)).map(|(kept, total)| {
+            let line = if kept == total { format!(" · head guard: all {total} head vertices unchanged") } else { format!(" · HEAD GUARD WARNING: {} of {total} head vertices changed", total - kept) };
+            eprintln!("ActionCraft export{line}");
+            line
+        });
+        let report = self.export_report_inner(parts, file);
+        format!("{report}{}", guard.unwrap_or_default())
+    }
+
+    fn export_report_inner(&mut self, parts: &[&Part], file: &std::path::Path) -> String {
         match crate::formats::verify_written(parts, file) {
             Ok((v, tin, tout)) if tout == tin => {
                 eprintln!("ActionCraft export {}: {v} vertices, {tin} triangles in; {tout} triangles in the file (100%)", file.display());
@@ -1616,16 +1683,16 @@ impl App {
 /// A bounded (box) cut on part `ti`, see `engine::boolean::box_cut`; returns the new part's index.
 #[cfg(feature = "manifold")]
 pub fn box_cut_into(model: &mut Model, ti: usize, pin: V3, boxes: &[crate::engine::boolean::BoxSpec]) -> Option<usize> {
-    shapes_cut_into(model, ti, pin, boxes, &[])
+    shapes_cut_into(model, ti, pin, boxes, &[], false)
 }
 
 /// `box_cut_into` with cylinders in the cutter too (the neck plug under the head box).
 #[cfg(feature = "manifold")]
-pub fn shapes_cut_into(model: &mut Model, ti: usize, pin: V3, boxes: &[crate::engine::boolean::BoxSpec], cyls: &[crate::engine::boolean::CylSpec]) -> Option<usize> {
+pub fn shapes_cut_into(model: &mut Model, ti: usize, pin: V3, boxes: &[crate::engine::boolean::BoxSpec], cyls: &[crate::engine::boolean::CylSpec], keep_whole_inside: bool) -> Option<usize> {
     let part = model.parts[ti].clone();
     let n = boxes.first()?.n;
     let tt = Instant::now();
-    let (mut body, mut child) = crate::engine::boolean::shapes_cut(&part, pin, boxes, cyls)?;
+    let (mut body, mut child) = crate::engine::boolean::shapes_cut(&part, pin, boxes, cyls, keep_whole_inside)?;
     time_log("  box cut", tt);
     let base_name = part.name.clone();
     body.name = base_name.clone();

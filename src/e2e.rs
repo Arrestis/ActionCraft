@@ -62,6 +62,26 @@ pub fn run_model(mut model: Model, out: Option<&Path>) -> Result<E2eReport, Stri
         })
         .collect();
     lines.push(format!("cut points ticked (Classic style): {}", approved.iter().map(|s| s.name()).collect::<Vec<_>>().join(", ")));
+    // head / collar / neck scanner; ACTIONCRAFT_E2E_SEP=0|1|2 picks the separation mode (default 1,
+    // head + neck peg), ACTIONCRAFT_E2E_HAIR=0|1|2 the hair fit (default 0, relief)
+    let t = std::time::Instant::now();
+    let ns = crate::neck_scan::scan(&model);
+    crate::app::time_log("e2e: neck scan", t);
+    match &ns {
+        Some(s) => {
+            lines.push(format!("neck scan: {}", s.summary()));
+            if std::env::var_os("ACTIONCRAFT_NECK_PROFILE").is_some() {
+                for p in s.profile.iter().filter(|p| p.0 > s.neck_y - 16.0 && p.0 < s.neck_y + 4.0) {
+                    eprintln!("  profile y {:.1}: width {:.1} depth {:.1}", p.0, p.1, p.2);
+                }
+            }
+        }
+        None => lines.push("neck scan: nothing found".into()),
+    }
+    let sep_mode: u8 = std::env::var("ACTIONCRAFT_E2E_SEP").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let hair_fit: u8 = std::env::var("ACTIONCRAFT_E2E_HAIR").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    crate::separate_ui::NECK_WITH_HEAD.store(sep_mode != 0, std::sync::atomic::Ordering::Relaxed);
+    crate::neck_ui::set_finish(ns.map(|scan| crate::neck_ui::NeckFinish { scan, sep_mode, hair_fit }));
     // cut
     let t = std::time::Instant::now();
     let cut = crate::separate_ui::compute_cut_approved(&model, approved, crate::canon::CanonPreset::ClassicalAdult, Default::default());
@@ -165,6 +185,79 @@ pub fn run_model(mut model: Model, out: Option<&Path>) -> Result<E2eReport, Stri
     lines.push(format!("total {:.1} s", t0.elapsed().as_secs_f32()));
     let passed = jointed.parts.len() >= 6 && watertight == jointed.parts.len() && joints_ok >= 1 && pegs_verified == joints_ok && (out.is_none() || exported == jointed.parts.len());
     Ok(E2eReport { lines, parts: jointed.parts.len(), watertight_parts: watertight, joints_ok, joints_total: report.len(), pegs_verified, stances, exported, passed })
+}
+
+/// `--test-cut <model> [--tick "Neck,Shoulder L,..."] [--png out.png]`: scan like the app does, tick
+/// only the named spots (or keep the scanner's own ticks), cut, list every piece and save an
+/// exploded front picture. For checking that only the ticked spots are cut.
+#[cfg(feature = "manifold")]
+pub fn run_cut_check(path: &Path, tick: Option<Vec<String>>, png: Option<&Path>) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    let mut model = crate::formats::load_any(path)?;
+    model.normalize_height(140.0);
+    let st = PrintSettings::resin();
+    let input = crate::scan_ui::ScanInput {
+        model: std::sync::Arc::new(model.clone()),
+        prior: Vec::new(),
+        outfit: Default::default(),
+        pose: anatomy::PoseMode::Auto,
+        canon_blend: true,
+        canon: crate::canon::CanonPreset::ClassicalAdult,
+        torso: Default::default(),
+        min_wall: st.min_wall,
+        clearance: st.swivel,
+        arch: Default::default(),
+        restraint: Default::default(),
+    };
+    let mut scan = crate::scan_ui::compute_scan(&input)?.fresh;
+    lines.push(format!("scan: {} spots: {}", scan.len(), scan.iter().map(|s| format!("{}{}", s.name(), if s.enabled { "[x]" } else { "[ ]" })).collect::<Vec<_>>().join(", ")));
+    if let Some(names) = &tick {
+        for s in scan.iter_mut() {
+            s.enabled = names.iter().any(|n| n.eq_ignore_ascii_case(&s.name()));
+        }
+    }
+    let approved: Vec<anatomy::Suggestion> = scan.iter().filter(|s| s.enabled && s.parts.is_none()).cloned().collect();
+    lines.push(format!("ticked: {}", approved.iter().map(|s| format!("{} @ ({:.1}, {:.1}, {:.1})", s.name(), s.point[0], s.point[1], s.point[2])).collect::<Vec<_>>().join("; ")));
+    // the app's default: the head comes off under the chin (ACTIONCRAFT_E2E_SEP=1 for the neck peg)
+    let sep_mode: u8 = std::env::var("ACTIONCRAFT_E2E_SEP").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    crate::separate_ui::NECK_WITH_HEAD.store(sep_mode != 0, std::sync::atomic::Ordering::Relaxed);
+    crate::neck_ui::set_finish(crate::neck_scan::scan(&model).map(|scan| crate::neck_ui::NeckFinish { scan, sep_mode, hair_fit: 0 }));
+    let t = std::time::Instant::now();
+    let sep = match crate::separate_ui::compute_cut_approved(&model, approved, crate::canon::CanonPreset::ClassicalAdult, Default::default()) {
+        crate::separate_ui::AutoCutResult::Done(o) => {
+            for n in o.skipped.iter() {
+                lines.push(format!("  SKIPPED: {n}"));
+            }
+            for n in o.guard_notes.iter() {
+                lines.push(format!("  note: {n}"));
+            }
+            o.model
+        }
+        crate::separate_ui::AutoCutResult::Failed(e) => return Err(format!("cut failed: {e}")),
+        crate::separate_ui::AutoCutResult::Lone => return Err("cut: a single body part".into()),
+    };
+    lines.push(format!("cut: {} pieces in {:.1} s", sep.parts.len(), t.elapsed().as_secs_f32()));
+    for p in &sep.parts {
+        let (a, b) = p.bounds();
+        lines.push(format!("  {:<16} {:>8} tris  x {:6.1}..{:6.1}  y {:6.1}..{:6.1}  z {:6.1}..{:6.1}", p.name, p.tris.len(), a[0], b[0], a[1], b[1], a[2], b[2]));
+    }
+    if let Some(png) = png {
+        // exploded: every piece pushed out from the figure's middle so the seams show
+        let (lo, hi) = sep.bounds();
+        let c = scale(add(lo, hi), 0.5);
+        let mut ex = sep.clone();
+        for p in ex.parts.iter_mut() {
+            let (a, b) = p.bounds();
+            let off = scale(sub(scale(add(a, b), 0.5), c), 0.45);
+            for v in p.positions.iter_mut() {
+                *v = add(*v, off);
+            }
+        }
+        let (img, _) = anatomy::render_front(&ex, 1100);
+        img.save(png).map_err(|e| e.to_string())?;
+        lines.push(format!("picture: {}", png.display()));
+    }
+    Ok(lines)
 }
 
 /// Load a file and run the pipeline.

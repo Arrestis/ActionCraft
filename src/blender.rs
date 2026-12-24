@@ -15,6 +15,22 @@ use std::time::Instant;
 
 pub const BRIDGE_SCRIPT: &str = include_str!("../blender/actioncraft_bridge.py");
 
+/// Set when ActionCraft closes: a running Blender job is stopped instead of carrying on in the
+/// background with no window to report to.
+static SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How many Blender jobs are running right now (so closing only waits when there is one).
+static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Stop any background Blender job (called when the window closes). Waits up to a second for it to end.
+pub fn stop_all() {
+    use std::sync::atomic::Ordering;
+    SHUTDOWN.store(true, Ordering::SeqCst);
+    let t0 = Instant::now();
+    while RUNNING.load(Ordering::SeqCst) > 0 && t0.elapsed() < std::time::Duration::from_secs(1) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// The Blender that ships inside the ActionCraft package (its own `blender/` folder), if this build has
 /// one: next to the program on Windows and in the Linux archive / AppImage, `Contents/Resources/blender`
 /// in the macOS app, `/usr/lib/actioncraft/blender` for .deb / .rpm installs.
@@ -169,19 +185,29 @@ impl Bridge {
                 let log_path = wd.join(format!("job-{counter}.log"));
                 let out = std::fs::File::create(&log_path).and_then(|log| {
                     let err = log.try_clone()?;
+                    if SHUTDOWN.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "closing"));
+                    }
                     let mut child = cmd.stdout(log).stderr(err).spawn()?;
-                    loop {
-                        if let Some(status) = child.try_wait()? {
-                            let text = std::fs::read(&log_path).unwrap_or_default();
-                            return Ok(std::process::Output { status, stdout: Vec::new(), stderr: text });
+                    RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let r = loop {
+                        match child.try_wait() {
+                            Ok(Some(status)) => {
+                                let text = std::fs::read(&log_path).unwrap_or_default();
+                                break Ok(std::process::Output { status, stdout: Vec::new(), stderr: text });
+                            }
+                            Ok(None) => {}
+                            Err(e) => break Err(e),
                         }
-                        if cancel_flag.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                        if cancel_flag.swap(false, std::sync::atomic::Ordering::Relaxed) || SHUTDOWN.load(std::sync::atomic::Ordering::SeqCst) {
                             let _ = child.kill();
                             let _ = child.wait();
-                            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+                            break Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
                         }
                         std::thread::sleep(std::time::Duration::from_millis(100));
-                    }
+                    };
+                    RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    r
                 });
                 let _ = std::fs::remove_file(&log_path);
                 *prog.lock().unwrap() = None;

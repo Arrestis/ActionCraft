@@ -1324,6 +1324,23 @@ impl App {
                         go = Some(true);
                     }
                     ui.label(RichText::new("ℹ Print tip").color(ACCENT)).on_hover_text(EXPORT_PRINT_TIP);
+                    // the hinge pins the last joint build used
+                    #[cfg(feature = "manifold")]
+                    {
+                        let pins = crate::engine::joints::silurian::LAST_PINS.lock().map(|l| l.clone()).unwrap_or_default();
+                        if !pins.is_empty() {
+                            let mut sizes: Vec<(String, usize)> = Vec::new();
+                            for (_, d) in &pins {
+                                let k = format!("Ø{d:.1} mm");
+                                match sizes.iter_mut().find(|s| s.0 == k) {
+                                    Some(s) => s.1 += 1,
+                                    None => sizes.push((k, 1)),
+                                }
+                            }
+                            let txt = sizes.iter().map(|(k, n)| format!("{n} × {k}")).collect::<Vec<_>>().join(", ");
+                            ui.label(RichText::new(format!("Pins: {txt}")).color(Color32::from_gray(190))).on_hover_text(pins.iter().map(|(j, d)| format!("{j}: Ø{d:.1} mm pin (print flat, or a steel dowel)")).collect::<Vec<_>>().join("\n"));
+                        }
+                    }
                     if ui.button("Cancel").clicked() {
                         go = Some(false);
                     }

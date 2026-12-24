@@ -44,6 +44,86 @@ thread_local! {
     static FP: std::cell::RefCell<HashMap<(usize, usize, usize, usize), (u64, u64)>> = std::cell::RefCell::new(HashMap::new());
 }
 
+thread_local! {
+    /// Parts being sculpted: their GPU mesh key is kept for the whole stroke (part id -> key).
+    static PINNED: std::cell::RefCell<HashMap<(usize, usize, usize, usize), u64>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Vertex patches waiting for the GPU: (mesh key, first vertex, interleaved position + normal).
+/// Drained by the GPU side, so a frame egui throws away doesn't lose them.
+static PATCHES: std::sync::Mutex<Vec<(u64, u32, Vec<f32>)>> = std::sync::Mutex::new(Vec::new());
+
+fn part_id(p: &Part) -> (usize, usize, usize, usize) {
+    (p.positions.as_ptr() as usize, p.positions.len(), p.tris.as_ptr() as usize, p.tris.len())
+}
+
+fn sample_of(p: &Part) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let step = (p.positions.len() / 64).max(1);
+    for v in p.positions.iter().step_by(step) {
+        for c in v {
+            h = (h ^ c.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// Start a sculpt stroke on `p`: keep its mesh in video memory and patch it in place (true), or
+/// false when it isn't on the GPU yet (then the old full re-upload is used).
+pub fn sculpt_begin(p: &Part) -> bool {
+    let key = part_key(p);
+    if !gpu_has(key) {
+        return false;
+    }
+    PINNED.with(|m| m.borrow_mut().insert(part_id(p), key));
+    true
+}
+
+/// Send the new positions and normals of vertices `verts` (sorted) of a pinned part.
+pub fn sculpt_patch(p: &Part, verts: &[u32], normals: &[V3]) {
+    let Some(key) = PINNED.with(|m| m.borrow().get(&part_id(p)).copied()) else { return };
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < verts.len() {
+        let start = verts[k];
+        let mut data = Vec::new();
+        let mut j = k;
+        while j < verts.len() && verts[j] == start + (j - k) as u32 {
+            let (q, n) = (p.positions[verts[j] as usize], normals[j]);
+            data.extend_from_slice(&[q[0], q[1], q[2], n[0], n[1], n[2]]);
+            j += 1;
+        }
+        out.push((key, start, data));
+        k = j;
+    }
+    if let Ok(mut q) = PATCHES.lock() {
+        q.extend(out);
+    }
+}
+
+/// Mesh renames waiting for the GPU (old key, new key).
+static RENAMES: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// End the stroke: the patched GPU mesh now stands for the part's new shape (no re-upload). It is
+/// renamed to the new shape's fingerprint, so Undo (the old shape) isn't drawn with the new one.
+pub fn sculpt_end(p: &Part) {
+    if let Some(key) = PINNED.with(|m| m.borrow_mut().remove(&part_id(p))) {
+        let new = render::fingerprint(p);
+        if new != key {
+            if let Ok(mut r) = RENAMES.lock() {
+                r.push((key, new));
+            }
+            if let Ok(mut s) = GPU_HAS.lock() {
+                if let Some(s) = s.as_mut() {
+                    s.remove(&key);
+                    s.insert(new);
+                }
+            }
+        }
+        FP.with(|m| m.borrow_mut().insert(part_id(p), (sample_of(p), new)));
+    }
+}
+
 /// The meshes really in video memory (written by the GPU side when it uploads or frees one).
 static GPU_HAS: std::sync::Mutex<Option<std::collections::HashSet<u64>>> = std::sync::Mutex::new(None);
 
@@ -206,13 +286,40 @@ impl egui_wgpu::CallbackTrait for ViewCallback {
     fn prepare(&self, device: &wgpu::Device, queue: &wgpu::Queue, _sd: &egui_wgpu::ScreenDescriptor, _enc: &mut wgpu::CommandEncoder, resources: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
         let Some(res) = resources.get_mut::<Res>() else { return Vec::new() };
         for u in &self.uploads {
-            let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("actioncraft-mesh-v"), contents: bytes(&u.verts), usage: wgpu::BufferUsages::VERTEX });
+            let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("actioncraft-mesh-v"), contents: bytes(&u.verts), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST });
             let ibufs = u
                 .indices
                 .chunks(CHUNK_INDICES)
                 .map(|c| (device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("actioncraft-mesh-i"), contents: bytes(c), usage: wgpu::BufferUsages::INDEX }), c.len() as u32))
                 .collect();
             res.meshes.insert(u.key, GpuMesh { vbuf, ibufs, last_used: self.frame });
+        }
+        // sculpt strokes: write just the edited vertices into the mesh already in video memory
+        let patches = PATCHES.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        let renames = RENAMES.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        let write = |m: &GpuMesh, start: u32, data: &[f32]| {
+            let off = start as u64 * 24;
+            if off + (data.len() * 4) as u64 <= m.vbuf.size() {
+                queue.write_buffer(&m.vbuf, off, bytes(data));
+            }
+        };
+        // patches for the old names first, then the renames, then patches for the new names
+        let mut later = Vec::new();
+        for (key, start, data) in patches {
+            match res.meshes.get(&key) {
+                Some(m) => write(m, start, &data),
+                None => later.push((key, start, data)),
+            }
+        }
+        for (old, new) in renames {
+            if let Some(m) = res.meshes.remove(&old) {
+                res.meshes.insert(new, m);
+            }
+        }
+        for (key, start, data) in later {
+            if let Some(m) = res.meshes.get(&key) {
+                write(m, start, &data);
+            }
         }
         for d in &self.draws {
             for k in [d.tri_key, d.line_key].into_iter().flatten() {
@@ -285,17 +392,11 @@ impl egui_wgpu::CallbackTrait for ViewCallback {
 /// Fingerprint of a part, cached while its buffers stay put (a cheap sample also has to match, so
 /// in-place edits such as sculpting are noticed).
 fn part_key(p: &Part) -> u64 {
-    let id = (p.positions.as_ptr() as usize, p.positions.len(), p.tris.as_ptr() as usize, p.tris.len());
-    let sample = {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        let step = (p.positions.len() / 64).max(1);
-        for v in p.positions.iter().step_by(step) {
-            for c in v {
-                h = (h ^ c.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
-            }
-        }
-        h
-    };
+    let id = part_id(p);
+    if let Some(k) = PINNED.with(|m| m.borrow().get(&id).copied()) {
+        return k;
+    }
+    let sample = sample_of(p);
     if let Some((s, k)) = FP.with(|m| m.borrow().get(&id).copied()) {
         if s == sample {
             return k;

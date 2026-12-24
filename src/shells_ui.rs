@@ -124,6 +124,8 @@ impl App {
             return;
         }
         let (hollow, wall, offset) = (self.clam.hollow, self.wall_mm, self.clam.offset);
+        let auto = crate::engine::joints::silurian::params().auto_size;
+        let pins = (self.clam.pins > 0).then_some((self.clam.pins as usize, self.clam.pin_d, self.clam.pin_h));
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let t = std::time::Instant::now();
@@ -131,8 +133,13 @@ impl App {
             for p in &chosen {
                 let (lo, hi) = p.bounds();
                 let seam = (lo[2] + hi[2]) * 0.5 + offset;
-                match hollow_and_split(p, wall, hollow, Some(seam)) {
-                    Ok((front, back)) => out.push((p.name.clone(), front, back)),
+                // auto-size: the wall is 6% of the torso's width, kept between 1.2 and 2.5 mm
+                let wall = if auto { (0.06 * (hi[0] - lo[0])).clamp(1.2, 2.5) } else { wall };
+                match hollow_split_pinned(p, wall, hollow, Some(seam), pins) {
+                    Ok((front, back, fitted)) => {
+                        eprintln!("ActionCraft shells: {} — {:.2} mm wall, {fitted} alignment pin(s)", p.name, wall);
+                        out.push((format!("{}|{wall:.2}|{fitted}", p.name), front, back))
+                    }
                     Err(e) => {
                         let _ = tx.send(Err(e));
                         return;
@@ -166,7 +173,13 @@ impl App {
                 self.push_undo();
                 let Some(m) = self.model.as_mut() else { return };
                 let mut done = Vec::new();
-                for (name, front, back) in list {
+                for (tag, front, back) in list {
+                    // "name|wall|pins" from the shell thread
+                    let mut it = tag.split('|');
+                    let name = it.next().unwrap_or_default().to_string();
+                    let wall: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                    let pins: usize = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let detail = format!("{name} ({wall:.1} mm wall, {pins} alignment pin{})", if pins == 1 { "" } else { "s" });
                     let Some(i) = m.parts.iter().position(|p| p.name == name) else { continue };
                     let old = m.parts[i].clone();
                     let keep = |mut p: crate::mesh::Part, n: String| {
@@ -193,11 +206,11 @@ impl App {
                             m.parts[i] = h;
                         }
                     }
-                    done.push(name);
+                    done.push(detail);
                 }
                 self.clam.chosen.clear();
                 self.manifold = self.model.as_ref().map(|m| m.manifold_report());
-                self.good(format!("🐚 {} done in {secs:.1} s: front & back shells{}", done.join(", "), if self.clam.hollow { format!(", hollow with a {:.1} mm wall", self.wall_mm) } else { String::new() }));
+                self.good(format!("🐚 {} done in {secs:.1} s: front & back shells{}", done.join(", "), if self.clam.hollow { " (hollow)" } else { "" }));
             }
         }
     }
@@ -371,7 +384,16 @@ fn inside_distance(part: &crate::mesh::Part, cell: f32) -> ([f32; 3], f32, [usiz
 /// if `split_z` is given, split it front / back there. Built-in (Manifold kernel), no Blender.
 /// Returns the pieces: (front, back) when split, else (hollowed part, None).
 #[cfg(feature = "manifold")]
+#[allow(dead_code)]
 pub fn hollow_and_split(part: &crate::mesh::Part, wall: f32, hollow: bool, split_z: Option<f32>) -> Result<(crate::mesh::Part, Option<crate::mesh::Part>), String> {
+    hollow_split_pinned(part, wall, hollow, split_z, None).map(|r| (r.0, r.1))
+}
+
+/// [`hollow_and_split`] plus alignment pins on the mating rim: `pins` = (how many, pin Ø, height).
+/// Pins (45° tips) go on the back shell, sockets (+0.10 mm on Ø, chamfered mouth) in the front;
+/// rim spots narrower than 2.8 mm are skipped. Returns the pieces and how many pins fitted.
+#[cfg(feature = "manifold")]
+pub fn hollow_split_pinned(part: &crate::mesh::Part, wall: f32, hollow: bool, split_z: Option<f32>, pins: Option<(usize, f32, f32)>) -> Result<(crate::mesh::Part, Option<crate::mesh::Part>, usize), String> {
     use manifold_csg::Manifold;
     let verts: Vec<f32> = part.positions.iter().flat_map(|v| [v[0], v[1], v[2]]).collect();
     let tris: Vec<u32> = part.tris.iter().flat_map(|t| *t).collect();
@@ -379,13 +401,56 @@ pub fn hollow_and_split(part: &crate::mesh::Part, wall: f32, hollow: bool, split
     if solid.is_empty() {
         return Err(format!("the {} isn't a closed solid", part.name));
     }
-    if hollow {
-        let (lo, hi) = part.bounds();
-        let size = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]);
-        let cell = (size / 140.0).clamp(0.3, 0.8);
+    let (lo, hi) = part.bounds();
+    let size = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]);
+    let cell = (size / 140.0).clamp(0.3, 0.8);
+    let field = if hollow || (pins.is_some() && split_z.is_some()) {
         let t = std::time::Instant::now();
-        let (o, c, dims, dist) = inside_distance(part, cell);
+        let f = inside_distance(part, cell);
         crate::app::time_log("hollow: distance field", t);
+        Some(f)
+    } else {
+        None
+    };
+    // alignment pin spots on the seam plane: solid rim at least 2.8 mm wide round the pin
+    let mut pin_spots: Vec<[f32; 2]> = Vec::new();
+    if let (Some((n, pin_d, _)), Some(z), Some((o, c, dims, dist))) = (pins, split_z, field.as_ref()) {
+        let need = (pin_d * 0.5 + 0.7).max(1.4);
+        let at = |x: f32, y: f32| -> f32 {
+            let g = [((x - o[0]) / c).round(), ((y - o[1]) / c).round(), ((z - o[2]) / c).round()];
+            if g.iter().zip(dims.iter()).any(|(v, d)| *v < 0.0 || *v >= *d as f32) {
+                return 0.0;
+            }
+            dist[((g[0] as usize) * dims[1] + g[1] as usize) * dims[2] + g[2] as usize]
+        };
+        let mut cand = Vec::new();
+        let mut y = lo[1];
+        while y <= hi[1] {
+            let mut x = lo[0];
+            while x <= hi[0] {
+                let d = at(x, y);
+                // inside the solid, at least `need` from the skin, and (hollow) at least `need` from the cavity
+                if d >= need && (!hollow || d <= wall - need) {
+                    cand.push(([x, y], d));
+                }
+                x += *c;
+            }
+            y += *c;
+        }
+        // spread them out: farthest-point picking, starting at the thickest spot
+        if let Some(first) = cand.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+            pin_spots.push(first.0);
+            while pin_spots.len() < n {
+                let next = cand.iter().map(|(p, _)| (*p, pin_spots.iter().map(|q| (p[0] - q[0]).hypot(p[1] - q[1])).fold(f32::MAX, f32::min))).max_by(|a, b| a.1.total_cmp(&b.1));
+                match next {
+                    Some((p, d)) if d > 4.0 * need => pin_spots.push(p),
+                    _ => break,
+                }
+            }
+        }
+    }
+    if hollow {
+        let (o, c, dims, dist) = field.clone().unwrap_or_else(|| inside_distance(part, cell));
         let inside_cells = dist.iter().filter(|d| **d > 0.0).count();
         let deep = dist.iter().cloned().fold(0.0f32, f32::max);
         let sample = move |x: f64, y: f64, z: f64| -> f64 {
@@ -428,13 +493,34 @@ pub fn hollow_and_split(part: &crate::mesh::Part, wall: f32, hollow: bool, split
     };
     match split_z {
         Some(z) => {
-            let (front, back) = solid.split_by_plane([0.0, 0.0, 1.0], z as f64);
+            let (mut front, mut back) = solid.split_by_plane([0.0, 0.0, 1.0], z as f64);
             if front.is_empty() || back.is_empty() {
                 return Err(format!("the seam doesn't cross the {}", part.name));
             }
-            Ok((to_part(&front, &format!("{} Front", part.name)), Some(to_part(&back, &format!("{} Back", part.name)))))
+            // alignment pins: on the back shell, pointing forward; sockets in the front shell
+            let mut fitted = 0;
+            if let Some((_, pin_d, pin_h)) = pins {
+                let r = pin_d * 0.5;
+                let ch = (r * 0.4).min(0.4);
+                for p in &pin_spots {
+                    let pin = Manifold::cylinder((pin_h - ch + 1.0) as f64, r as f64, r as f64, 32, false)
+                        .translate(p[0] as f64, p[1] as f64, (z - 1.0) as f64)
+                        .union(&Manifold::cylinder(ch as f64, r as f64, (r - ch).max(0.1) as f64, 32, false).translate(p[0] as f64, p[1] as f64, (z + pin_h - ch) as f64));
+                    let sock = Manifold::cylinder((pin_h + 0.2) as f64, (r + 0.05) as f64, (r + 0.05) as f64, 32, false)
+                        .translate(p[0] as f64, p[1] as f64, z as f64 - 0.01)
+                        .union(&Manifold::cylinder(0.3, (r + 0.35) as f64, (r + 0.05) as f64, 32, false).translate(p[0] as f64, p[1] as f64, z as f64 - 0.01));
+                    let nb = back.union(&pin);
+                    let nf = front.difference(&sock);
+                    if !nb.is_empty() && !nf.is_empty() {
+                        back = nb;
+                        front = nf;
+                        fitted += 1;
+                    }
+                }
+            }
+            Ok((to_part(&front, &format!("{} Front", part.name)), Some(to_part(&back, &format!("{} Back", part.name))), fitted))
         }
-        None => Ok((to_part(&solid, &part.name), None)),
+        None => Ok((to_part(&solid, &part.name), None, 0)),
     }
 }
 

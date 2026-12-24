@@ -2026,6 +2026,10 @@ def build_barbell(group, by_name, pelvis_name):
 ROM_STEP_DEG = 10.0     # how finely the swing is checked
 ROM_EASE_DEG = 1.25     # half the spacing of the relief cuts (cuts every 2.5 deg)
 ROM_MAX_SHAVE = 0.25    # one relief cut may remove at most this share of the parent part's volume
+ROM_JOINT_BUDGET_S = 120.0   # relief carving on one joint stops after this long (the range is still verified)
+ROM_TOTAL_BUDGET_S = 600.0   # and the whole range-of-motion step never carves for longer than this
+ROM_EXACT_MAX_FACES = 150000  # above this the Exact solver can take many minutes per cut: never fall back to it
+ROM_DEADLINE = [None]        # set by run_joints: the moment the whole ROM step must stop carving
 
 
 def rotation_about(pivot, axis, deg):
@@ -2165,6 +2169,19 @@ def relieve_rom(info):
     check_r = zone * 1.6
     import time as _t
     t0 = _t.time()
+    deadline = t0 + ROM_JOINT_BUDGET_S
+    if ROM_DEADLINE[0] is not None:
+        deadline = min(deadline, ROM_DEADLINE[0])
+    timed_out = [False]
+    unclosed = []
+
+    def out_of_time():
+        if _t.time() > deadline:
+            if not timed_out[0]:
+                log("ROM", label, "time limit reached after", round(_t.time() - t0, 1), "s - relief carving stops here")
+            timed_out[0] = True
+        return timed_out[0]
+
     log("ROM", label, "limb end tris", len(end_mesh[1]), "zone", round(zone, 2), "checking against", [o.name for o in obstacles])
 
     def state(ob):
@@ -2202,7 +2219,11 @@ def relieve_rom(info):
         end of the range: contact found after a first relief means the limb was buried deeper there."""
         cuts = retried = skipped = 0
         vol_start = part_volume(ob)
+        # the Exact solver is minutes per cut on a dense part: only small parts may fall back to it
+        exact_ok = len(ob.data.polygons) <= ROM_EXACT_MAX_FACES
         for chain, rng in info["sweeps"]:
+            if out_of_time():
+                break
             hit = [ang for ch, ang in colliding if ch is chain]
             if not hit:
                 continue
@@ -2217,6 +2238,8 @@ def relieve_rom(info):
                 angs = [s0 + (s1 - s0) * k / n for k in range(n + 1)]
                 ghosts = {}
                 for ang in angs:
+                    if out_of_time():
+                        break
                     ghost = bpy.data.objects.new("ac_swept", fat.data.copy())
                     bpy.context.scene.collection.objects.link(ghost)
                     ghost.data.transform(chain_matrix(chain, ang))
@@ -2230,7 +2253,13 @@ def relieve_rom(info):
                         return (not ob.data.polygons) or v < vol0 * (1.0 - ROM_MAX_SHAVE) or v < vol_start * 0.5 or not fast_watertight(ob)
 
                     boolean(ob, ghost, 'DIFFERENCE')
-                    if bad_result():
+                    if bad_result() and not exact_ok:
+                        # too dense for the Exact solver: put the part back and skip this angle
+                        old = ob.data
+                        ob.data = keep.copy()
+                        bpy.data.meshes.remove(old)
+                        skipped += 1
+                    elif bad_result():
                         # the fast solver went wrong here: redo it with the exact solver, keep it only if sane
                         old = ob.data
                         ob.data = keep.copy()
@@ -2246,9 +2275,11 @@ def relieve_rom(info):
                     cuts += 1
                 # one check for the whole stretch (not after every cut): any angle the fast solver left
                 # touching is cut again with the exact solver
-                am, atr = state(ob)
+                am, atr = state(ob) if exact_ok and not out_of_time() else (None, None)
                 if atr:
-                    for ang in [x for x in angs if contacts(am, atr, end_mesh, chain_matrix(chain, x))]:
+                    for ang in [x for x in angs if x in ghosts and contacts(am, atr, end_mesh, chain_matrix(chain, x))]:
+                        if out_of_time():
+                            break
                         keep = ob.data.copy()
                         vol0 = part_volume(ob)
                         boolean(ob, ghosts[ang], 'DIFFERENCE', solver='EXACT')
@@ -2269,7 +2300,30 @@ def relieve_rom(info):
     first, total_cuts, also, passes = [], 0, [], 0
     for ob in obstacles:
         ob_cuts = 0
+        if out_of_time():
+            break
+        if not fast_watertight(ob):
+            # the fast solver refuses an open part, and the slow fallback can hang for hours on a dense one:
+            # close it first, and leave it un-relieved if it still won't close
+            keep = ob.data.copy()
+            try:
+                repair_small(ob)
+                if not fast_watertight(ob):
+                    remanifold(ob)
+            except Exception:
+                traceback.print_exc()
+            if not fast_watertight(ob) or not ob.data.polygons:
+                old = ob.data
+                ob.data = keep
+                bpy.data.meshes.remove(old)
+                unclosed.append(ob.name)
+                log("ROM", label, "skipped relief on", ob.name, "- the part is not a closed mesh")
+                continue
+            bpy.data.meshes.remove(keep)
+            log("ROM", label, "closed", ob.name, "before relief carving")
         for pass_ in range(3):
+            if out_of_time():
+                break
             col = collisions(ob)
             if ob is a and pass_ == 0:
                 first = col
@@ -2288,7 +2342,7 @@ def relieve_rom(info):
     # never past the material's largest gap
     eased = 0.0
     widen = info.get("widen")
-    if widen and collisions(a):
+    if widen and a.name not in unclosed and not out_of_time() and collisions(a):
         c0, cmax = float(info.get("clearance", 0.2)), float(info.get("clearance_max", 0.3))
         while c0 + eased + 0.05 <= cmax + 1e-6:
             eased += 0.05
@@ -2317,13 +2371,14 @@ def relieve_rom(info):
         lo = max([x for x in bad if x < 0] or [min(rng) - ROM_STEP_DEG]) + ROM_STEP_DEG
         hi = min([x for x in bad if x > 0] or [max(rng) + ROM_STEP_DEG]) - ROM_STEP_DEG
         free.append([round(max(lo, min(rng)), 1), round(min(hi, max(rng)), 1)])
-    stops = add_hard_stops(info, a, b, fat, end_mesh, state, centre, zone) if info.get("hard_stop") else []
+    stops = add_hard_stops(info, a, b, fat, end_mesh, state, centre, zone) if info.get("hard_stop") and not out_of_time() else []
     cleanup(end)
     cleanup(fat)
     shaved = round(100.0 * (1.0 - part_volume(a) / max(vol_before, 1e-9)), 2)
     return {"label": label, "relieved_angles": [round(x[1], 1) for x in first], "relief_cuts": total_cuts, "passes": passes,
             "also_relieved": also, "clevis_eased_mm": round(eased, 2), "shaved_pct": shaved,
-            "remaining_collisions": remaining, "free_range": free, "zone_mm": round(zone, 2), "stops": stops}
+            "remaining_collisions": remaining, "free_range": free, "zone_mm": round(zone, 2), "stops": stops,
+            "timed_out": timed_out[0], "unclosed": unclosed, "seconds": round(_t.time() - t0, 1)}
 
 
 STOP_PAST_DEG = 10.0    # a stop must catch the limb within this many degrees past its range
@@ -2471,6 +2526,8 @@ def run_joints(joints, prep_voxel=0.0):
         q = Vector([min(max(centre[k], lo[k]), hi[k]) for k in range(3)])
         return (q - Vector(centre)).length <= radius
 
+    import time as _t
+    ROM_DEADLINE[0] = _t.time() + ROM_TOTAL_BUDGET_S
     for rep in reports:
         infos = rep.pop("_rom", None)
         if not infos:
@@ -2572,6 +2629,12 @@ def op_joints(job):
                 "%s free %s" % (x["label"], " / ".join("%+.0f..%+.0f°" % tuple(f) for f in x["free_range"])) for x in stuck[:3]))
         else:
             msg += ", all swing freely"
+        late = [x["label"] for x in roms if x.get("timed_out")]
+        if late:
+            msg += "; relief carving hit its time limit on %s (very dense mesh - a coarser Remesh & repair in Sculpt & Fix makes it faster)" % ", ".join(late[:4])
+        leaky = sorted({n.replace("_", " ") for x in roms for n in x.get("unclosed", [])})
+        if leaky:
+            msg += "; no relief cut on %s (not a closed mesh - run Make watertight in Sculpt & Fix first)" % ", ".join(leaky[:4])
     pins = [x for r in reports for x in r.get("pins", [])]
     if pins:
         rods = [x for x in pins if x["source"] != "printed"]
