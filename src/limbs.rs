@@ -85,10 +85,6 @@ impl Asm {
     pub fn is_arm(self) -> bool {
         matches!(self, Asm::LeftArm | Asm::RightArm)
     }
-    /// Index among the four limbs (Combine page), None for the core.
-    pub fn limb_index(self) -> Option<usize> {
-        Asm::LIMBS.iter().position(|a| *a == self)
-    }
 }
 
 /// Where on an assembly a joint goes.
@@ -166,14 +162,6 @@ impl Spot {
     }
 }
 
-/// The spots each page offers, in body order.
-pub fn spots_for(a: Asm) -> &'static [Spot] {
-    match a {
-        Asm::Core => &[Spot::Neck, Spot::Waist],
-        Asm::LeftArm | Asm::RightArm => &[Spot::Shoulder, Spot::Bicep, Spot::Elbow, Spot::Wrist],
-        Asm::LeftLeg | Asm::RightLeg => &[Spot::Hip, Spot::Knee, Spot::Ankle],
-    }
-}
 
 // ------------------------------------------------------------------ the joint palette
 
@@ -901,10 +889,6 @@ impl Bvh {
         ni
     }
 
-    pub fn len(&self) -> usize {
-        self.tris.len()
-    }
-
     /// Every hit along the ray, nearest first: (distance, part index). `out` is reused (no
     /// allocation once it has grown).
     pub fn hits(&self, o: V3, d: V3, out: &mut Vec<(f32, usize)>) {
@@ -1355,6 +1339,8 @@ pub struct JointJob {
     pub clear: Clear,
     pub cap: (f32, f32),
     pub chin_y: f32,
+    /// (parent, child) segments already cut apart at this spot: the joint goes between them
+    pub pair: Option<(String, String)>,
 }
 
 /// A committed joint (for the Combine page, the mirror button and the report).
@@ -1371,6 +1357,8 @@ pub struct JointRec {
 
 pub struct ApplyOut {
     pub model: Model,
+    /// new part names and their assembly (the windows keep every part of their own)
+    #[cfg_attr(not(test), allow(dead_code))]
     pub assign: Vec<(String, Asm)>,
     pub rec: JointRec,
     pub note: String,
@@ -1415,7 +1403,14 @@ pub fn apply_joint(model: &Model, assign: &HashMap<String, Asm>, job: &JointJob)
     let card = card(job.card).ok_or("unknown joint card")?;
     let spot = card.spot;
     let jname = format!("{}{}", spot.label(), job.asm.suffix());
-    let (pi, ci, split) = pick_parts(model, assign, job.asm, spot, job.pivot).ok_or_else(|| format!("{jname}: no piece of {} found - run Cut Whole Limbs first", job.asm.label()))?;
+    // two segments already cut apart at this spot are used as they are (no second slice)
+    let (pi, ci, split) = match &job.pair {
+        Some((pn, cn)) => match (model.parts.iter().position(|p| &p.name == pn), model.parts.iter().position(|p| &p.name == cn)) {
+            (Some(a), Some(b)) => (a, b, false),
+            _ => return Err(format!("{jname}: the segments {pn} / {cn} aren't there any more - cut again or place the joint anew")),
+        },
+        None => pick_parts(model, assign, job.asm, spot, job.pivot).ok_or_else(|| format!("{jname}: no piece of {} found - split the figure first", job.asm.label()))?,
+    };
     // Head Protection Lock: nothing is placed or cut above the chin
     if job.asm == Asm::Core && spot != Spot::Neck && job.pivot[1] > job.chin_y {
         return Err(format!("{jname}: Head Protection Lock - the joint sits above the chin line ({:.1} mm)", job.chin_y));
@@ -1432,50 +1427,10 @@ pub fn apply_joint(model: &Model, assign: &HashMap<String, Asm>, job: &JointJob)
         return Err(format!("{jname}: the joint isn't on {} - click the part to place it there", model.parts[pi].name));
     }
     let (parent_i, child_i) = if split {
-        let piece = &model.parts[pi];
-        if is_head(&piece.name) {
-            return Err(format!("{jname}: Head Protection Lock - the head is never split"));
-        }
-        let solid = solid_of(piece).ok_or_else(|| format!("{jname}: {} has holes that couldn't be repaired", piece.name))?;
-        let z = normalize(job.axis);
-        let (a, b) = solid.split_by_plane([z[0] as f64, z[1] as f64, z[2] as f64], dot(z, job.pivot) as f64);
-        if a.is_empty() || b.is_empty() {
-            return Err(format!("{jname}: the joint plane doesn't cross {} - move the joint onto the part", piece.name));
-        }
-        let (plus, minus) = if plus_side(&a, job.pivot, z) >= plus_side(&b, job.pivot, z) { (a, b) } else { (b, a) };
-        // the child is the piece on the far side touching the joint (with whatever touches it, such
-        // as a hand resting on the forearm); stray bits go back to the parent
-        let mut pieces = plus.decompose();
-        let best = nearest_piece(&pieces, job.pivot).ok_or("split failed")?;
-        let first = pieces.remove(best);
-        let (child_m, pieces) = gather_touching(first, pieces);
-        let mut rest = vec![minus];
-        rest.extend(pieces);
-        let parent_m = M::batch_union(&rest);
-        let mut parent = part_of(&parent_m, piece, &piece.name);
-        parent.pose = piece.pose;
-        let mut base = format!("{}{}", spot.child_label(), job.asm.suffix());
-        let mut k = 2;
-        while m.parts.iter().any(|p| p.name == base) {
-            base = format!("{}{} {k}", spot.child_label(), job.asm.suffix());
-            k += 1;
-        }
-        let mut child = part_of(&child_m, piece, &base);
-        let tint = |c: u8| c.saturating_add(28);
-        child.color = [tint(piece.color[0]), tint(piece.color[1]), piece.color[2]];
-        child.pivot = job.pivot;
-        child.parent = Some(pi);
-        let new_i = m.parts.len();
-        // parts hanging off the split piece on the child's side now hang off the child
-        for p in m.parts.iter_mut() {
-            if p.parent == Some(pi) && dot(sub(p.pivot, job.pivot), z) > 0.0 {
-                p.parent = Some(new_i);
-            }
-        }
-        m.parts[pi] = parent;
-        new_assign.push((child.name.clone(), job.asm));
-        m.parts.push(child);
-        (pi, new_i)
+        let child = format!("{}{}", cut_child_label(model, spot), job.asm.suffix());
+        let ci = split_piece(&mut m, pi, job.pivot, job.axis, &child, None).map_err(|e| format!("{jname}: {e}"))?;
+        new_assign.push((m.parts[ci].name.clone(), job.asm));
+        (pi, ci)
     } else {
         (pi, ci)
     };
@@ -1588,6 +1543,146 @@ pub fn apply_joint(model: &Model, assign: &HashMap<String, Asm>, job: &JointJob)
 #[cfg(not(feature = "manifold"))]
 pub fn apply_joint(_model: &Model, _assign: &HashMap<String, Asm>, _job: &JointJob) -> Result<ApplyOut, String> {
     Err("Apply Boolean Cut needs the Manifold kernel (build with the default features).".into())
+}
+
+/// The name of the piece that comes off at a cut spot ("Neck" when the head is already its own
+/// piece, so the head itself is never what gets cut).
+pub fn cut_child_label(model: &Model, spot: Spot) -> &'static str {
+    if spot == Spot::Neck && model.parts.iter().any(|p| is_head(&p.name)) {
+        "Neck"
+    } else {
+        spot.child_label()
+    }
+}
+
+/// Split part `pi` with a capped, watertight plane cut. The piece on the `axis` side touching the
+/// pivot (plus whatever touches it) becomes a new part called `child`; the rest stays as part `pi`
+/// (renamed to `parent_name` if given). Returns the new part's index.
+#[cfg(feature = "manifold")]
+fn split_piece(m: &mut Model, pi: usize, pivot: V3, axis: V3, child: &str, parent_name: Option<&str>) -> Result<usize, String> {
+    let piece = m.parts[pi].clone();
+    if is_head(&piece.name) {
+        return Err("Head Protection Lock - the head is never split".into());
+    }
+    let solid = solid_of(&piece).ok_or_else(|| format!("{} has holes that couldn't be repaired", piece.name))?;
+    let z = normalize(axis);
+    let (a, b) = solid.split_by_plane([z[0] as f64, z[1] as f64, z[2] as f64], dot(z, pivot) as f64);
+    if a.is_empty() || b.is_empty() {
+        return Err(format!("the plane doesn't cross {} - move it onto the part", piece.name));
+    }
+    let (plus, minus) = if plus_side(&a, pivot, z) >= plus_side(&b, pivot, z) { (a, b) } else { (b, a) };
+    let mut pieces = plus.decompose();
+    let best = nearest_piece(&pieces, pivot).ok_or("split failed")?;
+    let first = pieces.remove(best);
+    let (child_m, pieces) = gather_touching(first, pieces);
+    let mut rest = vec![minus];
+    rest.extend(pieces);
+    let parent_m = M::batch_union(&rest);
+    let mut parent = part_of(&parent_m, &piece, parent_name.unwrap_or(&piece.name));
+    parent.pose = piece.pose;
+    let mut name = child.to_string();
+    let mut k = 2;
+    while m.parts.iter().any(|p| p.name == name) {
+        name = format!("{child} {k}");
+        k += 1;
+    }
+    let mut c = part_of(&child_m, &piece, &name);
+    let tint = |v: u8| v.saturating_add(28);
+    c.color = [tint(piece.color[0]), tint(piece.color[1]), piece.color[2]];
+    c.pivot = pivot;
+    c.parent = Some(pi);
+    for p in [&parent, &c] {
+        let r = Model { name: String::new(), parts: vec![p.clone()] }.manifold_report();
+        if p.tris.is_empty() || !r.is_watertight() {
+            return Err(format!("{} came out of the cut not watertight ({})", p.name, r.summary()));
+        }
+    }
+    let new_i = m.parts.len();
+    for p in m.parts.iter_mut() {
+        if p.parent == Some(pi) && dot(sub(p.pivot, pivot), z) > 0.0 {
+            p.parent = Some(new_i);
+        }
+    }
+    m.parts[pi] = parent;
+    m.parts.push(c);
+    Ok(new_i)
+}
+
+/// A finished segment cut: (new model, new part names, note, parent name, child name).
+pub type CutOut = (Model, Vec<(String, Asm)>, String, String, String);
+
+/// Cut an assembly into segments at a spot (elbow, wrist, knee, neck below the chin, waist...):
+/// a plain capped plane cut, no hardware. The whole-limb piece is renamed after its top segment
+/// (Upper Arm / Thigh) the first time it is cut.
+#[cfg(feature = "manifold")]
+pub fn plane_cut(model: &Model, assign: &HashMap<String, Asm>, asm: Asm, spot: Spot, pivot: V3, axis: V3) -> Result<CutOut, String> {
+    let label = format!("{} cut{}", spot.label(), asm.suffix());
+    if spot.on_seam() {
+        return Err(format!("{label}: the shoulder / hip was already cut when the figure was split"));
+    }
+    let chin = chin_y(model);
+    if asm == Asm::Core && pivot[1] > chin {
+        return Err(format!("{label}: Head Protection Lock - the cut must stay below the chin line ({chin:.1} mm)"));
+    }
+    let (pi, _, _) = pick_parts(model, assign, asm, spot, pivot).ok_or_else(|| format!("{label}: no piece to cut"))?;
+    let pi = if spot == Spot::Neck {
+        // the neck cut goes through the torso piece under a separate head
+        let body: Vec<usize> = (0..model.parts.len()).filter(|&i| assign.get(&model.parts[i].name) == Some(&asm) && !is_head(&model.parts[i].name) && !model.parts[i].name.starts_with("HW ")).collect();
+        body.into_iter().min_by(|&a, &b| min_dist(&model.parts[a].positions, pivot).partial_cmp(&min_dist(&model.parts[b].positions, pivot)).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(pi)
+    } else {
+        pi
+    };
+    if min_dist(&model.parts[pi].positions, pivot) > 25.0 && section(&[&model.parts[pi]], pivot, axis, 25.0).is_none() {
+        return Err(format!("{label}: the cut plane isn't on {} - click the part to place it", model.parts[pi].name));
+    }
+    let old = model.parts[pi].name.clone();
+    let rename = if old == asm.piece() {
+        match asm {
+            Asm::LeftArm | Asm::RightArm => Some(format!("Upper Arm{}", asm.suffix())),
+            Asm::LeftLeg | Asm::RightLeg => Some(format!("Thigh{}", asm.suffix())),
+            Asm::Core if spot == Spot::Waist => Some("Torso".to_string()),
+            Asm::Core => None,
+        }
+    } else {
+        None
+    };
+    let mut m = model.clone();
+    let child = format!("{}{}", cut_child_label(model, spot), asm.suffix());
+    let tris = model.parts[pi].tris.len();
+    let ci = split_piece(&mut m, pi, pivot, axis, &child, rename.as_deref()).map_err(|e| format!("{label}: {e}"))?;
+    let (pn, cn) = (m.parts[pi].name.clone(), m.parts[ci].name.clone());
+    if (volume(&m.parts[pi]) + volume(&m.parts[ci]) - volume(&model.parts[pi])).abs() > volume(&model.parts[pi]).abs() * 0.01 + 1.0 {
+        return Err(format!("{label}: the two halves don't add up to the piece - nothing was changed"));
+    }
+    let note = format!("{label}: {old} ({tris} tris) -> {pn} ({} tris) + {cn} ({} tris), both watertight", m.parts[pi].tris.len(), m.parts[ci].tris.len());
+    let mut assign_new = vec![(cn.clone(), asm)];
+    if pn != old {
+        assign_new.push((pn.clone(), asm));
+    }
+    Ok((m, assign_new, note, pn, cn))
+}
+
+#[cfg(not(feature = "manifold"))]
+pub fn plane_cut(_model: &Model, _assign: &HashMap<String, Asm>, _asm: Asm, _spot: Spot, _pivot: V3, _axis: V3) -> Result<CutOut, String> {
+    Err("Cutting needs the Manifold kernel (build with the default features).".into())
+}
+
+/// The segment cuts each window offers, top to bottom.
+pub fn cut_spots(a: Asm) -> &'static [Spot] {
+    match a {
+        Asm::Core => &[Spot::Neck, Spot::Waist],
+        Asm::LeftArm | Asm::RightArm => &[Spot::Elbow, Spot::Wrist, Spot::Bicep],
+        Asm::LeftLeg | Asm::RightLeg => &[Spot::Knee, Spot::Ankle],
+    }
+}
+
+/// The joint spots each window offers (seam joints join the limb to the core window's piece).
+pub fn joint_spots(a: Asm) -> &'static [Spot] {
+    match a {
+        Asm::Core => &[Spot::Neck, Spot::Waist],
+        Asm::LeftArm | Asm::RightArm => &[Spot::Shoulder, Spot::Bicep, Spot::Elbow, Spot::Wrist],
+        Asm::LeftLeg | Asm::RightLeg => &[Spot::Hip, Spot::Knee, Spot::Ankle],
+    }
 }
 
 /// The same joint on the other side of the body, mirrored about the mid-line `mid_x`.
@@ -1740,7 +1835,7 @@ mod tests {
         for (asm, id) in [(Asm::LeftArm, "elbow_silurian"), (Asm::LeftArm, "wrist_swivel"), (Asm::LeftArm, "sh_slotted_ball"), (Asm::LeftLeg, "knee_3stage"), (Asm::LeftLeg, "hip_clevis"), (Asm::Core, "neck_collar")] {
             let c = card(id).unwrap();
             let (pivot, axis, r) = auto_place(&model, &assign, &s1.seams, asm, c.spot).unwrap_or_else(|| panic!("{id} auto place"));
-            let job = JointJob { asm, card: id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: c.radial, ..Clear::default() }, cap: (1.1, 0.4), chin_y: chin_y(&model) };
+            let job = JointJob { asm, card: id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: c.radial, ..Clear::default() }, cap: (1.1, 0.4), chin_y: chin_y(&model), pair: None };
             let before = model.tri_count();
             let out = apply_joint(&model, &assign, &job).unwrap_or_else(|e| panic!("{id}: {e}"));
             assert_ne!(out.model.tri_count(), before, "{id} changed the triangles");
@@ -1758,10 +1853,46 @@ mod tests {
 
     #[cfg(feature = "manifold")]
     #[test]
+    fn segments_cut_then_jointed_between_them() {
+        let s1 = stage1(&test_figure(), None).unwrap();
+        // the left arm alone, as its own window holds it
+        let mut model = Model { name: "Left Arm".into(), parts: s1.model.parts.iter().filter(|p| s1.assign.get(&p.name) == Some(&Asm::LeftArm)).cloned().collect() };
+        let mut assign: HashMap<String, Asm> = model.parts.iter().map(|p| (p.name.clone(), Asm::LeftArm)).collect();
+        let mut cuts = Vec::new();
+        for spot in [Spot::Elbow, Spot::Wrist] {
+            let (pivot, axis, _) = auto_place(&model, &assign, &s1.seams, Asm::LeftArm, spot).unwrap();
+            let (m, a, note, pn, cn) = plane_cut(&model, &assign, Asm::LeftArm, spot, pivot, axis).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(m.parts.len(), model.parts.len() + 1, "{note}");
+            for (n, x) in a {
+                assign.insert(n, x);
+            }
+            cuts.push((spot, pivot, axis, pn, cn));
+            model = m;
+        }
+        let names: Vec<&str> = model.parts.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"Upper Arm L") && names.contains(&"Forearm L") && names.contains(&"Hand L"), "{names:?}");
+        for p in &model.parts {
+            assert!(wt(p), "{} watertight", p.name);
+        }
+        // the elbow joint goes between the two segments already cut (no new piece)
+        let (_, pivot, axis, pn, cn) = cuts[0].clone();
+        let c = card("elbow_silurian").unwrap();
+        let job = JointJob { asm: Asm::LeftArm, card: c.id, pivot, axis, rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 200.0, pair: Some((pn, cn)) };
+        let out = apply_joint(&model, &assign, &job).unwrap_or_else(|e| panic!("{e}"));
+        let segs = out.model.parts.iter().filter(|p| !p.name.starts_with("HW ")).count();
+        assert_eq!(segs, 3, "no extra slice");
+        assert!(out.model.parts.iter().any(|p| p.name.starts_with("HW ")), "hub made");
+        for p in &out.model.parts {
+            assert!(wt(p), "{} watertight", p.name);
+        }
+    }
+
+    #[cfg(feature = "manifold")]
+    #[test]
     fn a_cut_that_misses_is_refused_not_reported() {
         let m = test_figure();
         let s1 = stage1(&m, None).unwrap();
-        let job = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [80.0, 80.0, 0.0], axis: [0.0, -1.0, 0.0], rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0 };
+        let job = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [80.0, 80.0, 0.0], axis: [0.0, -1.0, 0.0], rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0, pair: None };
         assert!(apply_joint(&s1.model, &s1.assign, &job).is_err());
     }
 
@@ -1782,7 +1913,7 @@ mod tests {
 
     #[test]
     fn mirrored_joint_swaps_side() {
-        let j = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [22.0, 84.0, 0.0], axis: [0.1, -1.0, 0.0], rot: [5.0, 10.0, 15.0], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0 };
+        let j = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [22.0, 84.0, 0.0], axis: [0.1, -1.0, 0.0], rot: [5.0, 10.0, 15.0], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0, pair: None };
         let k = mirror_about(&j, 0.0).unwrap();
         assert_eq!(k.asm, Asm::RightArm);
         assert_eq!(k.pivot[0], -22.0);

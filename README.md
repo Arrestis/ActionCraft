@@ -15,6 +15,19 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
 
+### What's new in 0.25.0 — separate body-part windows: Split → Work → Combine
+ActionCraft now runs as a strict, visible **3-step pipeline**:
+1. **Import & Split Figure** — load a full figure STL / OBJ, then click **Split Figure into Body Parts**. The figure is cut and capped into **5 independent, watertight parts**, and a separate window opens for each one:
+   - Core (torso + head + hips; the head is read-only and never sliced)
+   - Left Arm and Right Arm (each with its hand)
+   - Left Leg and Right Leg (each with its foot)
+2. **Body-Part Windows** — every part has its own movable, resizable `egui` window showing **only that part**. Each window keeps its own mesh, cuts, joints, undo stack, hover BVH and GPU view. Each view resets depth inside its own rectangle, so a window's figure is never hidden behind the main view. Use **Tile windows** to lay them out side by side. Every window has two steps:
+   - **A. Separate Limb Segments.** Cut an arm into Upper Arm / Forearm / Hand (elbow, wrist, optional bicep), a leg into Thigh / Shin / Foot (knee, ankle), or the core at the neck below the chin and at the waist / pelvis (plus Torso_Front / Torso_Back). **Apply Cut** replaces the window's mesh at once and shows the new triangle count and segment list.
+   - **B. Add Joints.** The large 140 × 140 joint cards, smooth 4×4-only dragging with the pointer held by the joint, and clearance sliders (radial, axial cheek, centre pin, relief bevel). **Apply Joint Boolean** runs the Manifold union / subtraction and replaces the window's mesh. A joint on a spot you already cut goes **between those two segments** (no second slice). The result is accepted only if it is non-empty, watertight and its volume changed; otherwise a **red message** appears and nothing changes. Shoulder and hip sockets are cut into the Core window's piece. Undo restores both windows.
+3. **Combine & Export** — a window showing the core. **[ + ] Attach** each limb one at a time; it brings that window's actual cut and jointed mesh, already in its socket position. **Detach** brings that window back to the front. **Export All STLs** saves every part from every window, plus every separate hub, knee block and pin, and checks each is watertight.
+
+The older tools are still there as extra pages of each step: Sculpt & Fix, Cut Points, Classic Cut, Joint Map, Test & Export and Check Clearances. The main view and Test & Export always show the current meshes from all the windows.
+
 ### What's new in 0.24.0 — limb-first pages, Large Visual Joint Picker, smooth placement
 - **Fixed: "joint created" with nothing in the view.** A joint now counts only when every result is non-empty and watertight, and the parts' measured volume really changed (the socket removes material, the hardware adds it). Re-meshing alone doesn't count. If a Boolean misses or fails, a red badge names the joint and the part and **nothing is changed**. This applies to the new pages, the built-in joint builder and Blender's joint results. After every commit the GPU buffers and normals are rebuilt and the view repaints at once. The Scene list has an eye toggle and a triangle count on every part and on every separate hardware item (shown in gold, named `HW …`).
 - **4. Cut Whole Limbs (Stage 1).** One click makes **5 closed, watertight assemblies**: `Core_Assembly` (torso + head + hips), `Left_Arm` and `Right_Arm` (with their hands), and `Left_Leg` and `Right_Leg` (with their feet).

@@ -329,6 +329,7 @@ impl eframe::App for App {
                     self.subpage_bar(ui);
                     match self.tab {
                         Tab::Pics => {
+                            self.split_panel(ui);
                             self.step1_presets(ui);
                             self.tab_pics(ui)
                         }
@@ -339,7 +340,6 @@ impl eframe::App for App {
                         Tab::Check => self.tab_check(ui),
                         Tab::Test => self.tab_test(ui),
                         Tab::Limbs => self.tab_limbs(ui),
-                        Tab::Part(a) => self.tab_part(ui, a),
                         Tab::Combine => self.tab_combine(ui),
                     }
                 });
@@ -356,6 +356,8 @@ impl eframe::App for App {
             }
         });
 
+        // the body-part windows and Combine & Export float above the main view
+        self.limb_windows(ctx);
         self.brain_window(ctx);
         self.manual_window(ctx);
         self.reference_window(ctx);
@@ -843,19 +845,15 @@ impl App {
             let v0 = self.cam.view(rect);
             self.pose_view_drag(&v0, &resp);
         }
-        // direct sculpting works on the Sculpt step and on each isolated part page
-        let sculpting = matches!(self.tab, Tab::Sculpt | Tab::Part(_)) && self.brush_on && !posing;
+        let sculpting = self.tab == Tab::Sculpt && self.brush_on && !posing;
         // joints and cut planes: click to select, drag the gizmo handles (camera orbit is off while dragging one)
         // the draw tool owns the primary drag while it is on (pen / touch / mouse); Alt+drag still orbits
         let drawing = self.draw_cut_viewport(ui, &resp, rect) || (self.draw.active && !alt);
         let ghost_clicked = if drawing { false } else { self.xform_viewport(ui, &resp, rect, sculpting) };
-        // part pages: the joint ghost and its handles take the pointer (hover, drag, placing click)
-        // before the camera does, so orbit / pan never fight a placement drag
-        let limb_consumed = !alt && self.limb_viewport_input(ui, &resp, rect);
         // mouse navigation: right-drag orbits, middle-drag or Shift+right-drag pans, and a left-drag
         // on empty space does what the toolbar's Orbit / Pan toggle says (Alt+left-drag always orbits)
         let shift = ui.input(|i| i.modifiers.shift);
-        let left_nav = resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && !posing && self.xdrag.is_none() && !drawing && !limb_consumed;
+        let left_nav = resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && !posing && self.xdrag.is_none() && !drawing;
         let orbit = (left_nav && (self.mouse.nav == crate::mouse_ui::NavMode::Orbit || alt)) || (resp.dragged_by(egui::PointerButton::Secondary) && !shift);
         let pan = (left_nav && self.mouse.nav == crate::mouse_ui::NavMode::Pan && !alt)
             || resp.dragged_by(egui::PointerButton::Middle)
@@ -982,7 +980,7 @@ impl App {
             }
         }
         if let (Some(pos), Some(model)) = (hover, &self.model) {
-            if !drawing && !ball_click && !grabbing && !limb_consumed && (sculpting || (resp.clicked() && !ghost_clicked)) {
+            if !drawing && !ball_click && !grabbing && (sculpting || (resp.clicked() && !ghost_clicked)) {
                 let xfs = render::part_transforms(model, self.explode);
                 let (o, d) = view.ray(pos);
                 // rest pose: ray-cast the model directly (no copy, all cores) so brushes stay responsive on big meshes
@@ -1090,7 +1088,6 @@ impl App {
         self.draw_autoseg_overlay(&painter, &view);
         let t4 = tq.elapsed().as_millis();
         self.draw_cut_overlay(&painter, &view);
-        self.draw_limb_overlay(&painter, &view);
         let t5 = tq.elapsed().as_millis();
         if t5 > 100 {
             eprintln!("ActionCraft timing: viewport overlays slow (ms): joints {t1} preview {} handles {} autoseg {} cut {}", t2 - t1, t3 - t2, t4 - t3, t5 - t4);
@@ -1111,8 +1108,6 @@ impl App {
             "Draw on the model (mouse, pen or touch) · drag a node to refine · Enter apply · Esc clear · Alt+drag orbit"
         } else if sculpting {
             "Drag on the model to sculpt · right-drag orbit · middle / Shift+right-drag pan · scroll zoom"
-        } else if matches!(self.tab, Tab::Part(_)) {
-            "Click the part to place the joint · drag the ghost or an X/Y/Z arrow to move it (Shift = fine) · right-drag orbit · scroll zoom"
         } else {
             "Left-drag: orbit (or pan) · right-drag: orbit · middle / Shift+right-drag: pan · scroll: zoom · right-click: menu"
         };

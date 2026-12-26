@@ -197,7 +197,21 @@ pub fn init(rs: &egui_wgpu::RenderState) {
             cache: None,
         })
     };
+    // resets depth to "far" inside one view's rectangle (colour untouched), so a part window's
+    // figure is never hidden behind the main view's figure painted underneath it
+    let depth_clear = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("actioncraft-depth-clear"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_clear"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::Always, stencil: Default::default(), bias: Default::default() }),
+        multisample: wgpu::MultisampleState { count: MSAA, mask: !0, alpha_to_coverage_enabled: false },
+        fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_clear"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: rs.target_format, blend: None, write_mask: wgpu::ColorWrites::empty() })] }),
+        multiview: None,
+        cache: None,
+    });
     let res = Res {
+        depth_clear,
         opaque: make("actioncraft-opaque", "fs_tri", wgpu::PrimitiveTopology::TriangleList, true, wgpu::CompareFunction::Less),
         see_through: make("actioncraft-see-through", "fs_tri", wgpu::PrimitiveTopology::TriangleList, false, wgpu::CompareFunction::Always),
         lines: make("actioncraft-lines", "fs_line", wgpu::PrimitiveTopology::LineList, false, wgpu::CompareFunction::Always),
@@ -224,6 +238,7 @@ struct ViewBufs {
 }
 
 struct Res {
+    depth_clear: wgpu::RenderPipeline,
     opaque: wgpu::RenderPipeline,
     see_through: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
@@ -363,6 +378,8 @@ impl egui_wgpu::CallbackTrait for ViewCallback {
             eprintln!("[ActionCraft GPU] paint view {}: {} draws, {} meshes found, vp {:?}, viewport {}x{}", self.view_id, self.draws.len(), found, self.globals.vp, _info.viewport_in_pixels().width_px, _info.viewport_in_pixels().height_px);
         }
         pass.set_bind_group(0, &v.bind, &[]);
+        pass.set_pipeline(&res.depth_clear);
+        pass.draw(0..3, 0..1);
         let draw = |pass: &mut wgpu::RenderPass<'static>, key: u64, inst: u32| {
             if let Some(m) = res.meshes.get(&key) {
                 pass.set_vertex_buffer(0, m.vbuf.slice(..));
@@ -653,6 +670,18 @@ fn fs_tri(v: VOut) -> @location(0) vec4<f32> {
     }
     let a = base.a;
     return vec4<f32>(rgb * a, a);
+}
+
+@vertex
+fn vs_clear(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((i << 1u) & 2u) * 2.0 - 1.0;
+    let y = f32(i & 2u) * 2.0 - 1.0;
+    return vec4<f32>(x, y, 1.0, 1.0);
+}
+
+@fragment
+fn fs_clear() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
 }
 
 @fragment

@@ -49,11 +49,9 @@ pub enum Tab {
     Check,
     /// Step 5: Test & Export
     Test,
-    /// Limb-first Stage 1: cut the figure into five whole assemblies.
+    /// Step 2: the body-part windows (one movable window per part).
     Limbs,
-    /// Limb-first Stage 2: one page (isolated view, joint picker, placement) per assembly.
-    Part(crate::limbs::Asm),
-    /// Limb-first Stage 3: attach / detach the limbs to the torso one at a time, export.
+    /// Step 3: Combine & Export (attach / detach limbs one at a time, export every part).
     Combine,
 }
 // The five guided steps and their pages are in steps_ui::STEPS.
@@ -362,7 +360,7 @@ pub struct App {
     pub checkpoint_center: (f32, f32),
     /// A pan (empty-space drag) is in progress on the snapshot canvases.
     pub checkpoint_panning: bool,
-    /// The limb-first workflow: assemblies, the placed joint, the ghost, records (limbs_ui.rs).
+    /// The separate body-part windows and the Combine & Export window (limbs_ui.rs).
     pub limbs: crate::limbs_ui::LimbState,
     /// The window's egui context, so background results can ask for a repaint the moment they land.
     pub egui_ctx: egui::Context,
