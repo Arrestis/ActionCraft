@@ -15,6 +15,31 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
 
+### What's new in 0.26.0 — anti-freeze engine, one part window at a time, click-to-assemble, Silurian integrated arm joints
+- **No more freezes.**
+  - Every heavy step runs on a background worker: the figure split, segment cuts, the torso clamshell, joint Booleans, watertight checks, the assembly fit check, and STL export (including its folder dialog).
+  - While a job runs, the part window shows a spinner, the elapsed time and a **Cancel** button; a cancelled job's result is dropped.
+  - A **15 s timeout guard** turns a malformed or very dense mesh into a red message instead of a hang. Parts over 150k triangles get a warning before you cut.
+  - Zero-area triangles are repaired before the Manifold kernel sees them.
+  - The main window no longer redraws in an endless loop. It repaints when you interact, ticks quickly only while a background job runs, and slowly otherwise.
+  - Watertight status is checked once per change, not every frame. Card pictures and BVH trees are made once and cached.
+- **One part window at a time.**
+  - Parts are edited in **one secondary native window**, re-used for every part and for the Assembly. Switching doesn't create or destroy OS windows or GPU surfaces, and switches take effect at the start of the next frame.
+  - Picking another part (from the **Edit part** bar under the steps, or the Part Windows page) closes the open one. Its mesh, cuts, joints, undo stack and hover tree are all kept.
+  - The window can be maximised or made full screen. Closing it with × only hides it.
+  - There are no locks anywhere in the window code.
+- **Click-to-assemble.**
+  - The **🔗 Assembly ▾** menu, and the Assembly window's own **Part Menu**, list Core / Left Arm / Right Arm / Left Leg / Right Leg. Each part appears in the Assembly as you click it (click again to remove it), exactly as its window holds it, cuts and joints included.
+  - A background fit check reports each limb's shoulder or hip: ball centred in its socket and clear, or the overlap in mm³, with the limb drawn red.
+  - **Reset / Clear Assembly** and **Export All STLs** are in the same menu.
+  - Splitting a figure made of overlapping shapes now removes the limbs' overlap from the core, so assembled parts don't collide. The head is never touched.
+- **Silurian integrated arm joints.**
+  - The default shoulder is the **Silurian Integrated Shoulder Ball**. The slotted ball and centre pin are Boolean-unioned onto the upper arm, and the matching socket (ball + 2 × 0.15 mm) is cut into the torso. If the torso is split front / back, the socket is cut into **every torso piece it reaches**.
+  - The socket gets a 0.2 mm relief groove at its equator for a snap fit, and the 0.8 mm wall guard is kept.
+  - Shoulder and hip joints are placed at the real contact patch between the limb and the body.
+  - The Silurian elbow cuts its U-clevis (45° relief) into the upper arm. Its pinned disc and swivel peg, which the forearm seats on, are named after the joint and kept with the upper arm.
+  - Wrist swivels and mini balls stay fused to the hand.
+
 ### What's new in 0.25.0 — separate body-part windows: Split → Work → Combine
 ActionCraft now runs as a strict, visible **3-step pipeline**:
 1. **Import & Split Figure** — load a full figure STL / OBJ, then click **Split Figure into Body Parts**. The figure is cut and capped into **5 independent, watertight parts**, and a separate window opens for each one:

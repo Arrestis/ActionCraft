@@ -2,7 +2,8 @@
 //!
 //! 1. **Import & Split Figure** - one button cuts the figure into five closed parts (core with a
 //!    read-only head, each arm with its hand, each leg with its foot) and opens a window for each.
-//! 2. **Body-part windows** - every part lives in its own movable `egui::Window` with its own mesh,
+//! 2. **Body-part windows** - every part lives in its own native OS window (an egui deferred
+//!    viewport: maximise, full screen, another monitor) with its own mesh,
 //!    cuts, joints, undo stack, hover tree and GPU view slot, so nothing overlaps or blocks it.
 //!    Inside: **A. Separate Limb Segments** (Apply Cut) and **B. Add Joints** (large visual cards,
 //!    clearance sliders, smooth 4x4-only dragging, Apply Joint Boolean). Every commit replaces that
@@ -86,6 +87,7 @@ pub struct Snap {
     cuts: usize,
     joints: usize,
     core: Option<Model>,
+    wt: bool,
 }
 
 /// What a background cut / joint hands back to its window.
@@ -96,13 +98,16 @@ pub struct WinOut {
     joint: Option<JointRec>,
     /// parts that belong to the core window (a shoulder / hip joint also cuts the core's socket)
     core_names: Vec<String>,
+    /// the window's parts are all watertight (checked on the worker, not every frame)
+    wt: bool,
 }
 
 /// One body part's own window: its mesh and everything done to it.
 pub struct PartWin {
     pub asm: Asm,
-    pub open: bool,
     pub model: Model,
+    /// all parts watertight (cached: re-checked only when the mesh changes)
+    pub wt: bool,
     pub cam: Camera,
     pub undo: Vec<Snap>,
     pub cuts: Vec<CutRec>,
@@ -130,7 +135,8 @@ pub struct PartWin {
     pub auto_shrink: bool,
     order: Vec<(f32, u32)>,
     proj: Vec<Option<(Pos2, f32)>>,
-    focus_req: bool,
+    /// the collapsible tool drawer is shown
+    pub drawer: bool,
     pub orbit: (f32, f32),
 }
 
@@ -140,10 +146,11 @@ impl PartWin {
         let (lo, hi) = model.bounds();
         cam.frame(lo, hi);
         cam.distance = (length(sub(hi, lo)) * 1.9).clamp(40.0, 400.0);
+        let wt = all_watertight(&model);
         PartWin {
             asm,
-            open: true,
             model,
+            wt,
             cam,
             undo: Vec::new(),
             cuts: Vec::new(),
@@ -170,7 +177,7 @@ impl PartWin {
             auto_shrink: true,
             order: Vec::new(),
             proj: Vec::new(),
-            focus_req: false,
+            drawer: true,
             orbit: (0.0, 0.0),
         }
     }
@@ -183,8 +190,9 @@ impl PartWin {
     fn tris(&self) -> usize {
         self.model.tri_count()
     }
-    fn watertight(&self) -> bool {
-        self.model.parts.iter().all(|p| Model { name: String::new(), parts: vec![p.clone()] }.manifold_report().is_watertight())
+    /// Heaviest part above the safe size for quick Booleans, if any.
+    fn heavy(&self) -> Option<(String, usize)> {
+        self.model.parts.iter().filter(|p| p.tris.len() > limbs::SAFE_TRIS).max_by_key(|p| p.tris.len()).map(|p| (p.name.clone(), p.tris.len()))
     }
     fn assign(&self) -> HashMap<String, Asm> {
         self.model.parts.iter().map(|p| (p.name.clone(), self.asm)).collect()
@@ -200,15 +208,34 @@ pub struct LimbState {
     pub split_note: Option<String>,
     pub split_job: Option<(Receiver<Result<limbs::Stage1Out, String>>, Instant)>,
     pub thumbs: HashMap<&'static str, egui::TextureHandle>,
-    pub combine_open: bool,
+    /// what the one secondary window shows (None = closed), and the switch asked for this frame
+    pub scene: Option<Scene>,
+    pub pending: Option<Option<Scene>>,
+    pub scene_max_req: bool,
+    pub scene_focus_req: bool,
+    pub switches: u32,
     pub combine_cam: Camera,
     pub combine_model: Option<Model>,
-    pub attached: [bool; 4],
+    /// parts clicked into the Assembly (core, left arm, right arm, left leg, right leg)
+    pub attached: [bool; 5],
+    /// limb / core overlap (mm³) from the background fit check
+    pub interfere: Vec<(Asm, f64)>,
+    pub asm_job: Option<(Receiver<Vec<(Asm, f64)>>, Instant)>,
+    pub export_job: Option<Receiver<(bool, String)>>,
     pub badge: Option<(bool, String)>,
-    pub tile: u8,
     last_frame: Option<Instant>,
     pub fps: f32,
     combine_orbit: (f32, f32),
+    combine_framed: bool,
+    /// pin cap recess (counterbore radius, seal depth) from the print profile
+    pub cap: (f32, f32),
+    /// messages for the main window's status bar
+    logs: Vec<(bool, String)>,
+    /// a window's mesh changed: the main and Combine views are rebuilt on the next main frame
+    dirty: bool,
+    pub ctx: Option<egui::Context>,
+    demo_done: bool,
+    shot_frames: u32,
 }
 
 impl Default for LimbState {
@@ -219,17 +246,47 @@ impl Default for LimbState {
             split_note: None,
             split_job: None,
             thumbs: HashMap::new(),
-            combine_open: false,
+            scene: None,
+            pending: None,
+            scene_max_req: false,
+            scene_focus_req: false,
+            switches: 0,
             combine_cam: Camera::default(),
             combine_model: None,
-            attached: [false; 4],
+            attached: [false; 5],
+            interfere: Vec::new(),
+            asm_job: None,
+            export_job: None,
             badge: None,
-            tile: 0,
             last_frame: None,
             fps: 0.0,
             combine_orbit: (0.0, 0.0),
+            combine_framed: false,
+            cap: (1.1, 0.4),
+            logs: Vec::new(),
+            dirty: false,
+            ctx: None,
+            demo_done: false,
+            shot_frames: 0,
         }
     }
+}
+
+/// The ghost for a placement, rebuilt only when the card, size or clearances change (a drag only
+/// moves its transform).
+fn ghost_for(p: &Placement, clear: &Clear, cap: (f32, f32), ghost: &mut Option<Ghost>) {
+    let Some(c) = limbs::card(p.card) else { return };
+    let f = Frame::new(p.pivot, p.axis, c.host_child, c.spot.hinge_hint(), p.rot);
+    let r = limbs::joint_r(p.section_r, p.scale);
+    let bend = limbs::bend_sign(&f, c.spot);
+    let key = limbs::ghost_key(c, r, clear, bend);
+    if ghost.as_ref().map(|g| g.key) != Some(key) {
+        *ghost = Some(limbs::build_ghost(c, r, clear, bend, cap));
+    }
+}
+
+fn all_watertight(m: &Model) -> bool {
+    m.parts.iter().all(|p| Model { name: String::new(), parts: vec![p.clone()] }.manifold_report().is_watertight())
 }
 
 fn asm_index(a: Asm) -> usize {
@@ -305,47 +362,103 @@ fn keep_parts(m: &Model, keep: &[usize]) -> Model {
     Model { name: m.name.clone(), parts }
 }
 
+/// What the one secondary window shows: a body part, or the Assembly.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scene {
+    Part(usize),
+    Assembly,
+}
+
+/// The single secondary native window. It is re-used for every body part and for the Assembly:
+/// switching swaps the scene it draws, so no OS window or GPU surface is created or destroyed per
+/// switch (the swap-chain churn that can freeze DirectX / Vulkan drivers).
+pub fn scene_viewport() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("actioncraft-scene-window")
+}
+
+/// A background cut / Boolean that runs longer than this is stopped with a red message.
+pub const JOB_TIMEOUT_S: f32 = 15.0;
+
+/// Set once the scripted demo's part-window picture is saved.
+static PART_SHOT_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `ACTIONCRAFT_PART_SHOT` is set and its picture isn't saved yet (the main screenshot waits).
+pub fn part_shot_pending() -> bool {
+    std::env::var_os("ACTIONCRAFT_PART_SHOT").is_some() && !PART_SHOT_DONE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 impl App {
-    // ------------------------------------------------------------------ every frame
+    // ------------------------------------------------------------------ every frame (main window)
 
-    /// Polls the split and each window's background job, eases placed joints, and only asks for
-    /// more frames while something is moving.
+    /// Applies the window switch asked for last frame, polls the split, the part jobs (with their
+    /// timeout), the assembly check and the export, brings the main view up to date after a commit
+    /// and forwards messages. No locks: the state is owned here and lent out for the frame.
     pub fn limbs_frame(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
-        let dt = self.limbs.last_frame.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(1.0 / 60.0).clamp(1e-4, 0.25);
-        self.limbs.last_frame = Some(now);
-        self.limbs.fps = self.limbs.fps * 0.9 + 0.1 / dt;
-        self.poll_split();
-        let mut moving = self.limbs.split_job.is_some();
-        for i in 0..5 {
-            let Some(mut w) = self.limbs.wins[i].take() else { continue };
-            self.poll_win(&mut w);
-            if w.job.is_none() && !w.queue.is_empty() {
-                let job = w.queue.remove(0);
-                self.start_joint_job(&mut w, job);
-            }
-            if let Some(p) = w.place.as_mut() {
-                let d = sub(p.target, p.pivot);
-                if length(d) > 0.004 {
-                    let k = if w.smoothing { 1.0 - (-dt * 26.0).exp() } else { 1.0 };
-                    p.pivot = add(p.pivot, scale(d, k));
-                    moving = true;
-                } else {
-                    p.pivot = p.target;
+        let mut st = std::mem::take(&mut self.limbs);
+        st.ctx = Some(ctx.clone());
+        st.cap = {
+            let s = self.settings();
+            (s.counterbore_mm * 0.5, s.seal_mm)
+        };
+        // open / close transitions asked for during the last frame happen now, at the start of a frame
+        if let Some(next) = st.pending.take() {
+            if next != st.scene {
+                st.switches += 1;
+                if let Some(Scene::Part(i)) = st.scene {
+                    if let Some(w) = st.wins[i].as_mut() {
+                        // the window being closed keeps everything; only its live drag is let go
+                        w.drag = None;
+                        w.hot = None;
+                        w.hover = None;
+                    }
                 }
+                st.scene = next;
+                st.scene_focus_req = next.is_some();
             }
-            moving |= w.drag.is_some() || w.job.is_some() || w.orbit != (0.0, 0.0);
-            self.limbs.wins[i] = Some(w);
         }
-        moving |= self.limbs.combine_orbit != (0.0, 0.0);
-        if moving {
-            ctx.request_repaint();
+        let now = Instant::now();
+        let dt = st.last_frame.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(1.0 / 60.0).clamp(1e-4, 0.25);
+        st.last_frame = Some(now);
+        st.fps = st.fps * 0.9 + 0.1 / dt;
+        self.poll_split(&mut st);
+        for i in 0..5 {
+            let Some(mut w) = st.wins[i].take() else { continue };
+            st.poll_win(&mut w);
+            st.kick_queue(&mut w);
+            st.wins[i] = Some(w);
         }
+        st.poll_assembly();
+        if let Some(rx) = &st.export_job {
+            if let Ok((ok, msg)) = rx.try_recv() {
+                st.export_job = None;
+                st.log(ok, msg);
+            }
+        }
+        if st.dirty {
+            st.dirty = false;
+            st.rebuild_combine();
+            let name = self.model.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| "Figure".into());
+            if let Some(merged) = st.merged(&name) {
+                self.manifold = Some(merged.manifold_report());
+                self.model = Some(merged);
+                self.selected = None;
+                #[cfg(feature = "wgpu")]
+                crate::gpu_view::invalidate();
+            }
+        }
+        for (ok, msg) in std::mem::take(&mut st.logs) {
+            if ok {
+                self.good(msg);
+            } else {
+                self.warn(msg);
+            }
+        }
+        // poll finished work a few times a second while anything runs; nothing otherwise
+        if st.split_job.is_some() || st.asm_job.is_some() || st.export_job.is_some() || st.wins.iter().flatten().any(|w| w.busy()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
+        self.limbs = st;
         self.limb_demo_step();
-    }
-
-    fn any_windows(&self) -> bool {
-        self.limbs.wins.iter().any(|w| w.is_some())
     }
 
     // ------------------------------------------------------------------ Step 1: split
@@ -365,14 +478,18 @@ impl App {
             let _ = tx.send(limbs::stage1(&model, shoulders));
         });
         self.limbs.split_job = Some((rx, Instant::now()));
-        self.info("✂ Splitting the figure into 5 body parts…");
+        self.info("✂ Splitting the figure into 5 body parts (in the background)…");
     }
 
-    fn poll_split(&mut self) {
-        let Some((rx, t)) = &self.limbs.split_job else { return };
-        let Ok(res) = rx.try_recv() else { return };
+    fn poll_split(&mut self, st: &mut LimbState) {
+        let Some((rx, t)) = &st.split_job else { return };
+        let res = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) if t.elapsed().as_secs_f32() <= JOB_TIMEOUT_S * 4.0 => return,
+            Err(_) => Err(format!("the split took longer than {:.0} s and was stopped — the mesh may be malformed or very dense; try Sculpt & Fix → Repair / Remesh first", JOB_TIMEOUT_S * 4.0)),
+        };
         let secs = t.elapsed().as_secs_f32();
-        self.limbs.split_job = None;
+        st.split_job = None;
         match res {
             Ok(out) => {
                 self.push_undo();
@@ -380,241 +497,376 @@ impl App {
                     let keep: Vec<usize> = (0..out.model.parts.len()).filter(|&k| out.assign.get(&out.model.parts[k].name) == Some(a)).collect();
                     let mut m = keep_parts(&out.model, &keep);
                     m.name = a.label().to_string();
-                    self.limbs.wins[i] = Some(PartWin::new(*a, m, i));
+                    st.wins[i] = Some(PartWin::new(*a, m, i));
                 }
-                self.limbs.seams = out.seams;
-                self.limbs.attached = [false; 4];
-                self.limbs.tile = 2;
-                let msg = format!("✔ Split into 5 watertight body parts in {secs:.1} s — each opened in its own window ({})", out.note);
-                self.limbs.split_note = Some(msg.clone());
-                self.limbs.badge = Some((true, msg.clone()));
-                self.sync_from_windows();
+                st.seams = out.seams;
+                st.attached = [false; 5];
+                st.interfere.clear();
+                st.dirty = true;
+                // one window at a time: the Core opens first
+                st.pending = Some(Some(Scene::Part(0)));
+                let msg = format!("✔ Split into 5 watertight body parts in {secs:.1} s ({})", out.note);
+                st.split_note = Some(msg.clone());
                 self.tab = Tab::Limbs;
                 self.good(msg);
             }
             Err(e) => {
-                self.limbs.badge = Some((false, e.clone()));
+                st.badge = Some((false, e.clone()));
                 self.warn(format!("Split Figure: {e}"));
             }
         }
     }
 
-    /// The main view (and Test & Export) show every window's current mesh; the Combine view is
-    /// rebuilt from the core and the attached limbs.
-    fn sync_from_windows(&mut self) {
-        let models: Vec<&Model> = self.limbs.wins.iter().flatten().map(|w| &w.model).collect();
-        if models.is_empty() {
-            return;
-        }
-        let name = self.model.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| "Figure".into());
-        let merged = concat(&name, &models);
-        self.manifold = Some(merged.manifold_report());
-        self.model = Some(merged);
-        self.selected = None;
-        self.rebuild_combine();
-        #[cfg(feature = "wgpu")]
-        crate::gpu_view::invalidate();
-        self.egui_ctx.request_repaint();
-    }
-
-    fn rebuild_combine(&mut self) {
-        let mut groups: Vec<&Model> = Vec::new();
-        if let Some(c) = &self.limbs.wins[0] {
-            groups.push(&c.model);
-        }
-        for (k, a) in Asm::LIMBS.iter().enumerate() {
-            if self.limbs.attached[k] {
-                if let Some(w) = &self.limbs.wins[asm_index(*a)] {
-                    groups.push(&w.model);
-                }
-            }
-        }
-        self.limbs.combine_model = (!groups.is_empty()).then(|| concat("Combined figure", &groups));
-    }
-
     /// The big Step 1 button, shown at the top of the Import page.
     pub fn split_panel(&mut self, ui: &mut egui::Ui) {
         crate::ui::section(ui, "1 · Import & Split Figure");
-        ui.label(RichText::new("Load the whole figure, then split it. Each body part opens in its own window, where you cut it into segments and add joints.").size(12.0).color(Color32::from_gray(185)));
+        ui.label(RichText::new("Load the whole figure, then split it. Each body part is then edited in the part window — one part at a time, full screen.").size(12.0).color(Color32::from_gray(185)));
         let busy = self.limbs.split_job.is_some();
         let label = if busy { "⏳ Splitting…" } else { "✂  Split Figure into Body Parts" };
-        if ui.add_enabled(self.model.is_some() && !busy, egui::Button::new(RichText::new(label).size(17.0).strong().color(Color32::WHITE)).fill(Color32::from_rgb(196, 70, 60)).min_size(Vec2::new(ui.available_width(), 42.0))).on_hover_text("Cuts and caps the figure into 5 watertight parts: core (torso + head + hips, head read-only), each arm with its hand, each leg with its foot").clicked() {
-            self.run_split();
-        }
-        if self.any_windows() {
+        ui.horizontal(|ui| {
+            if ui.add_enabled(self.model.is_some() && !busy, egui::Button::new(RichText::new(label).size(17.0).strong().color(Color32::WHITE)).fill(Color32::from_rgb(196, 70, 60)).min_size(Vec2::new(ui.available_width() - if busy { 90.0 } else { 0.0 }, 42.0))).on_hover_text("Cuts and caps the figure into 5 watertight parts: core (torso + head + hips, head read-only), each arm with its hand, each leg with its foot").clicked() {
+                self.run_split();
+            }
+            if busy {
+                ui.spinner();
+                if ui.button("Cancel").clicked() {
+                    self.limbs.split_job = None;
+                    self.info("Split cancelled — nothing was changed.");
+                }
+            }
+        });
+        if self.limbs.any_windows() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("✔ Split done.").color(OK).size(12.0));
-                if ui.small_button("Show the part windows ›").clicked() {
+                if ui.small_button("Open the Core window ›").clicked() {
                     self.tab = Tab::Limbs;
-                    for w in self.limbs.wins.iter_mut().flatten() {
-                        w.open = true;
-                    }
+                    self.limbs.open_scene(Scene::Part(0), false);
                 }
             });
         }
         ui.add_space(8.0);
     }
 
+    /// The compact launcher under the step bar: pick the one part window to edit (the one open
+    /// before closes, keeping its work), or open the Assembly menu.
+    pub fn launcher_bar(&mut self, ctx: &egui::Context) {
+        if !self.limbs.any_windows() {
+            return;
+        }
+        egui::TopBottomPanel::top("part-launcher").exact_height(32.0).show(ctx, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.label(RichText::new("Edit part:").size(12.5).color(Color32::from_gray(170)));
+                let st = &mut self.limbs;
+                for i in 0..5 {
+                    let Some(w) = st.wins[i].as_ref() else { continue };
+                    let on = st.scene == Some(Scene::Part(i));
+                    let label = format!("{}{}", w.asm.label(), if w.busy() { " …" } else { "" });
+                    let text = RichText::new(label).size(12.5).color(if on { Color32::BLACK } else { Color32::from_gray(225) });
+                    let r = ui.add(egui::Button::new(text).fill(if on { ACCENT } else { Color32::from_rgb(46, 50, 60) }));
+                    if r.on_hover_text("Open this part's window (the open one closes; its work is kept). Right-click: open maximised").clicked() {
+                        st.open_scene(Scene::Part(i), false);
+                    }
+                }
+                if ui.small_button("⛶").on_hover_text("Maximise the part window").clicked() {
+                    st.scene_max_req = true;
+                    if st.scene.is_none() {
+                        st.open_scene(Scene::Part(0), true);
+                    }
+                }
+                ui.separator();
+                let asm_on = st.scene == Some(Scene::Assembly);
+                ui.menu_button(RichText::new(if asm_on { "🔗 Assembly ▾ (open)" } else { "🔗 Assembly ▾" }).size(12.5), |ui| {
+                    st.part_menu(ui);
+                });
+            });
+        });
+    }
+
     // ------------------------------------------------------------------ Step 2 / 3 pages
 
     pub fn tab_limbs(&mut self, ui: &mut egui::Ui) {
         crate::ui::section(ui, "2 · Body-Part Windows");
-        if !self.any_windows() {
+        if !self.limbs.any_windows() {
             ui.label("Split the figure first (step 1, Split Figure into Body Parts). Each part then gets its own window.");
             if ui.button("‹ Go to Import & Split").clicked() {
                 self.tab = Tab::Pics;
             }
             return;
         }
-        ui.label(RichText::new("Each part works in its own window. In every window: A. cut it into segments, then B. add joints.").size(12.0).color(Color32::from_gray(185)));
+        ui.label(RichText::new("One part is edited at a time, in its own window on your desktop (maximise it, move it to another monitor). Opening another part closes the open one — every cut and joint is kept. Close the window with × any time.").size(12.0).color(Color32::from_gray(185)));
         ui.add_space(4.0);
-        let mut focus = None;
-        for (i, w) in self.limbs.wins.iter_mut().enumerate() {
+        let st = &mut self.limbs;
+        let mut open = None;
+        for (i, w) in st.wins.iter().enumerate() {
             let Some(w) = w else { continue };
-            egui::Frame::new().fill(Color32::from_rgb(33, 36, 44)).corner_radius(8.0).inner_margin(7.0).show(ui, |ui| {
+            let on = st.scene == Some(Scene::Part(i));
+            egui::Frame::new().fill(if on { Color32::from_rgb(28, 40, 64) } else { Color32::from_rgb(33, 36, 44) }).corner_radius(8.0).inner_margin(7.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(w.asm.label()).strong().size(14.0));
+                    ui.label(RichText::new(if on { "open now" } else { "saved" }).size(11.0).color(if on { OK } else { Color32::from_gray(150) }));
                     if w.busy() {
                         ui.spinner();
                     }
                 });
-                let wt = w.watertight();
-                ui.label(RichText::new(format!("{} segment(s) · {} tris · {} cut(s) · {} joint(s) · {}", w.model.parts.iter().filter(|p| !p.name.starts_with("HW ")).count(), fmt_tris(w.tris()), w.cuts.len(), w.joints.len(), if wt { "watertight ✔" } else { "⚠ open edges" })).size(11.0).color(if wt { OK } else { WARN }));
-                if ui.button(if w.open { "Bring window to front" } else { "Open window" }).clicked() {
-                    focus = Some(i);
-                }
+                ui.label(RichText::new(format!("{} segment(s) · {} tris · {} cut(s) · {} joint(s) · {}", w.model.parts.iter().filter(|p| !p.name.starts_with("HW ")).count(), fmt_tris(w.tris()), w.cuts.len(), w.joints.len(), if w.wt { "watertight ✔" } else { "⚠ open edges" })).size(11.0).color(if w.wt { OK } else { WARN }));
+                ui.horizontal(|ui| {
+                    if ui.button(if on { "Bring to front" } else { "Open window" }).clicked() {
+                        open = Some((i, false));
+                    }
+                    if ui.button("⛶ Open maximised").clicked() {
+                        open = Some((i, true));
+                    }
+                });
             });
             ui.add_space(3.0);
         }
-        if let Some(i) = focus {
-            if let Some(w) = self.limbs.wins[i].as_mut() {
-                w.open = true;
-                w.focus_req = true;
-            }
+        if let Some((i, max)) = open {
+            st.open_scene(Scene::Part(i), max);
         }
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Open all").clicked() {
-                self.limbs.wins.iter_mut().flatten().for_each(|w| w.open = true);
-            }
-            if ui.button("Tile windows").on_hover_text("Lay the windows out side by side").clicked() {
-                self.limbs.wins.iter_mut().flatten().for_each(|w| w.open = true);
-                self.limbs.tile = 2;
-            }
-            if ui.button("Close all").clicked() {
-                self.limbs.wins.iter_mut().flatten().for_each(|w| w.open = false);
-            }
-        });
         ui.add_space(6.0);
-        if ui.button("Next: Combine & Export ›").clicked() {
+        if ui.button("Next: Assembly ›").clicked() {
+            st.open_scene(Scene::Assembly, false);
             self.tab = Tab::Combine;
-            self.limbs.combine_open = true;
         }
     }
 
     pub fn tab_combine(&mut self, ui: &mut egui::Ui) {
-        crate::ui::section(ui, "3 · Combine & Export");
-        if !self.any_windows() {
+        crate::ui::section(ui, "3 · Assembly & Export");
+        if !self.limbs.any_windows() {
             ui.label("Split the figure first (step 1).");
             return;
         }
-        ui.label(RichText::new("The Combine & Export window shows the core. Attach each finished limb one at a time — it brings in that window's real, cut and jointed mesh.").size(12.0).color(Color32::from_gray(185)));
-        if ui.add(egui::Button::new(RichText::new("🔗  Open Combine & Export window").size(15.0).strong()).min_size(Vec2::new(ui.available_width(), 36.0))).clicked() {
-            self.limbs.combine_open = true;
+        ui.label(RichText::new("Click a part to add it to the Assembly window (click again to take it out). Each part comes in exactly as you left it in its window, cuts and joints included.").size(12.0).color(Color32::from_gray(185)));
+        if ui.add(egui::Button::new(RichText::new("🔗  Open the Assembly window").size(15.0).strong()).min_size(Vec2::new(ui.available_width(), 36.0))).clicked() {
+            self.limbs.open_scene(Scene::Assembly, false);
         }
         ui.add_space(6.0);
-        self.combine_controls(ui);
+        self.limbs.part_menu(ui);
     }
 
-    // ------------------------------------------------------------------ the windows
+    // ------------------------------------------------------------------ the one secondary window
 
-    /// Draw every open part window and the Combine & Export window.
+    /// Draws the secondary native window (when a scene is open). It is an immediate viewport: drawn
+    /// inside this frame with the state lent out, so no lock is ever held around a window or a GPU
+    /// draw, and the same window is re-used for every part and for the Assembly.
     pub fn limb_windows(&mut self, ctx: &egui::Context) {
-        let tile = self.limbs.tile;
-        if self.limbs.tile > 0 {
-            self.limbs.tile -= 1;
+        let Some(scene) = self.limbs.scene else { return };
+        let title = match scene {
+            Scene::Part(i) => self.limbs.wins[i].as_ref().map(|w| w.title()).unwrap_or_default(),
+            Scene::Assembly => "Assembly & Export".into(),
+        };
+        let mut b = egui::ViewportBuilder::default()
+            .with_title(format!("ActionCraft — {title}"))
+            .with_inner_size([1240.0, 820.0])
+            .with_min_inner_size([600.0, 420.0])
+            .with_position([90.0, 70.0])
+            .with_resizable(true)
+            .with_maximize_button(true)
+            .with_minimize_button(true);
+        if self.shot.is_some() {
+            b = b.with_active(false);
         }
-        let screen = ctx.screen_rect();
-        for i in 0..5 {
-            let Some(mut w) = self.limbs.wins[i].take() else { continue };
-            if w.open {
-                let mut open = true;
-                let id = egui::Id::new(("actioncraft-part-window", i));
-                // cascade by default; Tile lays them out in a 3 x 2 grid (the sixth cell is Combine)
-                let cell = Vec2::new((screen.width() - 20.0) / 3.0, (screen.height() - 140.0) / 2.0);
-                let tile_pos = egui::pos2(10.0 + (i % 3) as f32 * cell.x, 100.0 + (i / 3) as f32 * cell.y);
-                let mut win = egui::Window::new(RichText::new(w.title()).strong())
-                    .id(id)
-                    .open(&mut open)
-                    .default_pos(egui::pos2(370.0 + 36.0 * i as f32, 110.0 + 34.0 * i as f32))
-                    .default_size([880.0, 600.0])
-                    .resizable(true)
-                    .collapsible(true);
-                if tile > 0 {
-                    win = win.current_pos(tile_pos).fixed_size(cell - Vec2::new(14.0, 40.0));
-                }
-                if w.focus_req {
-                    w.focus_req = false;
-                    ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
-                }
-                win.show(ctx, |ui| self.part_window_ui(ui, &mut w));
-                w.open = open;
-            }
-            self.limbs.wins[i] = Some(w);
+        let mut st = std::mem::take(&mut self.limbs);
+        if std::env::var_os("ACTIONCRAFT_EMBEDDED_WINDOWS").is_some() {
+            st.scene_ui(ctx, egui::ViewportClass::Embedded, scene);
+        } else {
+            ctx.show_viewport_immediate(scene_viewport(), b, |ctx, class| st.scene_ui(ctx, class, scene));
         }
-        if self.limbs.combine_open && self.any_windows() {
-            let mut open = true;
-            let cell = Vec2::new((screen.width() - 20.0) / 3.0, (screen.height() - 140.0) / 2.0);
-            let mut win = egui::Window::new(RichText::new("Combine & Export").strong())
-                .id(egui::Id::new("actioncraft-combine-window"))
-                .open(&mut open)
-                .default_pos(egui::pos2(420.0, 140.0))
-                .default_size([820.0, 600.0])
-                .resizable(true);
-            if tile > 0 {
-                win = win.current_pos(egui::pos2(10.0 + 2.0 * cell.x, 100.0 + cell.y)).fixed_size(cell - Vec2::new(14.0, 40.0));
-            }
-            win.show(ctx, |ui| self.combine_window_ui(ui));
-            self.limbs.combine_open = open;
+        self.limbs = st;
+    }
+}
+
+impl LimbState {
+    fn log(&mut self, ok: bool, msg: impl Into<String>) {
+        self.logs.push((ok, msg.into()));
+    }
+
+    pub fn any_windows(&self) -> bool {
+        self.wins.iter().any(|w| w.is_some())
+    }
+
+    /// Ask for a scene; the switch happens at the start of the next frame (never mid-frame).
+    pub fn open_scene(&mut self, s: Scene, maximise: bool) {
+        self.pending = Some(Some(s));
+        self.scene_max_req |= maximise;
+        self.scene_focus_req = true;
+        if let Some(c) = &self.ctx {
+            c.request_repaint();
         }
     }
 
-    fn part_window_ui(&mut self, ui: &mut egui::Ui, w: &mut PartWin) {
-        // header: what this window holds right now
-        let wt = w.watertight();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{} · {} segment(s) · {} tris", w.asm.what(), w.model.parts.iter().filter(|p| !p.name.starts_with("HW ")).count(), fmt_tris(w.tris()))).size(12.0));
-            ui.label(RichText::new(if wt { "· all watertight ✔" } else { "· ⚠ open edges" }).size(12.0).color(if wt { OK } else { WARN }));
-            if w.busy() {
-                ui.spinner();
+    fn figure_bounds(&self) -> (V3, V3) {
+        let mut lo = [f32::MAX; 3];
+        let mut hi = [f32::MIN; 3];
+        for w in self.wins.iter().flatten() {
+            let (a, b) = w.model.bounds();
+            for k in 0..3 {
+                lo[k] = lo[k].min(a[k]);
+                hi[k] = hi[k].max(b[k]);
             }
-        });
-        ui.horizontal(|ui| {
-            for (m, label) in [(Mode::Cut, "A. Separate Limb Segments"), (Mode::Joints, "B. Add Joints")] {
-                let on = w.mode == m;
-                let text = RichText::new(label).strong().color(if on { Color32::BLACK } else { Color32::from_gray(220) });
-                if ui.add(egui::Button::new(text).fill(if on { ACCENT } else { Color32::from_rgb(46, 50, 60) }).corner_radius(6.0)).clicked() && !on {
-                    w.mode = m;
-                    w.drag = None;
-                    w.hover = None;
+        }
+        if lo[0] > hi[0] {
+            ([0.0; 3], [0.0; 3])
+        } else {
+            (lo, hi)
+        }
+    }
+
+    /// Every window's current mesh in one model (the main view and Test & Export show this).
+    fn merged(&self, name: &str) -> Option<Model> {
+        let models: Vec<&Model> = self.wins.iter().flatten().map(|w| &w.model).collect();
+        (!models.is_empty()).then(|| concat(name, &models))
+    }
+
+    /// The Assembly: every part clicked in, exactly as its window holds it.
+    fn rebuild_combine(&mut self) {
+        let groups: Vec<&Model> = (0..5).filter(|&k| self.attached[k]).filter_map(|k| self.wins[k].as_ref().map(|w| &w.model)).collect();
+        self.combine_model = (!groups.is_empty()).then(|| concat("Assembly", &groups));
+    }
+
+    /// Start the next queued (mirrored) joint when the window is free.
+    fn kick_queue(&mut self, w: &mut PartWin) -> bool {
+        if w.job.is_none() && !w.queue.is_empty() {
+            let job = w.queue.remove(0);
+            self.start_joint_job(w, job);
+            return true;
+        }
+        false
+    }
+
+    /// The secondary window's content for the current scene. Closing it with the OS × only hides it
+    /// (at the start of the next frame); every edit stays.
+    fn scene_ui(&mut self, ctx: &egui::Context, class: egui::ViewportClass, scene: Scene) {
+        let embedded = class == egui::ViewportClass::Embedded;
+        if !embedded && ctx.input(|i| i.viewport().close_requested()) {
+            self.pending = Some(None);
+        }
+        if !embedded && self.scene_focus_req {
+            self.scene_focus_req = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if !embedded && self.scene_max_req {
+            self.scene_max_req = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
+        match scene {
+            Scene::Part(i) => {
+                let Some(mut w) = self.wins[i].take() else { return };
+                self.poll_win(&mut w);
+                self.kick_queue(&mut w);
+                if embedded {
+                    let mut open = true;
+                    egui::Window::new(w.title()).id(egui::Id::new("scene-embedded")).open(&mut open).default_size([920.0, 640.0]).show(ctx, |ui| self.part_body(ui, &mut w));
+                    if !open {
+                        self.pending = Some(None);
+                    }
+                } else {
+                    egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(18, 20, 26))).show(ctx, |ui| self.part_body(ui, &mut w));
+                }
+                if w.busy() {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(60));
+                }
+                if !embedded {
+                    self.part_shot(ctx, &w);
+                }
+                self.wins[i] = Some(w);
+            }
+            Scene::Assembly => {
+                if embedded {
+                    let mut open = true;
+                    egui::Window::new("Assembly & Export").id(egui::Id::new("scene-embedded-asm")).open(&mut open).default_size([920.0, 640.0]).show(ctx, |ui| self.assembly_body(ui));
+                    if !open {
+                        self.pending = Some(None);
+                    }
+                } else {
+                    egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(18, 20, 26))).show(ctx, |ui| self.assembly_body(ui));
                 }
             }
-            if ui.add_enabled(!w.undo.is_empty() && !w.busy(), egui::Button::new("↶ Undo")).on_hover_text("Undo the last cut or joint in this window").clicked() {
-                self.undo_win(w);
+        }
+    }
+
+    /// `ACTIONCRAFT_PART_SHOT=<file>`: once the scripted demo is done, save the part window's own
+    /// picture, to check the native window really shows the changed mesh.
+    fn part_shot(&mut self, ctx: &egui::Context, w: &PartWin) {
+        let Some(path) = std::env::var_os("ACTIONCRAFT_PART_SHOT") else { return };
+        if w.asm != Asm::LeftArm || !self.demo_done || PART_SHOT_DONE.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let img = ctx.input(|inp| inp.raw.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
+        if let Some(img) = img {
+            if img.size[0] > 0 && img.size[1] > 0 {
+                let raw: Vec<u8> = img.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b(), 255]).collect();
+                let path = std::path::PathBuf::from(path);
+                if let Some(d) = path.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let ok = image::RgbaImage::from_raw(img.size[0] as u32, img.size[1] as u32, raw).map(|b| b.save(&path).is_ok()).unwrap_or(false);
+                eprintln!("ActionCraft: part window picture {} ({}x{}): {}", path.display(), img.size[0], img.size[1], if ok { "saved" } else { "failed" });
+                PART_SHOT_DONE.store(true, std::sync::atomic::Ordering::SeqCst);
+                return;
             }
+        }
+        self.shot_frames += 1;
+        if self.shot_frames == 45 {
+            eprintln!("ActionCraft: asking the part window for its picture");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+        ctx.request_repaint();
+    }
+    fn part_body(&mut self, ui: &mut egui::Ui, w: &mut PartWin) {
+        let wt = w.wt;
+        egui::TopBottomPanel::top(egui::Id::new(("part-top", w.view_id))).show_inside(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.selectable_label(w.drawer, RichText::new("☰ Tools").strong()).on_hover_text("Show / hide the tool drawer (the 3D view takes the rest)").clicked() {
+                    w.drawer = !w.drawer;
+                }
+                ui.separator();
+                for (m, label) in [(Mode::Cut, "A. Separate Limb Segments"), (Mode::Joints, "B. Add Joints")] {
+                    let on = w.mode == m;
+                    let text = RichText::new(label).strong().color(if on { Color32::BLACK } else { Color32::from_gray(220) });
+                    if ui.add(egui::Button::new(text).fill(if on { ACCENT } else { Color32::from_rgb(46, 50, 60) }).corner_radius(6.0)).clicked() && !on {
+                        w.mode = m;
+                        w.drag = None;
+                        w.hover = None;
+                        w.drawer = true;
+                    }
+                }
+                if ui.add_enabled(!w.undo.is_empty() && !w.busy(), egui::Button::new("↶ Undo")).on_hover_text("Undo the last cut or joint in this window").clicked() {
+                    self.undo_win(w);
+                }
+                ui.separator();
+                ui.label(RichText::new(format!("{} segment(s) · {} tris", w.model.parts.iter().filter(|p| !p.name.starts_with("HW ")).count(), fmt_tris(w.tris()))).size(12.5)).on_hover_text(format!("This window holds {}", w.asm.what()));
+                ui.label(RichText::new(if wt { "all watertight ✔" } else { "⚠ open edges" }).size(12.5).color(if wt { OK } else { WARN }));
+                if w.busy() {
+                    ui.spinner();
+                    let label = w.job.as_ref().map(|j| format!("{} {:.0} s", j.2, j.1.elapsed().as_secs_f32())).unwrap_or_default();
+                    ui.label(RichText::new(label).size(12.0).color(Color32::from_gray(190)));
+                    if ui.button("✖ Cancel").on_hover_text("Stop waiting for this cut / joint; nothing is changed").clicked() {
+                        w.job = None;
+                        w.queue.clear();
+                        w.badge = Some((false, "Cancelled — nothing was changed.".into()));
+                    }
+                }
+                if let Some((name, n)) = w.heavy() {
+                    ui.label(RichText::new(format!("⚠ {name}: {} tris — Booleans may be slow (Remesh in Sculpt & Fix)", fmt_tris(n))).size(12.0).color(WARN));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (maxed, full) = ui.ctx().input(|inp| (inp.viewport().maximized.unwrap_or(false), inp.viewport().fullscreen.unwrap_or(false)));
+                    if ui.button(if full { "Exit full screen" } else { "⛶ Full screen" }).clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+                    }
+                    if ui.button(if maxed { "Restore" } else { "🗖 Maximise" }).clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
+                    }
+                });
+            });
         });
-        ui.separator();
-        let avail = ui.available_size();
-        let side_w = 316.0f32.min(avail.x * 0.48);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(Vec2::new(side_w, avail.y), egui::Layout::top_down(egui::Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt(("win-side", w.view_id)).auto_shrink([false, false]).max_height(avail.y).show(ui, |ui| {
-                    ui.set_width(side_w - 14.0);
-                    // keep every control inside the side column, so the window never grows past its tile
-                    ui.set_max_width(side_w - 14.0);
-                    ui.spacing_mut().slider_width = (side_w - 170.0).max(70.0);
-                    ui.spacing_mut().interact_size.x = 34.0;
+        if w.drawer {
+            egui::SidePanel::left(egui::Id::new(("part-drawer", w.view_id))).resizable(true).default_width(340.0).min_width(240.0).max_width(560.0).show_inside(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt(("drawer", w.view_id)).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(80.0);
                     match w.mode {
                         Mode::Cut => self.cut_controls(ui, w),
                         Mode::Joints => self.joint_controls(ui, w),
@@ -630,6 +882,8 @@ impl App {
                     self.segment_list(ui, w);
                 });
             });
+        }
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
             let size = ui.available_size().max(Vec2::new(200.0, 200.0));
             self.win_view(ui, w, size);
         });
@@ -674,7 +928,7 @@ impl App {
                 if ui.selectable_label(w.cut_spot == Some(*spot), RichText::new(label).size(13.0)).clicked() {
                     w.cut_spot = Some(*spot);
                     w.cut_offset = 0.0;
-                    w.cut = limbs::auto_place(&w.model, &w.assign(), &self.limbs.seams, w.asm, *spot);
+                    w.cut = limbs::auto_place(&w.model, &w.assign(), &self.seams, w.asm, *spot);
                     if w.cut.is_none() {
                         w.badge = Some((false, format!("Couldn't find the {} - click the part in the view to put the cut there.", spot.label())));
                     }
@@ -719,57 +973,57 @@ impl App {
         let asm = w.asm;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let out = limbs::plane_cut(&model, &assign, asm, spot, pivot, axis).map(|(m, _, note, pn, cn)| WinOut { model: m, note, cut: Some(CutRec { spot, pivot, axis, parent: pn, child: cn }), joint: None, core_names: Vec::new() });
+            let out = limbs::plane_cut(&model, &assign, asm, spot, pivot, axis).map(|(m, _, note, pn, cn)| {
+                let wt = all_watertight(&m);
+                WinOut { model: m, note, cut: Some(CutRec { spot, pivot, axis, parent: pn, child: cn }), joint: None, core_names: Vec::new(), wt }
+            });
             let _ = tx.send(out);
         });
         w.job = Some((rx, Instant::now(), format!("{} cut", spot.label())));
     }
 
+    /// The torso front / back split, on the worker like every other cut.
     fn clamshell_win(&mut self, w: &mut PartWin) {
-        match limbs::clamshell(&w.model, &w.assign()) {
-            Ok((m, _, note)) => {
-                w.undo.push(Snap { model: w.model.clone(), cuts: w.cuts.len(), joints: w.joints.len(), core: None });
-                w.model = m;
-                self.after_commit(w, true, note);
-            }
-            Err(e) => w.badge = Some((false, e)),
-        }
+        let model = w.model.clone();
+        let assign = w.assign();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let out = limbs::clamshell(&model, &assign).map(|(m, _, note)| {
+                let wt = all_watertight(&m);
+                WinOut { model: m, note, cut: None, joint: None, core_names: Vec::new(), wt }
+            });
+            let _ = tx.send(out);
+        });
+        w.job = Some((rx, Instant::now(), "Torso front / back split".into()));
     }
 
-    /// A window's mesh was replaced: fresh hover tree, GPU buffers re-read, main and Combine views
-    /// brought up to date, and a repaint right away.
+    /// A window's mesh was replaced: fresh hover tree and GPU buffers (new fingerprints), the main
+    /// and Combine views brought up to date on the next main frame, and repaints right away.
     fn after_commit(&mut self, w: &mut PartWin, ok: bool, note: String) {
         w.bvh = None;
         w.ghost = None;
         w.badge = Some((ok, note.clone()));
-        // the window is out of the slots while it is drawn: put a copy back for the sync
-        let idx = asm_index(w.asm);
-        let held = std::mem::replace(w, PartWin::new(w.asm, Model { name: String::new(), parts: Vec::new() }, idx));
-        self.limbs.wins[idx] = Some(held);
-        self.sync_from_windows();
-        *w = self.limbs.wins[idx].take().expect("window just put back");
-        if ok {
-            self.good(note);
-        } else {
-            self.warn(note);
+        self.dirty = true;
+        #[cfg(feature = "wgpu")]
+        crate::gpu_view::invalidate();
+        self.log(ok, note);
+        // the one secondary window is an immediate viewport: repainting the main one redraws it
+        if let Some(c) = &self.ctx {
+            c.request_repaint();
         }
     }
 }
 
-impl App {
+impl LimbState {
     // ------------------------------------------------------------------ B. joints
 
-    fn cap(&self) -> (f32, f32) {
-        let s = self.settings();
-        (s.counterbore_mm * 0.5, s.seal_mm)
-    }
 
     /// The parts a joint in this window works with: its own, plus the core's for shoulder / hip
     /// sockets (the socket is cut into the core window's piece).
     fn joint_scope(&self, w: &PartWin, spot: Spot) -> (Model, HashMap<String, Asm>, Vec<String>) {
         let mut assign = w.assign();
         if spot.on_seam() && w.asm != Asm::Core {
-            if let Some(core) = &self.limbs.wins[0] {
+            if let Some(core) = &self.wins[0] {
                 let names: Vec<String> = core.model.parts.iter().map(|p| p.name.clone()).collect();
                 for n in &names {
                     assign.insert(n.clone(), Asm::Core);
@@ -799,7 +1053,7 @@ impl App {
     fn auto_place_win(&mut self, w: &mut PartWin) {
         let Some(c) = w.card.and_then(limbs::card) else { return };
         let (m, assign, _) = self.joint_scope(w, c.spot);
-        match limbs::auto_place(&m, &assign, &self.limbs.seams, w.asm, c.spot) {
+        match limbs::auto_place(&m, &assign, &self.seams, w.asm, c.spot) {
             Some((pivot, axis, r)) => {
                 let glide = w.place.as_ref().map(|p| p.pivot).unwrap_or(pivot);
                 w.place = Some(Placement { card: c.id, pivot: glide, target: pivot, axis, rot: [0.0; 3], scale: 1.0, auto_size: true, section_r: r, wall: None });
@@ -823,7 +1077,7 @@ impl App {
         let bend = limbs::bend_sign(&f, c.spot);
         let key = limbs::ghost_key(c, r, &w.clear, bend);
         if w.ghost.as_ref().map(|g| g.key) != Some(key) {
-            w.ghost = Some(limbs::build_ghost(c, r, &w.clear, bend, self.cap()));
+            w.ghost = Some(limbs::build_ghost(c, r, &w.clear, bend, self.cap));
         }
     }
 
@@ -834,8 +1088,10 @@ impl App {
         let Some(c) = limbs::card(p.card) else { return };
         let (target, axis, auto) = (p.target, p.axis, p.auto_size);
         let (scope, _, _) = self.joint_scope(w, c.spot);
-        let all: Vec<&Part> = scope.parts.iter().filter(|q| !q.name.starts_with("HW ")).collect();
         let own: Vec<&Part> = w.model.parts.iter().filter(|q| !q.name.starts_with("HW ")).collect();
+        // a socket joint: the core's pieces are the other side of the joint
+        let other: Vec<&Part> = scope.parts.iter().filter(|q| !q.name.starts_with("HW ") && !w.model.parts.iter().any(|o| o.name == q.name)).collect();
+        let (recv, host) = if other.is_empty() { (own.clone(), own.clone()) } else if c.host_child { (other.clone(), own.clone()) } else { (own.clone(), other.clone()) };
         if auto {
             if let Some((_, r, _)) = limbs::section(&own, add(target, scale(normalize(axis), 0.6)), axis, 25.0) {
                 if let Some(p) = w.place.as_mut() {
@@ -843,14 +1099,15 @@ impl App {
                 }
             }
         }
+        // (only the window's fields are touched here, so the part lists above stay borrowed)
         for _ in 0..9 {
-            self.ensure_ghost(w);
-            let (Some(p), Some(g)) = (&w.place, &w.ghost) else { return };
+            let Some(p) = w.place.as_mut() else { return };
+            ghost_for(p, &w.clear, self.cap, &mut w.ghost);
+            let Some(g) = w.ghost.as_ref() else { return };
             let Some((mut f, _)) = Self::frame_of(p) else { return };
             f.o = p.target;
-            let wall = limbs::wall_left(&all, &f, g);
+            let wall = limbs::wall_left(&recv, &host, &f, g);
             let shrink = w.auto_shrink && wall.map(|x| x < limbs::MIN_WALL).unwrap_or(false);
-            let p = w.place.as_mut().expect("placed");
             p.wall = wall;
             if shrink && p.scale > 0.45 {
                 p.scale *= 0.92;
@@ -862,7 +1119,7 @@ impl App {
 
     /// A picture of the card's joint (hardware solid, cutter outline), made once and cached.
     fn card_thumb(&mut self, ctx: &egui::Context, c: &'static Card, budget: &mut u32) -> Option<egui::TextureId> {
-        if let Some(t) = self.limbs.thumbs.get(c.id) {
+        if let Some(t) = self.thumbs.get(c.id) {
             return Some(t.id());
         }
         if *budget == 0 {
@@ -873,7 +1130,7 @@ impl App {
         let g = limbs::build_ghost(c, 4.6, &Clear { radial: c.radial, ..Clear::default() }, 1.0, (1.1, 0.4));
         let t = ctx.load_texture(format!("joint-card-{}", c.id), render_thumb(&g), egui::TextureOptions::LINEAR);
         let id = t.id();
-        self.limbs.thumbs.insert(c.id, t);
+        self.thumbs.insert(c.id, t);
         Some(id)
     }
 
@@ -962,7 +1219,7 @@ impl App {
         }
         // mirror the other side's joints (right windows)
         if let Some(src) = w.asm.mirror().filter(|_| w.asm.side() < 0.0) {
-            let n = self.limbs.wins[asm_index(src)].as_ref().map(|s| s.joints.len()).unwrap_or(0);
+            let n = self.wins[asm_index(src)].as_ref().map(|s| s.joints.len()).unwrap_or(0);
             ui.add_space(4.0);
             if ui.add_enabled(n > 0 && !w.busy(), egui::Button::new(format!("⇆ Mirror Joints from {} ({n})", src.label()))).on_hover_text("Body Symmetry (head excluded): copies the other side's joints onto this side, mirrored").clicked() {
                 self.mirror_into(w, src);
@@ -1067,8 +1324,8 @@ impl App {
         let c = limbs::card(p.card)?;
         // between the two segments cut at this spot, when they are both still there
         let pair = w.cuts.iter().rev().find(|x| x.spot == c.spot && length(sub(x.pivot, p.target)) < 0.6 && w.model.parts.iter().any(|q| q.name == x.parent) && w.model.parts.iter().any(|q| q.name == x.child)).map(|x| (x.parent.clone(), x.child.clone()));
-        let chin = self.limbs.wins[0].as_ref().map(|c| limbs::chin_y(&c.model)).unwrap_or(f32::MAX);
-        Some(JointJob { asm: w.asm, card: p.card, pivot: p.target, axis: p.axis, rot: p.rot, r: limbs::joint_r(p.section_r, p.scale), clear: w.clear, cap: self.cap(), chin_y: chin, pair })
+        let chin = self.wins[0].as_ref().map(|c| limbs::chin_y(&c.model)).unwrap_or(f32::MAX);
+        Some(JointJob { asm: w.asm, card: p.card, pivot: p.target, axis: p.axis, rot: p.rot, r: limbs::joint_r(p.section_r, p.scale), clear: w.clear, cap: self.cap, chin_y: chin, pair })
     }
 
     fn apply_joint_win(&mut self, w: &mut PartWin) {
@@ -1085,10 +1342,14 @@ impl App {
         let Some(c) = limbs::card(job.card) else { return };
         let (model, assign, core_names) = self.joint_scope(w, c.spot);
         let name = format!("{}{}", c.spot.label(), job.asm.suffix());
+        w.badge = None;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let t = Instant::now();
-            let out = limbs::apply_joint(&model, &assign, &job).map(|o| WinOut { model: o.model, note: o.note, cut: None, joint: Some(o.rec), core_names });
+            let out = limbs::apply_joint(&model, &assign, &job).map(|o| {
+                let wt = all_watertight(&o.model);
+                WinOut { model: o.model, note: o.note, cut: None, joint: Some(o.rec), core_names, wt }
+            });
             crate::app::time_log("window joint Boolean (background)", t);
             let _ = tx.send(out);
         });
@@ -1096,27 +1357,40 @@ impl App {
     }
 
     /// A finished cut / joint replaces the window's mesh (and the core's, for a socket) at once.
-    fn poll_win(&mut self, w: &mut PartWin) {
-        let Some((rx, t, what)) = &w.job else { return };
-        let Ok(res) = rx.try_recv() else { return };
+    /// True when a finished job replaced (or refused) something, so the window repaints.
+    fn poll_win(&mut self, w: &mut PartWin) -> bool {
+        let Some((rx, t, what)) = &w.job else { return false };
+        let res = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) if t.elapsed().as_secs_f32() <= JOB_TIMEOUT_S => return false,
+            // timeout guard: a malformed or very dense mesh gets a clear message instead of a hang
+            // (the worker's late result is simply dropped)
+            Err(std::sync::mpsc::TryRecvError::Empty) => Err(format!(
+                "took longer than {JOB_TIMEOUT_S:.0} s and was stopped — the mesh may be malformed or very dense ({} tris). Try Sculpt & Fix → Repair / Remesh, then again",
+                w.tris()
+            )),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the background job stopped unexpectedly".into()),
+        };
         let (secs, what) = (t.elapsed().as_secs_f32(), what.clone());
         w.job = None;
         match res {
             Ok(out) => {
                 let touches_core = !out.core_names.is_empty();
-                let core_before = if touches_core { self.limbs.wins[0].as_ref().map(|c| c.model.clone()) } else { None };
-                w.undo.push(Snap { model: w.model.clone(), cuts: w.cuts.len(), joints: w.joints.len(), core: core_before });
+                let core_before = if touches_core { self.wins[0].as_ref().map(|c| c.model.clone()) } else { None };
+                w.undo.push(Snap { model: w.model.clone(), cuts: w.cuts.len(), joints: w.joints.len(), core: core_before, wt: w.wt });
+                w.wt = out.wt;
                 let mine: Vec<usize> = (0..out.model.parts.len()).filter(|&i| !out.core_names.contains(&out.model.parts[i].name)).collect();
                 let mut m = keep_parts(&out.model, &mine);
                 m.name = w.model.name.clone();
                 w.model = m;
                 if touches_core {
                     let theirs: Vec<usize> = (0..out.model.parts.len()).filter(|&i| out.core_names.contains(&out.model.parts[i].name)).collect();
-                    if let Some(core) = self.limbs.wins[0].as_mut() {
+                    if let Some(core) = self.wins[0].as_mut() {
                         let mut cm = keep_parts(&out.model, &theirs);
                         cm.name = core.model.name.clone();
                         core.model = cm;
                         core.bvh = None;
+                        core.wt = out.wt;
                     }
                 }
                 if let Some(c) = out.cut {
@@ -1134,17 +1408,19 @@ impl App {
             Err(e) => {
                 w.queue.clear();
                 w.badge = Some((false, format!("{what} NOT applied: {e}")));
-                self.warn(format!("{what} NOT applied: {e}"));
+                self.log(false, format!("{what} NOT applied: {e}"));
             }
         }
+        true
     }
 
     fn undo_win(&mut self, w: &mut PartWin) {
         let Some(s) = w.undo.pop() else { return };
         w.model = s.model;
+        w.wt = s.wt;
         w.cuts.truncate(s.cuts);
         w.joints.truncate(s.joints);
-        if let (Some(cm), Some(core)) = (s.core, self.limbs.wins[0].as_mut()) {
+        if let (Some(cm), Some(core)) = (s.core, self.wins[0].as_mut()) {
             core.model = cm;
             core.bvh = None;
         }
@@ -1153,8 +1429,8 @@ impl App {
     }
 
     fn mirror_into(&mut self, w: &mut PartWin, src: Asm) {
-        let Some(s) = self.limbs.wins[asm_index(src)].as_ref() else { return };
-        let (lo, hi) = self.model.as_ref().map(|m| m.bounds()).unwrap_or(([0.0; 3], [0.0; 3]));
+        let Some(s) = self.wins[asm_index(src)].as_ref() else { return };
+        let (lo, hi) = self.figure_bounds();
         let mid = (lo[0] + hi[0]) * 0.5;
         let jobs: Vec<JointJob> = s
             .joints
@@ -1223,7 +1499,7 @@ fn opts(view_id: u32, cut_plane: Option<(V3, V3)>) -> crate::render::DrawOptions
     }
 }
 
-impl App {
+impl LimbState {
     // ------------------------------------------------------------------ a window's 3D view
 
     fn win_bvh(w: &mut PartWin) {
@@ -1273,6 +1549,23 @@ impl App {
     }
 
     fn win_view(&mut self, ui: &mut egui::Ui, w: &mut PartWin, size: Vec2) {
+        // ease the drawn joint towards where it is wanted (frame-rate independent), in this
+        // window's own frames; keep repainting only while it moves
+        let dt = ui.input(|i| i.stable_dt).clamp(1e-4, 0.1);
+        let mut moving = w.drag.is_some();
+        if let Some(p) = w.place.as_mut() {
+            let d = sub(p.target, p.pivot);
+            if length(d) > 0.004 {
+                let k = if w.smoothing { 1.0 - (-dt * 26.0).exp() } else { 1.0 };
+                p.pivot = add(p.pivot, scale(d, k));
+                moving = true;
+            } else {
+                p.pivot = p.target;
+            }
+        }
+        if moving || w.orbit != (0.0, 0.0) {
+            ui.ctx().request_repaint();
+        }
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let consumed = self.win_input(ui, w, &resp, rect);
         let mut spin = w.orbit;
@@ -1309,7 +1602,7 @@ impl App {
         };
         painter.text(rect.left_bottom() + egui::vec2(8.0, -6.0), egui::Align2::LEFT_BOTTOM, hint, egui::FontId::proportional(10.5), Color32::from_gray(140));
         if w.drag.is_some() {
-            painter.text(rect.right_top() + egui::vec2(-8.0, 6.0), egui::Align2::RIGHT_TOP, format!("{:.0} fps{}", self.limbs.fps, if ui.input(|i| i.modifiers.shift) { " · fine 0.1×" } else { "" }), egui::FontId::proportional(11.0), Color32::from_gray(190));
+            painter.text(rect.right_top() + egui::vec2(-8.0, 6.0), egui::Align2::RIGHT_TOP, format!("{:.0} fps{}", self.fps, if ui.input(|i| i.modifiers.shift) { " · fine 0.1×" } else { "" }), egui::FontId::proportional(11.0), Color32::from_gray(190));
         }
     }
 
@@ -1407,7 +1700,7 @@ impl App {
         if resp.clicked() && !hits.is_empty() {
             consumed = true;
             let assign = w.assign();
-            if let Some((pivot, axis, r)) = limbs::snap_click(&w.model, &assign, &self.limbs.seams, w.asm, &hits, o, d) {
+            if let Some((pivot, axis, r)) = limbs::snap_click(&w.model, &assign, &self.seams, w.asm, &hits, o, d) {
                 if joints {
                     let c = w.card.and_then(limbs::card).expect("card");
                     if c.spot.on_seam() {
@@ -1495,185 +1788,291 @@ impl App {
     }
 }
 
-impl App {
-    // ------------------------------------------------------------------ Combine & Export
+impl LimbState {
+    // ------------------------------------------------------------------ Assembly & Export
 
     fn seam_rec(&self, a: Asm) -> Option<&JointRec> {
-        self.limbs.wins[asm_index(a)].as_ref()?.joints.iter().rev().find(|r| limbs::card(r.job.card).map(|c| c.spot.on_seam()).unwrap_or(false))
+        self.wins[asm_index(a)].as_ref()?.joints.iter().rev().find(|r| limbs::card(r.job.card).map(|c| c.spot.on_seam()).unwrap_or(false))
     }
 
-    fn combine_controls(&mut self, ui: &mut egui::Ui) {
-        let mut action: Option<(usize, bool)> = None;
-        for (k, a) in Asm::LIMBS.iter().enumerate() {
-            let attached = self.limbs.attached[k];
-            let (joints, cuts, tris) = self.limbs.wins[asm_index(*a)].as_ref().map(|w| (w.joints.len(), w.cuts.len(), w.tris())).unwrap_or((0, 0, 0));
-            let socket = if a.is_arm() { "Shoulder" } else { "Hip" };
-            let seam = self.seam_rec(*a).map(|r| (limbs::card(r.job.card).map(|c| c.title).unwrap_or("?"), r.job.clear));
-            egui::Frame::new().fill(if attached { Color32::from_rgb(26, 44, 34) } else { Color32::from_rgb(33, 36, 44) }).corner_radius(8.0).inner_margin(7.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(a.label()).strong().size(13.5));
-                    ui.label(RichText::new(if attached { "attached" } else { "not attached" }).size(11.0).color(if attached { OK } else { Color32::from_gray(150) }));
-                });
-                ui.label(RichText::new(format!("{cuts} cut(s) · {joints} joint(s) · {} tris", fmt_tris(tris))).size(11.0).color(Color32::from_gray(165)));
-                match seam {
-                    Some((title, c)) => ui.label(RichText::new(format!("{socket} socket: {title} · radial {:.2} · cheek {:.2} · pin +{:.2} mm", c.radial, c.axial, c.pin)).size(11.0).color(OK)),
-                    None => ui.label(RichText::new(format!("{socket} socket: none yet (add it in the {} window)", a.label())).size(11.0).color(WARN)),
-                };
-                if !attached {
-                    if ui.button(format!("[ + ] Attach {}", a.label())).clicked() {
-                        action = Some((k, true));
+    /// The Part Menu: click a part to add it to the Assembly (click again to take it out).
+    pub fn part_menu(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Part Menu — click to add / remove").strong());
+        let mut toggled = None;
+        for (k, a) in Asm::ALL.iter().enumerate() {
+            let Some(w) = self.wins[k].as_ref() else { continue };
+            let on = self.attached[k];
+            let label = format!("{}  {}", if on { "☑" } else { "☐" }, if *a == Asm::Core { "Core (Torso / Head / Hips)" } else { a.label() });
+            let text = RichText::new(label).size(13.0).color(if on { OK } else { Color32::from_gray(225) });
+            let r = ui.add(egui::Button::new(text).fill(if on { Color32::from_rgb(26, 44, 34) } else { Color32::from_rgb(40, 43, 52) }).min_size(Vec2::new(ui.available_width().min(320.0), 26.0)));
+            let info = format!("{} cut(s) · {} joint(s) · {} tris", w.cuts.len(), w.joints.len(), fmt_tris(w.tris()));
+            if r.on_hover_text(info).clicked() {
+                toggled = Some(k);
+            }
+            if on && *a != Asm::Core {
+                let socket = if a.is_arm() { "shoulder" } else { "hip" };
+                let line = match self.seam_rec(*a) {
+                    Some(r) => {
+                        let title = limbs::card(r.job.card).map(|c| c.title).unwrap_or("?");
+                        let clash = self.interfere.iter().find(|x| x.0 == *a).map(|x| x.1);
+                        match clash {
+                            Some(v) if v > 0.5 => format!("⚠ {socket}: {title} — {v:.1} mm³ interference"),
+                            Some(_) => format!("✔ {socket}: {title}, ball centred in its socket, clear (radial {:.2} mm)", r.job.clear.radial),
+                            None => format!("{socket}: {title} — checking fit…"),
+                        }
                     }
-                } else if ui.button(format!("Detach {} (back to its window)", a.label())).clicked() {
-                    action = Some((k, false));
-                }
-            });
-            ui.add_space(3.0);
-        }
-        if let Some((k, attach)) = action {
-            let a = Asm::LIMBS[k];
-            self.limbs.attached[k] = attach;
-            self.rebuild_combine();
-            if attach {
-                let fit = self.seam_rec(a).map(|r| format!("fit radial {:.2} mm, cheek {:.2} mm", r.job.clear.radial, r.job.clear.axial)).unwrap_or_else(|| "no socket joint yet".into());
-                self.good(format!("{} attached to the core with its own cut and jointed mesh ({fit})", a.label()));
-            } else {
-                if let Some(w) = self.limbs.wins[asm_index(a)].as_mut() {
-                    w.open = true;
-                    w.focus_req = true;
-                }
-                self.info(format!("{} detached — its window is in front to keep working", a.label()));
+                    None => format!("{socket}: no socket joint yet (add it in the {} window)", a.label()),
+                };
+                let bad = line.starts_with('⚠');
+                ui.label(RichText::new(line).size(11.0).color(if bad { BAD } else { Color32::from_gray(170) }));
             }
         }
+        if let Some(k) = toggled {
+            self.attached[k] = !self.attached[k];
+            self.rebuild_combine();
+            self.combine_framed = false;
+            self.start_assembly_check();
+            if self.scene != Some(Scene::Assembly) {
+                self.open_scene(Scene::Assembly, false);
+            }
+            let a = Asm::ALL[k];
+            self.log(true, format!("{} {} the Assembly", a.label(), if self.attached[k] { "added to" } else { "taken out of" }));
+        }
         ui.add_space(4.0);
-        if ui.add(egui::Button::new(RichText::new("💾  Export All STLs").size(15.0).strong().color(Color32::WHITE)).fill(ACCENT).min_size(Vec2::new(ui.available_width(), 34.0))).on_hover_text("Every part from every window, and every separate hub, knee block and pin, as its own watertight STL").clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Reset / Clear Assembly").clicked() {
+                self.attached = [false; 5];
+                self.interfere.clear();
+                self.rebuild_combine();
+            }
+            if ui.button("Open Assembly window").clicked() {
+                self.open_scene(Scene::Assembly, false);
+            }
+        });
+        let exporting = self.export_job.is_some();
+        if ui.add_enabled(!exporting, egui::Button::new(RichText::new(if exporting { "⏳ Exporting…" } else { "💾  Export All STLs" }).size(14.0).strong().color(Color32::WHITE)).fill(ACCENT).min_size(Vec2::new(ui.available_width().min(320.0), 32.0))).on_hover_text("Every part from every window, and every separate hub, knee block and pin, as its own watertight STL (written in the background)").clicked() {
             self.export_all_stls();
         }
     }
 
-    fn combine_window_ui(&mut self, ui: &mut egui::Ui) {
-        let avail = ui.available_size();
-        let side_w = 300.0f32.min(avail.x * 0.45);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(Vec2::new(side_w, avail.y), egui::Layout::top_down(egui::Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt("combine-side").auto_shrink([false, false]).max_height(avail.y).show(ui, |ui| {
-                    ui.set_width(side_w - 14.0);
-                    ui.set_max_width(side_w - 14.0);
-                    ui.label(RichText::new("The core, with each attached limb pulled from its own window.").size(11.5).color(Color32::from_gray(180)));
-                    ui.add_space(4.0);
-                    self.combine_controls(ui);
-                });
+    /// Interference between each added limb and the core, in the background.
+    fn start_assembly_check(&mut self) {
+        self.interfere.clear();
+        let Some(core) = self.wins[0].as_ref().filter(|_| self.attached[0]).map(|w| w.model.parts.iter().filter(|p| !limbs::is_head(&p.name)).cloned().collect::<Vec<_>>()) else {
+            self.asm_job = None;
+            return;
+        };
+        let limbs_in: Vec<(Asm, Vec<Part>)> = Asm::LIMBS.iter().filter(|a| self.attached[asm_index(**a)] && self.seam_rec(**a).is_some()).filter_map(|a| self.wins[asm_index(*a)].as_ref().map(|w| (*a, w.model.parts.clone()))).collect();
+        if limbs_in.is_empty() {
+            self.asm_job = None;
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let out: Vec<(Asm, f64)> = limbs_in.iter().map(|(a, parts)| (*a, limbs::interference(parts, &core))).collect();
+            let _ = tx.send(out);
+        });
+        self.asm_job = Some((rx, Instant::now()));
+    }
+
+    fn poll_assembly(&mut self) {
+        let Some((rx, t)) = &self.asm_job else { return };
+        match rx.try_recv() {
+            Ok(v) => {
+                self.asm_job = None;
+                for (a, vol) in &v {
+                    if *vol > 0.5 {
+                        self.log(false, format!("{} overlaps the core by {vol:.1} mm³ — check its socket clearance", a.label()));
+                    }
+                }
+                self.interfere = v;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) if t.elapsed().as_secs_f32() <= JOB_TIMEOUT_S => {}
+            Err(_) => {
+                self.asm_job = None;
+                self.log(false, "The assembly fit check took too long and was stopped (the parts are still shown).");
+            }
+        }
+    }
+
+    /// The Assembly window: the Part Menu in a drawer, the parts clicked in, full-bleed 3D view.
+    fn assembly_body(&mut self, ui: &mut egui::Ui) {
+        egui::SidePanel::left("assembly-drawer").resizable(true).default_width(330.0).min_width(240.0).show_inside(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("assembly-side").auto_shrink([false, false]).show(ui, |ui| {
+                ui.label(RichText::new("Assembly & Export").strong().size(15.0).color(ACCENT));
+                ui.label(RichText::new("Each part appears here as you click it, exactly as you left it in its window.").size(11.5).color(Color32::from_gray(180)));
+                ui.add_space(4.0);
+                self.part_menu(ui);
             });
+        });
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
             let size = ui.available_size().max(Vec2::new(200.0, 200.0));
             let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
-            if self.limbs.combine_model.is_none() {
-                self.rebuild_combine();
+            if resp.double_clicked() || !self.combine_framed {
+                let (lo, hi) = self.figure_bounds();
+                self.combine_cam.frame(lo, hi);
+                self.combine_framed = true;
             }
-            if resp.double_clicked() || self.limbs.combine_cam.distance == Camera::default().distance {
-                if let Some(m) = &self.limbs.combine_model {
-                    let (lo, hi) = m.bounds();
-                    self.limbs.combine_cam.frame(lo, hi);
-                }
+            let mut spin = self.combine_orbit;
+            nav(ui, &resp, &mut self.combine_cam, &mut spin, rect, false);
+            self.combine_orbit = spin;
+            if spin != (0.0, 0.0) {
+                ui.ctx().request_repaint();
             }
-            let mut spin = self.limbs.combine_orbit;
-            nav(ui, &resp, &mut self.limbs.combine_cam, &mut spin, rect, false);
-            self.limbs.combine_orbit = spin;
+            // limbs that clash with the core are drawn red
+            let mut o = opts(COMBINE_VIEW, None);
+            if let Some(m) = &self.combine_model {
+                let bad: Vec<String> = self.interfere.iter().filter(|x| x.1 > 0.5).filter_map(|x| self.wins[asm_index(x.0)].as_ref()).flat_map(|w| w.model.parts.iter().map(|p| p.name.clone())).collect();
+                o.highlight = m.parts.iter().enumerate().filter(|(_, p)| bad.contains(&p.name)).map(|(i, _)| i).collect();
+            }
             let painter = ui.painter_at(rect);
-            let drawn = crate::render::draw_scene(&painter, &self.limbs.combine_cam, rect, self.limbs.combine_model.as_ref(), &opts(COMBINE_VIEW, None));
-            let n = self.limbs.attached.iter().filter(|a| **a).count();
-            painter.text(rect.left_top() + egui::vec2(8.0, 6.0), egui::Align2::LEFT_TOP, format!("Core + {n} attached limb(s) · {} tris", fmt_tris(drawn)), egui::FontId::proportional(11.5), Color32::from_gray(175));
+            let drawn = crate::render::draw_scene(&painter, &self.combine_cam, rect, self.combine_model.as_ref(), &o);
+            let n = self.attached.iter().filter(|a| **a).count();
+            let text = if n == 0 { "Empty — click a part in the Part Menu to add it".to_string() } else { format!("{n} part(s) · {} tris · double-click to frame", fmt_tris(drawn)) };
+            painter.text(rect.left_top() + egui::vec2(8.0, 6.0), egui::Align2::LEFT_TOP, text, egui::FontId::proportional(12.0), Color32::from_gray(185));
+            if self.asm_job.is_some() {
+                painter.text(rect.right_top() + egui::vec2(-8.0, 6.0), egui::Align2::RIGHT_TOP, "checking the fit…", egui::FontId::proportional(11.5), Color32::from_gray(170));
+            }
         });
     }
 
+    /// Writes every part as its own STL on a background thread (the folder dialog and the
+    /// watertight checks included), so the window keeps drawing.
     pub fn export_all_stls(&mut self) {
-        let parts: Vec<Part> = self.limbs.wins.iter().flatten().flat_map(|w| w.model.parts.iter().cloned()).collect();
+        let parts: Vec<Part> = self.wins.iter().flatten().flat_map(|w| w.model.parts.iter().cloned()).collect();
         if parts.is_empty() {
             return;
         }
-        let Some(dir) = rfd::FileDialog::new().set_title("Folder for all part STLs").pick_folder() else { return };
-        let names: Vec<String> = parts.iter().map(|p| p.name.clone()).collect();
-        let numbered = crate::steps_ui::numbered_names(&names);
-        let (mut ok, mut open) = (0, Vec::new());
-        for (i, p) in parts.iter().enumerate() {
-            let file = dir.join(numbered.iter().find(|x| x.0 == i).map(|x| x.1.clone()).unwrap_or_else(|| format!("{i:02}_part.stl")));
-            if !(Model { name: String::new(), parts: vec![p.clone()] }).manifold_report().is_watertight() {
-                open.push(p.name.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let Some(dir) = rfd::FileDialog::new().set_title("Folder for all part STLs").pick_folder() else {
+                let _ = tx.send((true, "Export cancelled.".to_string()));
+                return;
+            };
+            let names: Vec<String> = parts.iter().map(|p| p.name.clone()).collect();
+            let numbered = crate::steps_ui::numbered_names(&names);
+            let (mut ok, mut open) = (0, Vec::new());
+            for (i, p) in parts.iter().enumerate() {
+                let file = dir.join(numbered.iter().find(|x| x.0 == i).map(|x| x.1.clone()).unwrap_or_else(|| format!("{i:02}_part.stl")));
+                if !(Model { name: String::new(), parts: vec![p.clone()] }).manifold_report().is_watertight() {
+                    open.push(p.name.clone());
+                }
+                if save_stl(&[p], &file).is_ok() {
+                    ok += 1;
+                }
             }
-            if save_stl(&[p], &file).is_ok() {
-                ok += 1;
-            }
-        }
-        if open.is_empty() {
-            self.good(format!("Saved {ok} STLs to {} — every part watertight", dir.display()));
-        } else {
-            self.warn(format!("Saved {ok} STLs to {} — not watertight: {}", dir.display(), open.join(", ")));
-        }
+            let msg = if open.is_empty() { (true, format!("Saved {ok} STLs to {} — every part watertight", dir.display())) } else { (false, format!("Saved {ok} STLs to {} — not watertight: {}", dir.display(), open.join(", "))) };
+            let _ = tx.send(msg);
+        });
+        self.export_job = Some(rx);
     }
 
-    fn with_win(&mut self, a: Asm, f: impl FnOnce(&mut App, &mut PartWin)) {
+    fn with_win(&mut self, a: Asm, f: impl FnOnce(&mut LimbState, &mut PartWin)) {
         let i = asm_index(a);
-        if let Some(mut w) = self.limbs.wins[i].take() {
+        if let Some(mut w) = self.wins[i].take() {
             f(self, &mut w);
-            self.limbs.wins[i] = Some(w);
+            self.wins[i] = Some(w);
         }
     }
+}
 
-    /// Check hook `ACTIONCRAFT_LIMB_DEMO=windows|arm|combine`: split the loaded figure (the windows
-    /// open), then in the Left Arm window cut the elbow and the wrist and apply an elbow joint on the
-    /// cut (`arm`), then attach both arms in Combine & Export (`combine`).
+impl App {
+    /// Check hook `ACTIONCRAFT_LIMB_DEMO=windows|arm|switch|combine`: split the loaded figure, then in
+    /// the Left Arm window cut the elbow and the wrist and apply the integrated shoulder ball and an
+    /// elbow joint (`arm`); `switch` also flips between all five part windows 12 times; `combine`
+    /// adds the core and both arms to the Assembly. `ACTIONCRAFT_PART_MAX=1` maximises first.
     fn limb_demo_step(&mut self) {
         use std::sync::atomic::{AtomicU8, Ordering};
         static STAGE: AtomicU8 = AtomicU8::new(0);
         let Ok(spec) = std::env::var("ACTIONCRAFT_LIMB_DEMO") else { return };
-        if self.model.is_none() || self.limbs.split_job.is_some() || self.startup_check_pending || self.limbs.wins.iter().flatten().any(|w| w.busy()) {
+        if self.model.is_none() || self.limbs.split_job.is_some() || self.startup_check_pending || self.limbs.wins.iter().flatten().any(|w| w.busy()) || self.limbs.pending.is_some() {
             return;
         }
-        let st = STAGE.load(Ordering::SeqCst);
+        let stage = STAGE.load(Ordering::SeqCst);
         let next = |n: u8| STAGE.store(n, Ordering::SeqCst);
-        match st {
+        let st = &mut self.limbs;
+        match stage {
             0 => {
                 next(1);
                 self.run_split();
             }
-            1 if self.any_windows() => next(if spec == "windows" { 99 } else { 2 }),
+            1 if st.any_windows() => {
+                if spec == "windows" {
+                    next(99);
+                    st.demo_done = true;
+                } else {
+                    next(2);
+                    st.open_scene(Scene::Part(asm_index(Asm::LeftArm)), std::env::var_os("ACTIONCRAFT_PART_MAX").is_some());
+                }
+            }
             2 | 3 => {
-                let spot = if st == 2 { Spot::Elbow } else { Spot::Wrist };
-                next(st + 1);
-                self.with_win(Asm::LeftArm, |app, w| {
+                let spot = if stage == 2 { Spot::Elbow } else { Spot::Wrist };
+                next(stage + 1);
+                st.with_win(Asm::LeftArm, |st, w| {
                     w.mode = Mode::Cut;
                     w.cut_spot = Some(spot);
-                    w.cut = limbs::auto_place(&w.model, &w.assign(), &app.limbs.seams, w.asm, spot);
-                    app.apply_cut(w);
+                    w.cut = limbs::auto_place(&w.model, &w.assign(), &st.seams, w.asm, spot);
+                    st.apply_cut(w);
                 });
             }
-            4 => {
-                next(5);
-                self.with_win(Asm::LeftArm, |app, w| {
+            4 | 5 => {
+                let id = if stage == 4 { "sh_slotted_ball" } else { "elbow_silurian" };
+                next(stage + 1);
+                st.with_win(Asm::LeftArm, |st, w| {
                     w.mode = Mode::Joints;
-                    if let Some(c) = limbs::card("elbow_silurian") {
-                        app.select_card(w, c);
+                    if let Some(c) = limbs::card(id) {
+                        st.select_card(w, c);
                     }
-                    app.apply_joint_win(w);
+                    st.apply_joint_win(w);
+                    if let Some((ok, msg)) = &w.badge {
+                        if !ok {
+                            eprintln!("ActionCraft window demo: FAILED to start {id}: {msg}");
+                        }
+                    }
                 });
             }
-            5 => {
-                next(6);
-                self.with_win(Asm::LeftArm, |app, w| {
+            6 => {
+                next(if spec == "switch" { 10 } else { 7 });
+                st.with_win(Asm::LeftArm, |st, w| {
+                    for r in &w.joints {
+                        eprintln!("ActionCraft window demo: joint {} host {} recv {} tris {:?} hw {:?}", r.name, r.host, r.recv, r.tris, r.hardware);
+                    }
                     if let Some((ok, msg)) = &w.badge {
                         eprintln!("ActionCraft window demo: {} {msg}", if *ok { "OK" } else { "FAILED" });
                     }
                     eprintln!("ActionCraft window demo: Left Arm segments {:?}", w.model.parts.iter().map(|p| format!("{} ({} tris)", p.name, p.tris.len())).collect::<Vec<_>>());
-                    // the next joint shown as a ghost, ready to place
                     if let Some(c) = limbs::card("wrist_swivel") {
-                        app.select_card(w, c);
+                        st.select_card(w, c);
                     }
-                    w.focus_req = true;
                 });
+                if let Some(core) = &st.wins[0] {
+                    eprintln!("ActionCraft window demo: Core segments {:?}", core.model.parts.iter().map(|p| format!("{} ({} tris)", p.name, p.tris.len())).collect::<Vec<_>>());
+                }
+            }
+            7 => {
+                next(8);
                 if spec == "combine" {
-                    self.limbs.attached = [true, true, false, false];
-                    self.rebuild_combine();
-                    self.limbs.combine_open = true;
+                    st.attached = [true, true, true, false, false];
+                    st.rebuild_combine();
+                    st.start_assembly_check();
+                    st.open_scene(Scene::Assembly, false);
                     self.tab = Tab::Combine;
+                } else {
+                    st.open_scene(Scene::Part(asm_index(Asm::LeftArm)), false);
+                }
+            }
+            8 => {
+                next(9);
+                st.demo_done = true;
+            }
+            // the freeze check: flip between the five part windows, one switch per frame
+            10..=69 => {
+                let k = (stage - 10) as usize;
+                next(stage + 1);
+                st.open_scene(Scene::Part(k % 5), false);
+                if stage == 69 {
+                    eprintln!("ActionCraft window demo: {} window switches done, the UI kept drawing", st.switches + 1);
+                    next(7);
                 }
             }
             _ => {}

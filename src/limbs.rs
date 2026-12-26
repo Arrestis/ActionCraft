@@ -200,11 +200,11 @@ pub const CARDS: &[Card] = &[
     Card { id: "neck_collar", spot: Spot::Neck, title: "Trapped Collar Swivel", badge: "Default", summary: "Collared neck peg on the head, socket in the collar: turns 360°", fam: Fam::Swivel { collar: true }, default: true, host_child: true, radial: 0.15 },
     Card { id: "neck_ball", spot: Spot::Neck, title: "Internal Ball-and-Socket", badge: "Ball-Slot", summary: "Ball on the neck stem, captured inside the collar", fam: Fam::Ball { slot: false, mini: false }, default: false, host_child: true, radial: 0.15 },
     Card { id: "waist_swivel", spot: Spot::Waist, title: "Collared Waist Swivel + Pelvis T-Bar", badge: "Default", summary: "Collared swivel peg from the pelvis up into the torso", fam: Fam::Swivel { collar: true }, default: true, host_child: true, radial: 0.15 },
-    Card { id: "sh_slotted_ball", spot: Spot::Shoulder, title: "Slotted Ball Joint", badge: "Default", summary: "Ball w/ Slotted Disc + Center Pin (nested disc-peg core)", fam: Fam::Ball { slot: true, mini: false }, default: true, host_child: false, radial: 0.15 },
+    Card { id: "sh_slotted_ball", spot: Spot::Shoulder, title: "Silurian Integrated Shoulder Ball", badge: "Silurian", summary: "Slotted ball + centre pin fused onto the arm; its socket is cut into the torso", fam: Fam::Ball { slot: true, mini: false }, default: true, host_child: true, radial: 0.15 },
     Card { id: "sh_disc_hub", spot: Spot::Shoulder, title: "Standalone Disc-and-Peg Hub", badge: "Silurian", summary: "Separate hub: swivel peg in the torso, pinned disc in the arm", fam: Fam::SwivelHinge, default: false, host_child: false, radial: 0.10 },
     Card { id: "sh_double_peg", spot: Spot::Shoulder, title: "Double-Peg Ball Joint", badge: "Ball-Slot", summary: "Separate peg-and-ball: peg in the torso, ball in the arm", fam: Fam::DoubleBall, default: false, host_child: false, radial: 0.15 },
     Card { id: "bicep_swivel", spot: Spot::Bicep, title: "Cut Swivel Peg", badge: "Default", summary: "Cut Swivel Peg with a snap rib: the arm twists 360°", fam: Fam::Swivel { collar: false }, default: true, host_child: false, radial: 0.10 },
-    Card { id: "elbow_silurian", spot: Spot::Elbow, title: "Silurian-Style Swivel-Hinge", badge: "Silurian", summary: "Silurian 3-Stage Swivel-Hinge: swivel peg + pinned clevis", fam: Fam::SwivelHinge, default: true, host_child: true, radial: 0.10 },
+    Card { id: "elbow_silurian", spot: Spot::Elbow, title: "Silurian-Style Swivel-Hinge", badge: "Silurian", summary: "Clevis in the upper arm; pinned disc + swivel peg the forearm seats on", fam: Fam::SwivelHinge, default: true, host_child: true, radial: 0.10 },
     Card { id: "elbow_single", spot: Spot::Elbow, title: "Basic Single-Hinge Elbow", badge: "Default", summary: "Forearm tongue in a U-clevis, one 1.5 mm pin", fam: Fam::Hinge, default: false, host_child: true, radial: 0.10 },
     Card { id: "wrist_swivel", spot: Spot::Wrist, title: "Cut Swivel", badge: "Default", summary: "Cut Swivel Peg on the hand into the forearm", fam: Fam::Swivel { collar: false }, default: true, host_child: true, radial: 0.10 },
     Card { id: "wrist_ball", spot: Spot::Wrist, title: "Mini Ball Joint", badge: "Ball-Slot", summary: "Small ball on the hand, captured in the forearm", fam: Fam::Ball { slot: false, mini: true }, default: false, host_child: true, radial: 0.15 },
@@ -479,6 +479,9 @@ pub fn build_geo(card: &Card, r: f32, cl: &Clear, bend: f32, cap: (f32, f32)) ->
             g.male.add.push(sph(rb, [0.0, 0.0, c]));
             g.male.add.push(cyl_z(rs, rs, -embed, c));
             g.recv_cut.add_in(sph(rb + rad, [0.0, 0.0, c]));
+            // 0.2 mm relief groove round the socket's equator, so it snaps over the ball without
+            // cracking resin
+            g.recv_cut.add_in(cyl_z(rb + rad + 0.2, rb + rad + 0.2, c - 0.25, c + 0.25));
             let mouth = (rs + rad + c * (cl.relief_deg * 0.5).to_radians().tan()).min(rb * 0.88).max(rs + rad);
             g.recv_cut.add_in(cyl_z(mouth, rs + rad, -0.02, c));
             if slotted {
@@ -780,10 +783,12 @@ pub fn best_axis(parts: &[&Part], c: V3, guess: V3, max_d: f32) -> V3 {
 }
 
 /// Thinnest wall left round the ghost's cutters (mm): per angle bin the skin's nearest crossing minus
-/// the cutter's reach, at a few heights along the cutter. None when it can't be measured.
-pub fn wall_left(parts: &[&Part], f: &Frame, g: &Ghost) -> Option<f32> {
+/// the cutter's reach, at a few heights along the cutter. The receiver's socket is measured against
+/// the receiver's pieces only and the host's against the host's (an integrated shoulder ball sits
+/// inside the arm's own shape as well as the body's). None when it can't be measured.
+pub fn wall_left(recv: &[&Part], host: &[&Part], f: &Frame, g: &Ghost) -> Option<f32> {
     let mut worst: Option<f32> = None;
-    for (bins, z) in [(&g.recv_bins, g.recv_z), (&g.host_bins, g.host_z)] {
+    for (bins, z, parts) in [(&g.recv_bins, g.recv_z, recv), (&g.host_bins, g.host_z, host)] {
         if z.1 - z.0 < 0.05 || bins.iter().all(|b| *b == 0.0) {
             continue;
         }
@@ -794,18 +799,26 @@ pub fn wall_left(parts: &[&Part], f: &Frame, g: &Ghost) -> Option<f32> {
             for p in parts {
                 plane_points(p, o, f.z, 40.0, &mut pts);
             }
-            let mut near = [f32::MAX; BINS];
+            // per angle bin: the first skin crossing beyond the cutter's reach is the wall that is
+            // left (crossings inside the reach — a pocket already there — are cut away anyway); if
+            // every crossing lies inside the reach, the cutter breaks out (negative wall)
+            let mut beyond = [f32::MAX; BINS];
+            let mut farthest = [f32::MIN; BINS];
             for q in &pts {
                 let l = f.local(*q);
                 let r = (l[0] * l[0] + l[1] * l[1]).sqrt();
                 let b = bin_of(l[0], l[1]);
-                near[b] = near[b].min(r);
+                farthest[b] = farthest[b].max(r);
+                if r > bins[b] {
+                    beyond[b] = beyond[b].min(r);
+                }
             }
             for b in 0..BINS {
-                if near[b] < f32::MAX && bins[b] > 0.0 {
-                    let w = near[b] - bins[b];
-                    worst = Some(worst.map_or(w, |x: f32| x.min(w)));
+                if bins[b] <= 0.0 || farthest[b] == f32::MIN {
+                    continue;
                 }
+                let w = if beyond[b] < f32::MAX { beyond[b] - bins[b] } else { farthest[b] - bins[b] };
+                worst = Some(worst.map_or(w, |x: f32| x.min(w)));
             }
         }
     }
@@ -1028,8 +1041,12 @@ fn to_m(p: &Part) -> Option<M> {
 /// A part as a kernel solid, repaired if needed (welded, doubled faces dropped, holes filled).
 #[cfg(feature = "manifold")]
 fn solid_of(p: &Part) -> Option<M> {
-    if let Some(m) = to_m(p) {
-        return Some(m);
+    // zero-area triangles can send a Boolean into a very long search: such parts go through the
+    // repair (weld, drop degenerate faces, fill the holes) before the kernel sees them
+    if degenerate_tris(p) == 0 {
+        if let Some(m) = to_m(p) {
+            return Some(m);
+        }
     }
     let mut q = p.clone();
     q.weld(1e-3);
@@ -1040,6 +1057,46 @@ fn solid_of(p: &Part) -> Option<M> {
     });
     crate::engine::joints::fill_holes_pub(&mut q);
     to_m(&q)
+}
+
+/// Triangles with (almost) no area.
+pub fn degenerate_tris(p: &Part) -> usize {
+    p.tris
+        .iter()
+        .filter(|t| {
+            let (a, b, c) = (p.positions[t[0] as usize], p.positions[t[1] as usize], p.positions[t[2] as usize]);
+            length(cross(sub(b, a), sub(c, a))) <= 1e-10
+        })
+        .count()
+}
+
+/// Parts above this many triangles get a warning before a Boolean (it may take a while).
+pub const SAFE_TRIS: usize = 150_000;
+
+/// How much two sets of parts overlap (mm³): an assembled limb should sit in its socket with a
+/// gap, so anything over a hair means interference. Only pairs whose boxes meet are tested.
+#[cfg(feature = "manifold")]
+pub fn interference(a: &[Part], b: &[Part]) -> f64 {
+    let boxes = |s: &[Part]| s.iter().map(|p| p.bounds()).collect::<Vec<_>>();
+    let (ba, bb) = (boxes(a), boxes(b));
+    let mut vol = 0.0;
+    for (i, pa) in a.iter().enumerate() {
+        for (j, pb) in b.iter().enumerate() {
+            let ((alo, ahi), (blo, bhi)) = (ba[i], bb[j]);
+            if !(0..3).all(|k| alo[k] <= bhi[k] && blo[k] <= ahi[k]) {
+                continue;
+            }
+            if let (Some(ma), Some(mb)) = (solid_of(pa), solid_of(pb)) {
+                vol += ma.intersection(&mb).volume();
+            }
+        }
+    }
+    vol
+}
+
+#[cfg(not(feature = "manifold"))]
+pub fn interference(_a: &[Part], _b: &[Part]) -> f64 {
+    0.0
 }
 
 /// Overlapping shells inside one part (a test figure's cylinder + ball) joined into one solid.
@@ -1248,6 +1305,28 @@ pub fn stage1(model: &Model, shoulders: Option<[(V3, V3); 2]>) -> Result<Stage1O
             seams.push(Seam { asm: a, point: pivot, normal });
             assign.insert(piece.name.clone(), a);
             out.parts.push(piece);
+        }
+        // shapes that overlapped in the source (an arm ball sunk into the torso) would collide when
+        // assembled: the core gives up the limbs' volume there (the head is a separate piece and
+        // is never touched)
+        if let Some(mut core_m) = solid_of(&out.parts[0]) {
+            let before = core_m.volume();
+            for p in out.parts.iter().skip(1) {
+                if assign.get(&p.name).map(|a| *a != Asm::Core).unwrap_or(false) {
+                    if let Some(lm) = solid_of(p) {
+                        core_m = core_m.difference(&lm);
+                    }
+                }
+            }
+            let carved = before - core_m.volume();
+            if carved > 1e-3 && !core_m.is_empty() {
+                let like = out.parts[0].clone();
+                let mut c = part_of(&core_m, &like, &like.name);
+                c.color = like.color;
+                c.parent = None;
+                out.parts[0] = c;
+                notes.push(format!("{carved:.1} mm³ of overlap between the limbs and the core removed from the core"));
+            }
         }
         notes.insert(0, format!("grouped {} named parts into 5 assemblies", model.parts.len()));
     } else {
@@ -1501,6 +1580,37 @@ pub fn apply_joint(model: &Model, assign: &HashMap<String, Asm>, job: &JointJob)
     let (host_name, recv_name) = (host_p.name.clone(), recv_p.name.clone());
     m.parts[hi] = host_p;
     m.parts[ri] = recv_p;
+    // a shoulder / hip socket is cut into every core piece it reaches (a torso split front / back)
+    let mut also = Vec::new();
+    if spot.on_seam() && !geo.recv_cut.is_empty() {
+        let cut = place(&geo.recv_cut);
+        if let Some(cb) = cut.bounding_box() {
+            let (clo, chi) = (cb.min(), cb.max());
+            for k in 0..m.parts.len() {
+                let q = &m.parts[k];
+                if k == hi || k == ri || q.name.starts_with("HW ") || is_head(&q.name) || assign.get(&q.name) != Some(&Asm::Core) {
+                    continue;
+                }
+                let (lo, hi_b) = q.bounds();
+                if !(0..3).all(|a| lo[a] as f64 <= chi[a] && clo[a] <= hi_b[a] as f64) {
+                    continue;
+                }
+                let Some(qm) = solid_of(q) else { continue };
+                let before = qm.volume();
+                let after = qm.difference(&cut);
+                if after.is_empty() || before - after.volume() <= eps(before) {
+                    continue;
+                }
+                let mut np = part_of(&after, q, &q.name);
+                np.color = q.color;
+                np.pose = q.pose;
+                if (Model { name: String::new(), parts: vec![np.clone()] }).manifold_report().is_watertight() {
+                    also.push(np.name.clone());
+                    m.parts[k] = np;
+                }
+            }
+        }
+    }
     // separate hardware, each its own closed part
     let mut hw_names = Vec::new();
     for (label, s) in &geo.hardware {
@@ -1509,10 +1619,11 @@ pub fn apply_joint(model: &Model, assign: &HashMap<String, Asm>, job: &JointJob)
             return Err(format!("{jname}: the {label} came out empty"));
         }
         let like = Part::new("hw", [205, 196, 170]);
-        let mut name = format!("HW {label}{}", job.asm.suffix());
+        let base = format!("HW {} {label}{}", spot.label(), job.asm.suffix());
+        let mut name = base.clone();
         let mut k = 2;
         while m.parts.iter().any(|p| p.name == name) {
-            name = format!("HW {label}{} {k}", job.asm.suffix());
+            name = format!("{base} {k}");
             k += 1;
         }
         let mut hp = part_of(&w, &like, &name);
@@ -1528,13 +1639,14 @@ pub fn apply_joint(model: &Model, assign: &HashMap<String, Asm>, job: &JointJob)
         m.parts.push(hp);
     }
     let note = format!(
-        "{jname}: {} cut{split_note} - {host_name} {}->{} tris, {recv_name} {}->{} tris{}, all watertight",
+        "{jname}: {} cut{split_note} - {host_name} {}->{} tris, {recv_name} {}->{} tris{}{}, all watertight",
         card.title,
         tris_before[0],
         tris_after[0],
         tris_before[1],
         tris_after[1],
-        if hw_names.is_empty() { String::new() } else { format!(", + {}", hw_names.join(", ")) }
+        if hw_names.is_empty() { String::new() } else { format!(", + {}", hw_names.join(", ")) },
+        if also.is_empty() { String::new() } else { format!(", socket also cut into {}", also.join(", ")) }
     );
     let rec = JointRec { job: job.clone(), name: jname, host: host_name, recv: recv_name, hardware: hw_names, tris: [(tris_before[0], tris_after[0]), (tris_before[1], tris_after[1])] };
     Ok(ApplyOut { model: m, assign: new_assign, rec, note })
@@ -1711,9 +1823,13 @@ pub fn auto_place(model: &Model, assign: &HashMap<String, Asm>, seams: &[Seam], 
     }
     if spot.on_seam() {
         let s = seams.iter().find(|s| s.asm == asm)?;
-        let inside = add(s.point, scale(s.normal, 0.8));
+        // the joint goes where the limb actually meets the core (an integrated ball must stick out
+        // of the arm into the body), when the core's pieces are known
+        let core = asm_parts(model, assign, Asm::Core).into_iter().filter(|p| !is_head(&p.name)).collect::<Vec<_>>();
+        let at = if core.is_empty() { s.point } else { contact_point(&parts, &core, s.point).unwrap_or(s.point) };
+        let inside = add(at, scale(s.normal, 0.8));
         let r = section(&parts, inside, s.normal, 25.0).map(|x| x.1).unwrap_or(4.0);
-        return Some((s.point, s.normal, r));
+        return Some((at, s.normal, r));
     }
     if asm == Asm::Core {
         let (lo, hi) = parts.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(mut lo, mut hi), p| {
@@ -1748,6 +1864,40 @@ pub fn auto_place(model: &Model, assign: &HashMap<String, Asm>, seams: &[Seam], 
     let axis = if dot(axis, dir) < 0.0 { scale(axis, -1.0) } else { axis };
     let (c1, r_in, _) = section(&parts, c0, axis, 25.0)?;
     Some((c1, axis, r_in))
+}
+
+/// Where two sets of parts meet near `near`: the middle of the limb's points that lie within
+/// 0.5 mm of the core's (a shared cut face, or where overlapping shapes cross), else halfway along
+/// the closest pair. Sampled, so it stays quick on dense meshes.
+pub fn contact_point(limb: &[&Part], core: &[&Part], near: V3) -> Option<V3> {
+    let reach = 30.0;
+    let pick = |ps: &[&Part], cap: usize| -> Vec<V3> {
+        let all: Vec<V3> = ps.iter().flat_map(|p| p.positions.iter().copied()).filter(|q| length(sub(*q, near)) <= reach).collect();
+        let step = (all.len() / cap).max(1);
+        all.into_iter().step_by(step).collect()
+    };
+    let (a, b) = (pick(limb, 1500), pick(core, 8000));
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    let mut sum = [0.0f32; 3];
+    let mut n = 0usize;
+    let mut best = (f32::MAX, near);
+    for p in &a {
+        let (d, q) = b.iter().map(|q| (length(sub(*p, *q)), *q)).fold((f32::MAX, *p), |m, x| if x.0 < m.0 { x } else { m });
+        if d <= 0.5 {
+            sum = add(sum, *p);
+            n += 1;
+        }
+        if d < best.0 {
+            best = (d, lerp(*p, q, 0.5));
+        }
+    }
+    if n >= 3 {
+        Some(scale(sum, 1.0 / n as f32))
+    } else {
+        (best.0 < 6.0).then_some(best.1)
+    }
 }
 
 /// Snap a click: the ray's entry and exit through the clicked piece give a point inside it; the
@@ -1796,6 +1946,10 @@ mod tests {
         let orig = m.parts.iter().find(|p| p.name == "Head").unwrap();
         assert_eq!(head.positions, orig.positions);
         assert_eq!(out.seams.len(), 4);
+        // assembled, the limbs no longer sink into the core
+        let core: Vec<Part> = out.model.parts.iter().filter(|p| p.name == "Core_Assembly").cloned().collect();
+        let arm: Vec<Part> = out.model.parts.iter().filter(|p| p.name == "Left_Arm").cloned().collect();
+        assert!(interference(&arm, &core) < 0.05, "overlap {}", interference(&arm, &core));
     }
 
     #[cfg(feature = "manifold")]
@@ -1848,7 +2002,7 @@ mod tests {
             model = out.model;
         }
         assert!(model.parts.iter().any(|p| p.name == "Forearm L"));
-        assert!(model.parts.iter().any(|p| p.name.starts_with("HW Knee Block")));
+        assert!(model.parts.iter().any(|p| p.name.starts_with("HW ") && p.name.contains("Knee Block")));
     }
 
     #[cfg(feature = "manifold")]
@@ -1882,6 +2036,33 @@ mod tests {
         let segs = out.model.parts.iter().filter(|p| !p.name.starts_with("HW ")).count();
         assert_eq!(segs, 3, "no extra slice");
         assert!(out.model.parts.iter().any(|p| p.name.starts_with("HW ")), "hub made");
+        for p in &out.model.parts {
+            assert!(wt(p), "{} watertight", p.name);
+        }
+    }
+
+    #[cfg(feature = "manifold")]
+    #[test]
+    fn integrated_shoulder_ball_is_on_the_arm_and_its_socket_in_both_torso_halves() {
+        let s1 = stage1(&test_figure(), None).unwrap();
+        // the torso split front / back first, so the socket has to reach both halves
+        let (model, more, _) = clamshell(&s1.model, &s1.assign).unwrap();
+        let mut assign = s1.assign.clone();
+        for (n, a) in more {
+            assign.insert(n, a);
+        }
+        let c = card("sh_slotted_ball").unwrap();
+        assert!(c.host_child && c.default, "the shoulder ball belongs to the arm");
+        let (pivot, axis, r) = auto_place(&model, &assign, &s1.seams, Asm::LeftArm, Spot::Shoulder).unwrap();
+        let job = JointJob { asm: Asm::LeftArm, card: c.id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: 0.15, ..Clear::default() }, cap: (1.1, 0.4), chin_y: chin_y(&model), pair: None };
+        let out = apply_joint(&model, &assign, &job).unwrap_or_else(|e| panic!("{e}"));
+        let vol = |m: &Model, n: &str| m.parts.iter().find(|p| p.name == n).map(volume).unwrap();
+        assert!(vol(&out.model, "Left_Arm") > vol(&model, "Left_Arm") + 1.0, "the ball is fused onto the arm");
+        assert_eq!(out.rec.host, "Left_Arm");
+        let front = vol(&model, "Torso_Front") - vol(&out.model, "Torso_Front");
+        let back = vol(&model, "Torso_Back") - vol(&out.model, "Torso_Back");
+        assert!(front > 0.05 && back > 0.05, "socket cut into both halves: {front} {back} ({})", out.note);
+        assert!(out.rec.hardware.is_empty(), "nothing floating: {:?}", out.rec.hardware);
         for p in &out.model.parts {
             assert!(wt(p), "{} watertight", p.name);
         }

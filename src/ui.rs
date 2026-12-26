@@ -123,7 +123,16 @@ impl eframe::App for App {
                 i.raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_)));
             });
         }
-        ctx.request_repaint();
+        // No unconditional repaint loop: draw continuously only for scripted checks or while
+        // background work is running (to pick up its result); otherwise a slow tick is enough to
+        // notice finished Blender / AI jobs. Input repaints by itself.
+        if self.shot.is_some() || std::env::var_os("ACTIONCRAFT_DRAG_TEST").is_some() {
+            ctx.request_repaint();
+        } else if self.background_busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         let frame_t = std::time::Instant::now();
         if let Some(p) = crate::app::STARTUP_OPEN.lock().unwrap().take() {
             self.import_path(&p);
@@ -319,6 +328,7 @@ impl eframe::App for App {
         }
         self.limbs_frame(ctx);
         self.top_bar(ctx);
+        self.launcher_bar(ctx);
         self.status_bar(ctx);
         // The Cut Checkpoints tab is full-window: it replaces the 3D viewport (and hides the side
         // panels) so the two big Front & Side snapshots have room to breathe and zoom.
@@ -356,7 +366,7 @@ impl eframe::App for App {
             }
         });
 
-        // the body-part windows and Combine & Export float above the main view
+        // each body part (and Combine & Export) in its own native OS window
         self.limb_windows(ctx);
         self.brain_window(ctx);
         self.manual_window(ctx);
@@ -1136,6 +1146,30 @@ impl App {
         self.viewport_toolbar(ui, rect, &painter);
     }
 
+    /// Something runs in the background whose result the window must pick up soon.
+    fn background_busy(&self) -> bool {
+        self.loading.is_some()
+            || self.scan_job.is_some()
+            || self.cut_job.is_some()
+            || self.shell_job.is_some()
+            || self.joint_job.is_some()
+            || self.collide_job.is_some()
+            || self.collide_dirty.is_some()
+            || self.contain_job.is_some()
+            || !self.fit_jobs.is_empty()
+            || self.sym_job.is_some()
+            || self.manifold_job.is_some()
+            || self.brain_task.is_some()
+            || self.vision_task.is_some()
+            || self.steps.ai_task.is_some()
+            || self.steps.ai_test.is_some()
+            || self.cam_goal.is_some()
+            || self.orbit_spin != (0.0, 0.0)
+            || matches!(self.blender_state, BlenderState::Starting)
+            || self.bridge.as_ref().map(|b| b.busy > 0).unwrap_or(false)
+            || self.limbs.split_job.is_some()
+    }
+
     /// `--screenshot`: after ~120 frames (and once the Blender check is done), save the window and quit.
     ///
     /// A minimised window (or one whose first resize has not arrived yet) has a 0×0 framebuffer.
@@ -1159,7 +1193,7 @@ impl App {
             }
             ctx.request_repaint();
         }
-        let drag_wait = std::env::var_os("ACTIONCRAFT_DRAG_TEST").is_some() && !DRAG_TEST_DONE.load(std::sync::atomic::Ordering::Relaxed);
+        let drag_wait = (std::env::var_os("ACTIONCRAFT_DRAG_TEST").is_some() && !DRAG_TEST_DONE.load(std::sync::atomic::Ordering::Relaxed)) || (crate::limbs_ui::part_shot_pending() && waited < 140.0);
         if !shot.requested && !drag_wait && shot.frames >= 120 && sized && minimized != Some(true) && (!blender_busy || waited > std::env::var("ACTIONCRAFT_SHOT_WAIT").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(50.0)) {
             shot.requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));

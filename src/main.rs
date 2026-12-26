@@ -251,6 +251,9 @@ fn main() -> eframe::Result<()> {
         }));
     }
     let result = eframe::run_native("ActionCraft", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, screenshot)))));
+    if let Err(e) = &result {
+        eprintln!("ActionCraft: the window system stopped with an error: {e}");
+    }
     // Don't leave AI downloads running in the background after the window closes: they'd hold the
     // download locks. The next Resume carries on from the part-downloaded files.
     brain::stop_all_helpers();
