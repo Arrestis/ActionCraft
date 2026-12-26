@@ -15,6 +15,17 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
 
+### What's new in 0.30.0 — smaller insert pins, cut angles that hold
+- **Smaller insert pin, same joint.** In **Movement clearance**, the **Insert pin Ø** slider runs from 0.60 to 1.50 mm, with 1.5 / 1.2 / 1.0 / 0.8 presets and the resulting hole size shown.
+  - It shrinks only the pin and its hole; the joint itself (tongue, disc, clevis, ball) keeps its size.
+  - This also works for the library's Silurian joints: their pin is reduced to your size and the hole is your size plus the pin clearance. The library's note says "insert pin reduced to Ø… mm by you; the joint keeps its size".
+- **The cut angle holds.** An angle you set with the tilt sliders or the gizmo's rotate rings is no longer thrown away:
+  - Clicking the part to move the cut keeps the angle.
+  - So does picking another cut spot, or making the next cut.
+  - **Hold the cut angle** is on by default; untick it to return to square cuts, or use **Reset tilt / turn / shift**.
+  - The panel shows **Cut angle: N° from square — this is the angle Apply Cut uses**.
+  - **Apply Cut** also works with **Enter**, and cuts exactly where the red plane is.
+
 ### What's new in 0.29.0 — a full move / rotate / scale gizmo for everything
 One 3D gizmo now moves, rotates and resizes every object and joint:
 - **Tools:**

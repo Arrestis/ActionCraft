@@ -127,6 +127,8 @@ pub struct PartWin {
     pub cut_tilt: [f32; 2],
     pub cut_orient: [V3; 3],
     pub cut_shift: V3,
+    /// keep the cut angle when the cut is moved by a click, another spot is picked, or after a cut
+    pub hold_angle: bool,
     /// the move / rotate / scale gizmo, the segment it arranges (mode C), and whether that
     /// arrangement drag has already been put on the undo list
     pub gizmo: crate::gizmo3d::Gizmo,
@@ -179,6 +181,7 @@ impl PartWin {
             cut_tilt: [0.0; 2],
             cut_orient: crate::gizmo3d::IDENTITY,
             cut_shift: [0.0; 3],
+            hold_angle: true,
             gizmo: Default::default(),
             sel_part: None,
             arranging: false,
@@ -1066,9 +1069,11 @@ impl LimbState {
                 if ui.selectable_label(w.cut_spot == Some(*spot), RichText::new(label).size(13.0)).clicked() {
                     w.cut_spot = Some(*spot);
                     w.cut_offset = 0.0;
-                    w.cut_tilt = [0.0; 2];
-                    w.cut_orient = crate::gizmo3d::IDENTITY;
                     w.cut_shift = [0.0; 3];
+                    if !w.hold_angle {
+                        w.cut_tilt = [0.0; 2];
+                        w.cut_orient = crate::gizmo3d::IDENTITY;
+                    }
                     w.cut = limbs::auto_place(&w.model, &w.assign(), &self.seams, w.asm, *spot);
                     if w.cut.is_none() {
                         w.badge = Some((false, format!("Couldn't find the {} - click the part in the view to put the cut there.", spot.label())));
@@ -1093,8 +1098,15 @@ impl LimbState {
             } else {
                 ui.label(RichText::new(format!("Click the part where the {} cut goes.", spot.label())).size(11.5).color(WARN));
             }
+            ui.checkbox(&mut w.hold_angle, "Hold the cut angle (kept when you click to move the cut, pick another spot, or cut again)");
+            if let (Some((_, base, _)), Some((_, now))) = (w.cut, Self::planned_cut(w)) {
+                let deg = dot(normalize(base), now).clamp(-1.0, 1.0).acos().to_degrees();
+                let col = if deg > 0.5 { Color32::from_rgb(255, 170, 60) } else { Color32::from_gray(170) };
+                ui.label(RichText::new(if deg > 0.5 { format!("Cut angle: {deg:.1}° from square — this is the angle Apply Cut uses") } else { "Cut angle: square to the limb".to_string() }).size(12.0).color(col));
+            }
             let ready = w.cut.is_some() && !w.busy();
-            if ui.add_enabled(ready, egui::Button::new(RichText::new("✂  Apply Cut").size(16.0).strong().color(Color32::WHITE)).fill(Color32::from_rgb(196, 70, 60)).min_size(Vec2::new(ui.available_width(), 38.0))).clicked() {
+            let enter = ready && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !ui.ctx().wants_keyboard_input();
+            if ui.add_enabled(ready, egui::Button::new(RichText::new("✂  Apply Cut  (Enter)").size(16.0).strong().color(Color32::WHITE)).fill(Color32::from_rgb(196, 70, 60)).min_size(Vec2::new(ui.available_width(), 38.0))).on_hover_text("Cuts exactly where the red ring and plane are, at the angle shown").clicked() || enter {
                 self.apply_cut(w);
             }
         }
@@ -1129,7 +1141,9 @@ impl LimbState {
             });
             let _ = tx.send(out);
         });
-        w.job = Some((rx, Instant::now(), format!("{} cut", spot.label())));
+        let tilt = dot(normalize(w.cut.map(|c| c.1).unwrap_or(axis)), axis).clamp(-1.0, 1.0).acos().to_degrees();
+        w.badge = None;
+        w.job = Some((rx, Instant::now(), if tilt > 0.5 { format!("{} cut at {tilt:.1}°", spot.label()) } else { format!("{} cut", spot.label()) }));
     }
 
     /// The torso front / back split, on the worker like every other cut.
@@ -1614,13 +1628,15 @@ impl LimbState {
             ui.add(egui::Slider::new(&mut c.axial, 0.05..=0.35).step_by(0.01).fixed_decimals(2));
             ui.label(small("Centre pin clearance (mm)"));
             ui.add(egui::Slider::new(&mut c.pin, 0.04..=0.25).step_by(0.01).fixed_decimals(2));
-            ui.horizontal(|ui| {
-                ui.label("Pin ⌀");
-                for d in [1.5f32, 1.2, 1.0] {
-                    if ui.selectable_label((c.pin_d - d).abs() < 0.01, format!("{d:.2}")).clicked() {
+            ui.label(small("Insert pin Ø (mm) — a smaller pin only shrinks the pin and its hole; the joint stays the same size"));
+            ui.add(egui::Slider::new(&mut c.pin_d, 0.6..=1.5).step_by(0.05).fixed_decimals(2).suffix(" mm"));
+            ui.horizontal_wrapped(|ui| {
+                for d in [1.5f32, 1.2, 1.0, 0.8] {
+                    if ui.selectable_label((c.pin_d - d).abs() < 0.01, format!("{d:.1}")).on_hover_text(if d >= 1.5 { "the standard 1.5 mm pin (the library may step it down to keep a 0.7 mm ring)" } else { "a smaller insert pin, same joint" }).clicked() {
                         c.pin_d = d;
                     }
                 }
+                ui.label(RichText::new(format!("hole Ø{:.2} mm", c.pin_d + c.pin)).size(11.0).color(Color32::from_gray(160)));
             });
             ui.label(small("Swing relief bevel (°)"));
             ui.add(egui::Slider::new(&mut c.relief_deg, 30.0..=65.0).step_by(1.0).fixed_decimals(0));
@@ -2002,11 +2018,14 @@ impl LimbState {
                         self.refresh_win(w);
                     }
                 } else {
+                    // the click moves the cut; the angle you set is held
                     w.cut = Some((pivot, axis, r));
                     w.cut_offset = 0.0;
-                    w.cut_tilt = [0.0; 2];
-                    w.cut_orient = crate::gizmo3d::IDENTITY;
                     w.cut_shift = [0.0; 3];
+                    if !w.hold_angle {
+                        w.cut_tilt = [0.0; 2];
+                        w.cut_orient = crate::gizmo3d::IDENTITY;
+                    }
                 }
                 w.badge = None;
             }
@@ -2470,6 +2489,43 @@ impl App {
                 next(1);
                 self.tab = Tab::Split;
                 self.run_split();
+            }
+            1 if self.limbs.any_windows() && spec == "angle" => {
+                next(60);
+                self.limbs.current = Some(asm_index(Asm::LeftArm));
+                self.tab = Tab::Work;
+            }
+            // a held cut angle: turned 30°, cut, then the next spot keeps the same angle
+            60 => {
+                next(61);
+                self.limbs.with_win(Asm::LeftArm, |st, w| {
+                    w.mode = Mode::Cut;
+                    w.cut_spot = Some(Spot::Elbow);
+                    w.cut = limbs::auto_place(&w.model, &w.assign(), &st.seams, w.asm, Spot::Elbow);
+                    crate::gizmo3d::rotate_basis(&mut w.cut_orient, [0.0, 0.0, 1.0], 30f32.to_radians());
+                    st.apply_cut(w);
+                });
+            }
+            61 => {
+                next(99);
+                self.limbs.with_win(Asm::LeftArm, |st, w| {
+                    if let Some((ok, msg)) = &w.badge {
+                        eprintln!("ActionCraft page demo: {} {msg}", if *ok { "OK" } else { "FAILED" });
+                    }
+                    if let Some(c) = w.cuts.last() {
+                        let (_, base, _) = limbs::auto_place(&w.model, &w.assign(), &st.seams, w.asm, Spot::Wrist).unwrap_or(([0.0; 3], [0.0, -1.0, 0.0], 1.0));
+                        let _ = base;
+                        eprintln!("ActionCraft page demo: elbow cut axis {:?}", c.axis);
+                    }
+                    // pick the wrist: the 30° turn is held
+                    w.cut_spot = Some(Spot::Wrist);
+                    w.cut_offset = 0.0;
+                    w.cut = limbs::auto_place(&w.model, &w.assign(), &st.seams, w.asm, Spot::Wrist);
+                    if !w.hold_angle {
+                        w.cut_orient = crate::gizmo3d::IDENTITY;
+                    }
+                    w.gizmo.mode = crate::gizmo3d::GMode::Rotate;
+                });
             }
             1 if self.limbs.any_windows() && (spec == "gizmo" || spec == "arrange") => {
                 next(50);

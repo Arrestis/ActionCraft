@@ -246,7 +246,8 @@ pub struct Clear {
     pub axial: f32,
     /// Extra over the pin diameter in the part that turns on the pin.
     pub pin: f32,
-    /// Pin diameter (1.50 / 1.20 / 1.00).
+    /// Insert pin diameter (0.60 – 1.50 mm): a smaller pin only shrinks the pin and its hole,
+    /// never the joint.
     pub pin_d: f32,
     /// Rear relief bevel angle.
     pub relief_deg: f32,
@@ -268,6 +269,7 @@ impl Clear {
         self.radial = self.radial.clamp(0.05, 0.40);
         self.axial = self.axial.clamp(0.05, 0.35);
         self.pin = self.pin.clamp(0.04, 0.25);
+        self.pin_d = self.pin_d.clamp(0.6, 1.5);
         self.relief_deg = self.relief_deg.clamp(30.0, 65.0);
         self.setback = self.setback.clamp(0.05, 0.15);
         self
@@ -1711,6 +1713,10 @@ fn library_joint(mut m: Model, mut new_assign: Vec<(String, Asm)>, parent_i: usi
     p.ankle_clr *= k;
     p.collar_clr *= k;
     p.size_scale = job.scale.clamp(0.3, 3.0);
+    // the insert pin: smaller than the library's standard one if the user asked (the joint itself
+    // keeps its size)
+    p.pin_override = if job.clear.pin_d < 1.5 - 1e-3 { job.clear.pin_d } else { 0.0 };
+    p.pin_clr = job.clear.pin;
     match card.id {
         "lib_shoulder_hub" => p.shoulder_mode = 1,
         "lib_shoulder_ball" => p.shoulder_mode = 0,
@@ -2292,6 +2298,47 @@ mod tests {
             let low_top = fa.positions.iter().filter(|q| q[1] > top - 6.0).map(|q| q[1]).fold(f32::MAX, f32::min);
             assert!(top - low_top > 0.5, "{id}: tilted cut face ({top} vs {low_top})");
         }
+    }
+
+    #[cfg(feature = "manifold")]
+    #[test]
+    fn a_smaller_insert_pin_keeps_the_joint_and_a_steep_cut_angle_is_cut() {
+        let s1 = stage1(&test_figure(), None).unwrap();
+        let (pivot, axis, r) = auto_place(&s1.model, &s1.assign, &s1.seams, Asm::LeftArm, Spot::Elbow).unwrap();
+        let build = |id: &'static str, pin: f32| {
+            let job = JointJob { asm: Asm::LeftArm, card: id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { pin_d: pin, ..Clear::default() }, cap: (1.1, 0.4), chin_y: 200.0, pair: None, scale: 1.0, orient: crate::gizmo3d::IDENTITY };
+            apply_joint(&s1.model, &s1.assign, &job).unwrap_or_else(|e| panic!("{id} pin {pin}: {e}"))
+        };
+        // the library's Silurian elbow: same tongue and clevis, smaller pin
+        let (big, small) = (build("lib_elbow_block", 1.5), build("lib_elbow_block", 0.8));
+        assert!(small.note.contains("reduced to Ø0.80"), "{}", small.note);
+        let size = |n: &str| n.split("Knee / Elbow Block:").nth(1).and_then(|t| t.split("hinge tongue").next()).map(|t| t.to_string());
+        assert!(size(&big.note).is_some());
+        assert_eq!(size(&big.note), size(&small.note), "the joint keeps its size");
+        // an own design: the tongue's outline (bounding box) is unchanged
+        let (b2, s2) = (build("elbow_single", 1.5), build("elbow_single", 0.8));
+        let bb = |o: &ApplyOut| o.model.parts.iter().find(|p| p.name == o.rec.host).unwrap().bounds();
+        let (x, y) = (bb(&b2), bb(&s2));
+        for k in 0..3 {
+            assert!((x.0[k] - y.0[k]).abs() < 1e-3 && (x.1[k] - y.1[k]).abs() < 1e-3, "joint outline unchanged: {x:?} {y:?}");
+        }
+        for o in [&big, &small, &b2, &s2] {
+            for p in &o.model.parts {
+                assert!(wt(p), "{} watertight", p.name);
+            }
+        }
+        // a 50 degree cut is cut at 50 degrees
+        let arm = Model { name: "arm".into(), parts: s1.model.parts.iter().filter(|p| s1.assign.get(&p.name) == Some(&Asm::LeftArm)).cloned().collect() };
+        let assign: HashMap<String, Asm> = arm.parts.iter().map(|p| (p.name.clone(), Asm::LeftArm)).collect();
+        let (cp, ca, cr) = auto_place(&arm, &assign, &s1.seams, Asm::LeftArm, Spot::Elbow).unwrap();
+        let steep = normalize(rotate_axis(ca, [0.0, 0.0, 1.0], 50f32.to_radians()));
+        let (m, _, _, _, cn) = plane_cut(&arm, &assign, Asm::LeftArm, Spot::Elbow, cp, steep).unwrap_or_else(|e| panic!("{e}"));
+        let child = m.parts.iter().find(|p| p.name == cn).unwrap();
+        // the child's cut face lies on the tilted plane: its points on the plane span well up and down
+        let on_plane: Vec<&V3> = child.positions.iter().filter(|q| dot(sub(**q, cp), steep).abs() < 0.05).collect();
+        let (lo, hi) = on_plane.iter().fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q[1]), b.max(q[1])));
+        assert!(on_plane.len() > 6 && hi - lo > cr * 0.8, "tilted cut face spans {:.2} mm in height ({} points)", hi - lo, on_plane.len());
+        assert!(wt(child));
     }
 
     #[cfg(feature = "manifold")]

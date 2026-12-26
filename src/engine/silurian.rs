@@ -75,6 +75,10 @@ pub struct SilurianParams {
     /// the user's joint size (1.0 = the auto size): every core size starts this much bigger or
     /// smaller, then the 0.8 mm wall guard still shrinks it if a wall would get too thin
     pub size_scale: f32,
+    /// a smaller insert pin chosen by the user (mm, 0 = automatic): only the pin and its hole
+    /// shrink — the joint keeps its size — with `pin_clr` over the pin for the hole
+    pub pin_override: f32,
+    pub pin_clr: f32,
 }
 
 impl SilurianParams {
@@ -107,6 +111,8 @@ impl SilurianParams {
         collar_clr: 0.15,
         fillet_r: 0.5,
         size_scale: 1.0,
+        pin_override: 0.0,
+        pin_clr: 0.10,
     };
     fn segs(&self) -> i32 {
         self.segments.max(32) as i32
@@ -196,6 +202,18 @@ const PINS: [(f32, f32); 3] = [(1.5, 1.6), (1.2, 1.3), (1.0, 1.1)];
 /// The biggest standard pin (no bigger than `wanted_hole`) whose hole leaves a ≥ 0.7 mm ring inside
 /// a part of radius `ring_r`.
 fn pick_pin(ring_r: f32, wanted_hole: f32, warn: &mut Vec<String>) -> (f32, f32) {
+    let auto = pick_std_pin(ring_r, wanted_hole, warn);
+    // a smaller pin asked for by the user: only the pin and its hole change (a smaller hole only
+    // leaves more ring, so it always fits)
+    let (o, clr) = PIN_PICK.with(|c| c.get());
+    if o > 0.0 && o < auto.0 - 1e-3 {
+        warn.push(format!("insert pin reduced to Ø{o:.2} mm by you (hole Ø{:.2} mm); the joint keeps its size", o + clr));
+        return (o, o + clr);
+    }
+    auto
+}
+
+fn pick_std_pin(ring_r: f32, wanted_hole: f32, warn: &mut Vec<String>) -> (f32, f32) {
     for (d, h) in PINS {
         if h <= wanted_hole + 1e-3 && ring_r - h * 0.5 >= 0.7 {
             if h < wanted_hole - 1e-3 {
@@ -211,6 +229,8 @@ fn pick_pin(ring_r: f32, wanted_hole: f32, warn: &mut Vec<String>) -> (f32, f32)
 thread_local! {
     /// The joint size multiplier of the build running on this thread (see `size_scale`).
     static SIZE_K: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+    /// The user's smaller insert pin for this build: (pin Ø, hole clearance), 0 = automatic.
+    static PIN_PICK: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.10)) };
 }
 
 /// Shrink `v` in 0.1 mm steps (not below `min`) until `ok(v)`; notes when it had to. The start
@@ -888,6 +908,7 @@ pub(super) fn ankle_peg(f: &Frame, section_r: f32, lens: (f32, f32), s: &Suggest
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build(design: &str, f: &Frame, section_r: f32, lens: (f32, f32), s: &Suggestion, body: &Manifold, limb: &Manifold, p: &SilurianParams, sec: Section) -> SilBuilt {
     SIZE_K.with(|c| c.set(p.size_scale.clamp(0.3, 3.0)));
+    PIN_PICK.with(|c| c.set((p.pin_override.max(0.0), p.pin_clr.clamp(0.02, 0.4))));
     match design {
         KNEE => knee_block(f, section_r, lens, s, body, limb, p, sec),
         HUB => hub_joint(f, section_r, lens, s, body, limb, p, sec),
