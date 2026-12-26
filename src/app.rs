@@ -49,6 +49,12 @@ pub enum Tab {
     Check,
     /// Step 5: Test & Export
     Test,
+    /// Limb-first Stage 1: cut the figure into five whole assemblies.
+    Limbs,
+    /// Limb-first Stage 2: one page (isolated view, joint picker, placement) per assembly.
+    Part(crate::limbs::Asm),
+    /// Limb-first Stage 3: attach / detach the limbs to the torso one at a time, export.
+    Combine,
 }
 // The five guided steps and their pages are in steps_ui::STEPS.
 
@@ -356,6 +362,10 @@ pub struct App {
     pub checkpoint_center: (f32, f32),
     /// A pan (empty-space drag) is in progress on the snapshot canvases.
     pub checkpoint_panning: bool,
+    /// The limb-first workflow: assemblies, the placed joint, the ghost, records (limbs_ui.rs).
+    pub limbs: crate::limbs_ui::LimbState,
+    /// The window's egui context, so background results can ask for a repaint the moment they land.
+    pub egui_ctx: egui::Context,
 }
 
 /// Model given with `--open <file>`, imported on the first frame.
@@ -563,6 +573,8 @@ impl App {
             checkpoint_zoom: 1.0,
             checkpoint_center: (0.5, 0.5),
             checkpoint_panning: false,
+            limbs: Default::default(),
+            egui_ctx: cc.egui_ctx.clone(),
         };
         app.outfit = app.config.outfit;
         app.config.toolbar.normalize();
@@ -1073,8 +1085,19 @@ impl App {
                         self.push_undo();
                     }
                     let merged = merge_back(self.model.as_ref(), new_model);
+                    // a joint from Blender only counts if some part really changed shape
+                    let joint_tag = r.tag == "joint" || r.tag == "joints";
+                    let changed = self.model.as_ref().map(|old| merged.parts.len() != old.parts.len() || merged.parts.iter().any(|p| old.parts.iter().find(|q| q.name == p.name).map(|q| crate::limbs::shape_changed(q, p)).unwrap_or(true))).unwrap_or(true);
+                    if joint_tag && !changed {
+                        self.warn(format!("Blender reported the joint, but no part changed shape - nothing was added ({})", r.message));
+                        self.blender_note = note;
+                        return;
+                    }
                     self.model = Some(merged);
                     self.manifold = self.model.as_ref().map(|m| m.manifold_report());
+                    #[cfg(feature = "wgpu")]
+                    crate::gpu_view::invalidate();
+                    self.egui_ctx.request_repaint();
                     let mut msg = if r.tag == "startup-check" { format!("Test Figure checked by Blender: {}", r.message) } else { format!("{} ({:.1} s)", r.message, r.seconds) };
                     if r.tag == "remesh" {
                         if let (Some(before), Some(m)) = (self.remesh_before.take(), self.model.as_ref()) {

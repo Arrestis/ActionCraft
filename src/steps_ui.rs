@@ -19,6 +19,7 @@ const EXPORT_PRINT_TIP: &str = "Resin (SLA/DLP): print loose hinge pins lying fl
 use crate::app::*;
 use crate::brain::openai::{self, AiConfig, AiMode, AiTask, TestReport};
 use crate::canon::{self, CanonPreset, TorsoSplit};
+use crate::limbs::Asm;
 use crate::mesh::*;
 use crate::render::View;
 use crate::settings::{JointKind, Material};
@@ -48,13 +49,25 @@ pub fn step_fraction(s: &str) -> Option<f32> {
 }
 
 /// The five guided steps: (icon, name, the pages it holds).
-pub const STEPS: [(&str, &str, &[(Tab, &str)]); 6] = [
+pub const STEPS: [(&str, &str, &[(Tab, &str)]); 7] = [
     ("📥", "1. Pics to 3D", &[(Tab::Pics, "Pics to 3D")]),
     ("✏", "2. Sculpt & Fix", &[(Tab::Sculpt, "Sculpt & Fix")]),
     ("☑", "3. Cut Points", &[(Tab::Checkpoints, "Cut Points")]),
-    ("✂", "4. Cut", &[(Tab::Cut, "Cut")]),
-    ("⚙", "5. Add Joints", &[(Tab::Joints, "Add Joints")]),
-    ("✔", "6. Test & Export", &[(Tab::Test, "Test & Export"), (Tab::Check, "Check Clearances")]),
+    ("✂", "4. Cut Whole Limbs", &[(Tab::Limbs, "Cut Whole Limbs"), (Tab::Cut, "Classic Cut")]),
+    (
+        "⚙",
+        "5. Part Pages",
+        &[
+            (Tab::Part(Asm::Core), "Torso / Head / Hips"),
+            (Tab::Part(Asm::LeftArm), "Left Arm"),
+            (Tab::Part(Asm::RightArm), "Right Arm"),
+            (Tab::Part(Asm::LeftLeg), "Left Leg"),
+            (Tab::Part(Asm::RightLeg), "Right Leg"),
+            (Tab::Joints, "Joint Map"),
+        ],
+    ),
+    ("🔗", "6. Combine", &[(Tab::Combine, "Combine with Torso")]),
+    ("✔", "7. Test & Export", &[(Tab::Test, "Test & Export"), (Tab::Check, "Check Clearances")]),
 ];
 
 /// Pose / outfit presets for Step 1 (they set the scanner's pose mode and outfit preset together).
@@ -241,7 +254,7 @@ impl App {
 
     pub fn steps_bar(&mut self, ui: &mut egui::Ui) {
         let n = STEPS.len() as f32;
-        let w = ((ui.available_width() - (n - 1.0) * 26.0) / n).clamp(150.0, 270.0);
+        let w = ((ui.available_width() - (n - 1.0) * 26.0) / n).clamp(118.0, 250.0);
         let cur = self.step_of(self.tab);
         for (i, (icon, name, pages)) in STEPS.iter().enumerate() {
             if i > 0 {
@@ -266,7 +279,7 @@ impl App {
         if pages.len() < 2 {
             return;
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (t, label) in pages.iter() {
                 if ui.selectable_label(self.tab == *t, RichText::new(*label).strong()).clicked() {
                     self.tab = *t;
@@ -1759,13 +1772,17 @@ mod tests {
     #[test]
     fn five_guided_steps_match_the_workflow() {
         let names: Vec<&str> = STEPS.iter().map(|s| s.1).collect();
-        assert_eq!(names, ["1. Pics to 3D", "2. Sculpt & Fix", "3. Cut Points", "4. Cut", "5. Add Joints", "6. Test & Export"]);
+        assert_eq!(names, ["1. Pics to 3D", "2. Sculpt & Fix", "3. Cut Points", "4. Cut Whole Limbs", "5. Part Pages", "6. Combine", "7. Test & Export"]);
         assert_eq!(STEPS[0].2[0].0, Tab::Pics);
         assert_eq!(STEPS[1].2[0].0, Tab::Sculpt);
         assert_eq!(STEPS[2].2[0].0, Tab::Checkpoints);
-        assert_eq!(STEPS[3].2[0].0, Tab::Cut);
-        assert_eq!(STEPS[4].2[0].0, Tab::Joints);
-        assert_eq!(STEPS[5].2[0].0, Tab::Test);
-        assert_eq!(STEPS[5].2[1].0, Tab::Check);
+        assert_eq!(STEPS[3].2[0].0, Tab::Limbs);
+        assert_eq!(STEPS[3].2[1].0, Tab::Cut);
+        assert_eq!(STEPS[4].2[0].0, Tab::Part(Asm::Core));
+        assert_eq!(STEPS[4].2.len(), 6, "five part pages plus the classic Joint Map");
+        assert!(STEPS[4].2.iter().any(|p| p.0 == Tab::Joints));
+        assert_eq!(STEPS[5].2[0].0, Tab::Combine);
+        assert_eq!(STEPS[6].2[0].0, Tab::Test);
+        assert_eq!(STEPS[6].2[1].0, Tab::Check);
     }
 }

@@ -338,9 +338,27 @@ impl App {
     /// Put finished built-in joints into the figure (one Undo step).
     pub fn poll_joints(&mut self) {
         let Some((rx, started)) = &self.joint_job else { return };
-        let Ok((model, report)) = rx.try_recv() else { return };
+        let Ok((model, mut report)) = rx.try_recv() else { return };
         let secs = started.elapsed().as_secs_f32();
         self.joint_job = None;
+        // no fake success: a joint only counts when its parts really changed shape and stayed closed
+        if let Some(old) = &self.model {
+            let changed = |name: &str| match (old.parts.iter().find(|p| p.name == name), model.parts.iter().find(|p| p.name == name)) {
+                (Some(a), Some(b)) => crate::limbs::shape_changed(a, b),
+                (a, b) => a.is_some() != b.is_some(),
+            };
+            let closed = |name: &str| model.parts.iter().find(|p| p.name == name).map(|p| crate::mesh::Model { name: String::new(), parts: vec![p.clone()] }.manifold_report().is_watertight()).unwrap_or(true);
+            for r in report.iter_mut().filter(|r| r.ok) {
+                let names: Vec<String> = [r.child.clone(), r.host.clone()].into_iter().filter(|n| !n.is_empty()).collect();
+                if !names.iter().any(|n| changed(n)) {
+                    r.ok = false;
+                    r.note = format!("reported built, but {} didn't change shape - not counted (move the joint onto the seam and build again)", names.join(" / "));
+                } else if let Some(open) = names.iter().find(|n| !closed(n)) {
+                    r.ok = false;
+                    r.note = format!("{open} came out not watertight - not counted");
+                }
+            }
+        }
         let ok = report.iter().filter(|r| r.ok).count();
         if ok > 0 {
             self.push_undo();
@@ -354,6 +372,10 @@ impl App {
             }
             self.model = Some(model);
             self.manifold = self.model.as_ref().map(|m| m.manifold_report());
+            // the displayed buffers are rebuilt from the new parts at once, and drawn this frame
+            #[cfg(feature = "wgpu")]
+            crate::gpu_view::invalidate();
+            self.egui_ctx.request_repaint();
             self.suggestions.clear();
             self.map_seeded = true;
             self.joint_preview = true;

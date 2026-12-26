@@ -45,6 +45,8 @@ pub static NvOptimusEnablement: u32 = 1;
 pub static AmdPowerXpressRequestHighPerformance: i32 = 1;
 mod icons;
 mod jobs;
+mod limbs;
+mod limbs_ui;
 mod manual;
 mod brain;
 mod brain_ui;

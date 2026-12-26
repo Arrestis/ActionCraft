@@ -15,6 +15,37 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
 
+### What's new in 0.24.0 — limb-first pages, Large Visual Joint Picker, smooth placement
+- **Fixed: "joint created" with nothing in the view.** A joint now counts only when every result is non-empty and watertight, and the parts' measured volume really changed (the socket removes material, the hardware adds it). Re-meshing alone doesn't count. If a Boolean misses or fails, a red badge names the joint and the part and **nothing is changed**. This applies to the new pages, the built-in joint builder and Blender's joint results. After every commit the GPU buffers and normals are rebuilt and the view repaints at once. The Scene list has an eye toggle and a triangle count on every part and on every separate hardware item (shown in gold, named `HW …`).
+- **4. Cut Whole Limbs (Stage 1).** One click makes **5 closed, watertight assemblies**: `Core_Assembly` (torso + head + hips), `Left_Arm` and `Right_Arm` (with their hands), and `Left_Leg` and `Right_Leg` (with their feet).
+  - A one-piece figure is cut only at the shoulder sockets and just below the hip sockets. Pieces that merely touch, such as a hand resting on the forearm, stay with their limb.
+  - A figure already cut into named parts is grouped by name instead.
+  - The head is never cut or changed (Head Protection Lock).
+  - The old cutter is still there as *Classic Cut*.
+- **5. Part Pages (Stage 2).** Each assembly gets its own page: *Torso / Head / Hips*, *Left Arm*, *Right Arm*, *Left Leg* and *Right Leg*. Each page has an isolated 3D view, and the classic *Joint Map* is still there.
+  - The **Large Visual Joint Picker** shows big cards. Each card has a cached preview picture (hardware solid, cutter outline), a badge (Default / Silurian / Ball-Slot), a one-line summary and a **Ready to Place** mark. The cards are:
+    - Neck: Trapped Collar Swivel, Internal Ball-and-Socket.
+    - Shoulder: Slotted Ball w/ nested disc + centre pin, Standalone Disc-and-Peg Hub, Double-Peg Ball.
+    - Bicep: Cut Swivel.
+    - Elbow: Silurian Swivel-Hinge, Single Hinge.
+    - Wrist: Cut Swivel, Mini Ball, Hinge-and-Swivel.
+    - Waist: Collared Waist Swivel + T-Bar.
+    - Hip: Side-Slotted Thigh Clevis + Collared Hip Peg.
+    - Knee: 3-Stage Knee Block with optional pin caps.
+    - Ankle: Cut Swivel, Ankle Pivot.
+  - **Placement:** click the part (it snaps to the middle of the limb's cross-section), use **Auto-place**, or type exact values. Then drag the ghost (camera-facing plane) or an X / Y / Z arrow. Pitch / yaw / roll and size are sliders, and **Auto-Size from Mesh** is on by default.
+  - **Clearance sliders** with a live cutter preview: radial (0.05–0.40 mm), axial cheek (0.05–0.35 mm), centre pin (0.04–0.25 mm, pin 1.50 / 1.20 / 1.00 mm), relief bevel (30–65°) and disc setback (0.05–0.15 mm). The **0.8 mm wall guard** warns, or shrinks the joint.
+  - **Apply Boolean Cut** splits the part with a capped, watertight cut, fuses the hardware, cuts the socket or clevis (circular ceiling, rear relief bevel, pin bore) and verifies the result. It then commits to the view. **Undo Last Cut** is next to it.
+  - The Right pages have **Mirror Joints from Left ↔ Right** (Body Symmetry, head excluded).
+  - The Torso page adds the clamshell split (`Torso_Front` / `Torso_Back`) and the Model Scanner. Each page has Direct Sculpting on that part only.
+- **Smooth placement.**
+  - While you drag, only the joint's 4×4 transform changes: no Boolean, no slicing and no tree rebuild. The ghost geometry is cached and is rebuilt only when a slider or the card changes.
+  - Each drag is anchored at pointer-down with a grab offset on a fixed plane or axis, so the joint never jumps to the cursor or flips between the front and back of the mesh.
+  - Small movements under 0.05 mm are ignored, an optional ease-in smooths the motion, and **Shift** gives fine 0.1× moves.
+  - Hover and click ray casts use a cached BVH, built once per page or commit and queried at most once per frame.
+  - The joint takes the pointer while you hover or drag it, so the camera never fights it. The app only redraws continuously while something is moving.
+- **6. Combine with Torso (Stage 3).** **[ + ] Attach** or **Detach** each limb one at a time. Each limb shows a fit readout for its shoulder or hip socket, and an **Edit on its page** button. **Export All STLs** writes every part and every separate hub, knee block and pin as its own STL and checks each one is watertight.
+
 ### What's new in 0.23.1 — hotfix: head protection, neck inside the collar, Body Symmetry
 - **🔒 The head is read-only.** The head seam is measured on the mesh at the underside of the chin and of the hair or skull, and the cut goes 0.8 mm below the lowest of them. It never goes through the jaw, the chin or hanging hair. Any separate hair, ear or crest piece lying wholly above the seam stays with the head. Where the head and the collar overlap, only the collar or torso is changed. A **head guard** checks that every head vertex above the seam is unchanged, both after the cut and again on export, and reports the count.
 - **Neck inside the collar.** The collar's real opening is measured at its top and halfway down. The neck peg and the neck joint (trapped collar or double-peg ball) are centred in that opening, not on the cut point. Their size is clamped to *opening − 2 × 0.15 mm* while keeping a ≥ 0.8 mm collar wall, shrinking in 0.1 mm steps. A containment check confirms no peg point stands outside the collar. The torso pocket gets the 0.15 mm running gap.

@@ -73,6 +73,11 @@ fn to_m_repaired(p: &Part) -> Option<(manifold_csg::Manifold, bool)> {
     to_m(&q).map(|m| (m, true))
 }
 
+/// `fill_holes` for the limb-first workflow (limbs.rs repairs parts the same way before a Boolean).
+pub fn fill_holes_pub(p: &mut Part) {
+    fill_holes(p)
+}
+
 /// Close every open boundary loop with a fan from its centre (keeps the winding of the rim).
 fn fill_holes(p: &mut Part) {
     use std::collections::HashMap;
