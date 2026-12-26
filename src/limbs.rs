@@ -194,25 +194,39 @@ pub struct Card {
     pub host_child: bool,
     /// Default radial / socket clearance (mm).
     pub radial: f32,
+    /// Built by the joint library's Silurian builder for this body region (the card's family is
+    /// then only the preview shape).
+    pub lib: Option<crate::anatomy::Region>,
 }
 
 pub const CARDS: &[Card] = &[
-    Card { id: "neck_collar", spot: Spot::Neck, title: "Trapped Collar Swivel", badge: "Default", summary: "Collared neck peg on the head, socket in the collar: turns 360°", fam: Fam::Swivel { collar: true }, default: true, host_child: true, radial: 0.15 },
-    Card { id: "neck_ball", spot: Spot::Neck, title: "Internal Ball-and-Socket", badge: "Ball-Slot", summary: "Ball on the neck stem, captured inside the collar", fam: Fam::Ball { slot: false, mini: false }, default: false, host_child: true, radial: 0.15 },
-    Card { id: "waist_swivel", spot: Spot::Waist, title: "Collared Waist Swivel + Pelvis T-Bar", badge: "Default", summary: "Collared swivel peg from the pelvis up into the torso", fam: Fam::Swivel { collar: true }, default: true, host_child: true, radial: 0.15 },
-    Card { id: "sh_slotted_ball", spot: Spot::Shoulder, title: "Silurian Integrated Shoulder Ball", badge: "Silurian", summary: "Slotted ball + centre pin fused onto the arm; its socket is cut into the torso", fam: Fam::Ball { slot: true, mini: false }, default: true, host_child: true, radial: 0.15 },
-    Card { id: "sh_disc_hub", spot: Spot::Shoulder, title: "Standalone Disc-and-Peg Hub", badge: "Silurian", summary: "Separate hub: swivel peg in the torso, pinned disc in the arm", fam: Fam::SwivelHinge, default: false, host_child: false, radial: 0.10 },
-    Card { id: "sh_double_peg", spot: Spot::Shoulder, title: "Double-Peg Ball Joint", badge: "Ball-Slot", summary: "Separate peg-and-ball: peg in the torso, ball in the arm", fam: Fam::DoubleBall, default: false, host_child: false, radial: 0.15 },
-    Card { id: "bicep_swivel", spot: Spot::Bicep, title: "Cut Swivel Peg", badge: "Default", summary: "Cut Swivel Peg with a snap rib: the arm twists 360°", fam: Fam::Swivel { collar: false }, default: true, host_child: false, radial: 0.10 },
-    Card { id: "elbow_silurian", spot: Spot::Elbow, title: "Silurian-Style Swivel-Hinge", badge: "Silurian", summary: "Clevis in the upper arm; pinned disc + swivel peg the forearm seats on", fam: Fam::SwivelHinge, default: true, host_child: true, radial: 0.10 },
-    Card { id: "elbow_single", spot: Spot::Elbow, title: "Basic Single-Hinge Elbow", badge: "Default", summary: "Forearm tongue in a U-clevis, one 1.5 mm pin", fam: Fam::Hinge, default: false, host_child: true, radial: 0.10 },
-    Card { id: "wrist_swivel", spot: Spot::Wrist, title: "Cut Swivel", badge: "Default", summary: "Cut Swivel Peg on the hand into the forearm", fam: Fam::Swivel { collar: false }, default: true, host_child: true, radial: 0.10 },
-    Card { id: "wrist_ball", spot: Spot::Wrist, title: "Mini Ball Joint", badge: "Ball-Slot", summary: "Small ball on the hand, captured in the forearm", fam: Fam::Ball { slot: false, mini: true }, default: false, host_child: true, radial: 0.15 },
-    Card { id: "wrist_hinge_swivel", spot: Spot::Wrist, title: "Hinge-and-Swivel Wrist", badge: "Silurian", summary: "Swivel peg in the hand + pinned clevis in the forearm", fam: Fam::SwivelHinge, default: false, host_child: true, radial: 0.10 },
-    Card { id: "hip_clevis", spot: Spot::Hip, title: "Side-Slotted Thigh Clevis + Collared Hip Peg", badge: "Default", summary: "Hip peg swivels in the pelvis; its disc is pinned in the thigh slot", fam: Fam::SwivelHinge, default: true, host_child: false, radial: 0.10 },
-    Card { id: "knee_3stage", spot: Spot::Knee, title: "3-Stage Knee Block", badge: "Silurian", summary: "Separate knee block, two pins (optional pin caps)", fam: Fam::Knee3, default: true, host_child: true, radial: 0.10 },
-    Card { id: "ankle_swivel", spot: Spot::Ankle, title: "Cut Swivel", badge: "Default", summary: "Cut Swivel Peg on the foot into the shin", fam: Fam::Swivel { collar: false }, default: true, host_child: true, radial: 0.10 },
-    Card { id: "ankle_pivot", spot: Spot::Ankle, title: "Ankle Pivot", badge: "Hinge", summary: "Foot tongue pinned in a shin clevis: toes up and down", fam: Fam::Hinge, default: false, host_child: true, radial: 0.10 },
+    // ---- the joint library's Silurian designs (preferred: the defaults wherever the library has one)
+    Card { id: "lib_neck_collar", spot: Spot::Neck, title: "Silurian Trapped Collar Swivel", badge: "Silurian", summary: "Library: collared neck peg trapped in the collar, 360° turn", fam: Fam::Swivel { collar: true }, default: true, host_child: true, radial: 0.15, lib: Some(crate::anatomy::Region::Neck) },
+    Card { id: "lib_waist_collar", spot: Spot::Waist, title: "Silurian Collared Waist Swivel", badge: "Silurian", summary: "Library: collared swivel between pelvis and torso", fam: Fam::Swivel { collar: true }, default: true, host_child: true, radial: 0.15, lib: Some(crate::anatomy::Region::Waist) },
+    Card { id: "lib_shoulder_ball", spot: Spot::Shoulder, title: "Silurian Slotted Ball Shoulder (library)", badge: "Silurian", summary: "Library: slotted ball, pinned disc core, socket in the arm", fam: Fam::Ball { slot: true, mini: false }, default: false, host_child: false, radial: 0.15, lib: Some(crate::anatomy::Region::Shoulder) },
+    Card { id: "lib_shoulder_hub", spot: Spot::Shoulder, title: "Silurian Disc-and-Peg Shoulder Hub", badge: "Silurian", summary: "Library: separate hub, swivel peg in the torso, pinned disc in the arm", fam: Fam::SwivelHinge, default: false, host_child: false, radial: 0.10, lib: Some(crate::anatomy::Region::Shoulder) },
+    Card { id: "lib_bicep_peg", spot: Spot::Bicep, title: "Silurian Flanged Swivel Peg", badge: "Silurian", summary: "Library: flanged peg, the arm twists 360°", fam: Fam::Swivel { collar: false }, default: true, host_child: false, radial: 0.10, lib: Some(crate::anatomy::Region::Bicep) },
+    Card { id: "lib_elbow_block", spot: Spot::Elbow, title: "Silurian Knee-Block Elbow", badge: "Silurian", summary: "Library: double-pinned block, clevis in both segments, deep bend", fam: Fam::Knee3, default: true, host_child: true, radial: 0.10, lib: Some(crate::anatomy::Region::Elbow) },
+    Card { id: "lib_wrist_peg", spot: Spot::Wrist, title: "Silurian Flanged Wrist Peg", badge: "Silurian", summary: "Library: flanged swivel peg between forearm and hand", fam: Fam::Swivel { collar: false }, default: true, host_child: true, radial: 0.10, lib: Some(crate::anatomy::Region::Wrist) },
+    Card { id: "lib_hip_hub", spot: Spot::Hip, title: "Silurian Disc-and-Peg Hip Hub", badge: "Silurian", summary: "Library: hub swivels in the pelvis, its disc pinned in the thigh", fam: Fam::SwivelHinge, default: true, host_child: false, radial: 0.10, lib: Some(crate::anatomy::Region::Hip) },
+    Card { id: "lib_knee_block", spot: Spot::Knee, title: "Silurian 3-Stage Knee Block", badge: "Silurian", summary: "Library: separate block, two pins, folds past 140°", fam: Fam::Knee3, default: true, host_child: true, radial: 0.10, lib: Some(crate::anatomy::Region::Knee) },
+    Card { id: "lib_ankle_peg", spot: Spot::Ankle, title: "Silurian Flanged Ankle Peg", badge: "Silurian", summary: "Library: flanged swivel peg between shin and foot", fam: Fam::Swivel { collar: false }, default: true, host_child: true, radial: 0.10, lib: Some(crate::anatomy::Region::Ankle) },
+    Card { id: "neck_collar", spot: Spot::Neck, title: "Trapped Collar Swivel", badge: "Default", summary: "Collared neck peg on the head, socket in the collar: turns 360°", fam: Fam::Swivel { collar: true }, default: false, host_child: true, radial: 0.15, lib: None },
+    Card { id: "neck_ball", spot: Spot::Neck, title: "Internal Ball-and-Socket", badge: "Ball-Slot", summary: "Ball on the neck stem, captured inside the collar", fam: Fam::Ball { slot: false, mini: false }, default: false, host_child: true, radial: 0.15, lib: None },
+    Card { id: "waist_swivel", spot: Spot::Waist, title: "Collared Waist Swivel + Pelvis T-Bar", badge: "Default", summary: "Collared swivel peg from the pelvis up into the torso", fam: Fam::Swivel { collar: true }, default: false, host_child: true, radial: 0.15, lib: None },
+    Card { id: "sh_slotted_ball", spot: Spot::Shoulder, title: "Silurian Integrated Shoulder Ball", badge: "Silurian", summary: "Slotted ball + centre pin fused onto the arm; its socket is cut into the torso", fam: Fam::Ball { slot: true, mini: false }, default: true, host_child: true, radial: 0.15, lib: None },
+    Card { id: "sh_disc_hub", spot: Spot::Shoulder, title: "Standalone Disc-and-Peg Hub", badge: "Silurian", summary: "Separate hub: swivel peg in the torso, pinned disc in the arm", fam: Fam::SwivelHinge, default: false, host_child: false, radial: 0.10, lib: None },
+    Card { id: "sh_double_peg", spot: Spot::Shoulder, title: "Double-Peg Ball Joint", badge: "Ball-Slot", summary: "Separate peg-and-ball: peg in the torso, ball in the arm", fam: Fam::DoubleBall, default: false, host_child: false, radial: 0.15, lib: None },
+    Card { id: "bicep_swivel", spot: Spot::Bicep, title: "Cut Swivel Peg", badge: "Default", summary: "Cut Swivel Peg with a snap rib: the arm twists 360°", fam: Fam::Swivel { collar: false }, default: false, host_child: false, radial: 0.10, lib: None },
+    Card { id: "elbow_silurian", spot: Spot::Elbow, title: "Silurian-Style Swivel-Hinge", badge: "Silurian", summary: "Clevis in the upper arm; pinned disc + swivel peg the forearm seats on", fam: Fam::SwivelHinge, default: false, host_child: true, radial: 0.10, lib: None },
+    Card { id: "elbow_single", spot: Spot::Elbow, title: "Basic Single-Hinge Elbow", badge: "Default", summary: "Forearm tongue in a U-clevis, one 1.5 mm pin", fam: Fam::Hinge, default: false, host_child: true, radial: 0.10, lib: None },
+    Card { id: "wrist_swivel", spot: Spot::Wrist, title: "Cut Swivel", badge: "Default", summary: "Cut Swivel Peg on the hand into the forearm", fam: Fam::Swivel { collar: false }, default: false, host_child: true, radial: 0.10, lib: None },
+    Card { id: "wrist_ball", spot: Spot::Wrist, title: "Mini Ball Joint", badge: "Ball-Slot", summary: "Small ball on the hand, captured in the forearm", fam: Fam::Ball { slot: false, mini: true }, default: false, host_child: true, radial: 0.15, lib: None },
+    Card { id: "wrist_hinge_swivel", spot: Spot::Wrist, title: "Hinge-and-Swivel Wrist", badge: "Silurian", summary: "Swivel peg in the hand + pinned clevis in the forearm", fam: Fam::SwivelHinge, default: false, host_child: true, radial: 0.10, lib: None },
+    Card { id: "hip_clevis", spot: Spot::Hip, title: "Side-Slotted Thigh Clevis + Collared Hip Peg", badge: "Default", summary: "Hip peg swivels in the pelvis; its disc is pinned in the thigh slot", fam: Fam::SwivelHinge, default: false, host_child: false, radial: 0.10, lib: None },
+    Card { id: "knee_3stage", spot: Spot::Knee, title: "3-Stage Knee Block", badge: "Silurian", summary: "Separate knee block, two pins (optional pin caps)", fam: Fam::Knee3, default: true, host_child: true, radial: 0.10, lib: None },
+    Card { id: "ankle_swivel", spot: Spot::Ankle, title: "Cut Swivel", badge: "Default", summary: "Cut Swivel Peg on the foot into the shin", fam: Fam::Swivel { collar: false }, default: false, host_child: true, radial: 0.10, lib: None },
+    Card { id: "ankle_pivot", spot: Spot::Ankle, title: "Ankle Pivot", badge: "Hinge", summary: "Foot tongue pinned in a shin clevis: toes up and down", fam: Fam::Hinge, default: false, host_child: true, radial: 0.10, lib: None },
 ];
 
 pub fn card(id: &str) -> Option<&'static Card> {
@@ -1513,6 +1527,9 @@ pub fn apply_joint(model: &Model, assign: &HashMap<String, Asm>, job: &JointJob)
     } else {
         (pi, ci)
     };
+    if let Some(region) = card.lib {
+        return library_joint(m, new_assign, parent_i, child_i, job, card, region, &jname, model);
+    }
     let (hi, ri) = if card.host_child { (child_i, parent_i) } else { (parent_i, child_i) };
     let f = Frame::new(job.pivot, job.axis, card.host_child, spot.hinge_hint(), job.rot);
     let bend = bend_sign(&f, spot);
@@ -1655,6 +1672,115 @@ pub fn apply_joint(model: &Model, assign: &HashMap<String, Asm>, job: &JointJob)
 #[cfg(not(feature = "manifold"))]
 pub fn apply_joint(_model: &Model, _assign: &HashMap<String, Asm>, _job: &JointJob) -> Result<ApplyOut, String> {
     Err("Apply Boolean Cut needs the Manifold kernel (build with the default features).".into())
+}
+
+/// One joint built by the joint library's Silurian builder (`engine::joints::build_joints`), between
+/// the two pieces already chosen (split / existing cut / socket seam). Its clearances follow the
+/// window's radial slider (scaled from the library's own fixed print clearances), and the result
+/// is held to the same proof as every other joint: the builder must report success, the pieces must
+/// change volume, everything must be watertight, and the head above the chin must be untouched.
+#[cfg(feature = "manifold")]
+#[allow(clippy::too_many_arguments)]
+fn library_joint(mut m: Model, mut new_assign: Vec<(String, Asm)>, parent_i: usize, child_i: usize, job: &JointJob, card: &Card, region: crate::anatomy::Region, jname: &str, orig: &Model) -> Result<ApplyOut, String> {
+    use crate::engine::joints::silurian;
+    // the library reads its parameters globally: one library build at a time (worker threads only)
+    static LIB: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LIB.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = silurian::params();
+    let mut p = saved;
+    p.enabled = true;
+    let k = (job.clear.radial / card.radial.max(0.01)).clamp(0.3, 4.0);
+    p.hub_clr *= k;
+    p.ankle_clr *= k;
+    p.collar_clr *= k;
+    match card.id {
+        "lib_shoulder_hub" => p.shoulder_mode = 1,
+        "lib_shoulder_ball" => p.shoulder_mode = 0,
+        "lib_neck_collar" => p.neck_mode = 0,
+        "lib_wrist_peg" => p.wrist_mode = 0,
+        "lib_ankle_peg" | "lib_bicep_peg" => p.ankle_peg = true,
+        _ => {}
+    }
+    silurian::set_params(p);
+    let side = if job.asm.side() > 0.0 { 1 } else if job.asm.side() < 0.0 { -1 } else { 0 };
+    let mut sug = crate::anatomy::Suggestion::new(region, side, job.pivot, normalize(job.axis), 2.0 * job.r, "part window");
+    sug.parts = Some((m.parts[parent_i].name.clone(), m.parts[child_i].name.clone()));
+    sug.kind = match card.fam {
+        Fam::Knee3 | Fam::Hinge => crate::settings::JointKind::Hinge,
+        Fam::SwivelHinge => crate::settings::JointKind::SwivelHinge,
+        Fam::Ball { .. } | Fam::DoubleBall => crate::settings::JointKind::Ball,
+        Fam::Swivel { .. } => crate::settings::JointKind::Peg,
+    };
+    let mut st = crate::settings::PrintSettings::resin();
+    st.swivel = job.clear.radial;
+    st.hinge = job.clear.radial;
+    let n_before = m.parts.len();
+    let vol_before = [volume(&m.parts[parent_i]), volume(&m.parts[child_i])];
+    let tris_before = [m.parts[parent_i].tris.len(), m.parts[child_i].tris.len()];
+    let (mut out, reports) = crate::engine::joints::build_joints(&m, &[sug], &st, false);
+    silurian::set_params(saved);
+    let r = reports.into_iter().next().ok_or_else(|| format!("{jname}: the library returned nothing"))?;
+    if !r.ok {
+        return Err(format!("{jname}: {} (library) not built - {}", card.title, r.note));
+    }
+    let changed = [shape_changed_vol(vol_before[0], volume(&out.parts[parent_i])), shape_changed_vol(vol_before[1], volume(&out.parts[child_i]))];
+    if !changed[0] && !changed[1] {
+        return Err(format!("{jname}: the library reported the joint but neither piece changed shape - nothing was changed"));
+    }
+    for p in &out.parts {
+        let rep = Model { name: String::new(), parts: vec![p.clone()] }.manifold_report();
+        if !rep.is_watertight() {
+            return Err(format!("{jname}: {} came out of the library build not watertight ({}) - nothing was changed", p.name, rep.summary()));
+        }
+    }
+    // Head Protection Lock: nothing above the chin may move
+    let chin = job.chin_y;
+    let key = |q: &V3| [(q[0] * 1e3).round() as i64, (q[1] * 1e3).round() as i64, (q[2] * 1e3).round() as i64];
+    for (a, b) in orig.parts.iter().zip(out.parts.iter()).filter(|(a, _)| is_head(&a.name)) {
+        let above = |p: &Part| p.positions.iter().filter(|q| q[1] > chin).map(key).collect::<std::collections::HashSet<_>>();
+        if above(a) != above(b) {
+            return Err(format!("{jname}: Head Protection Lock - the library joint would change the head above the chin; nothing was changed"));
+        }
+    }
+    // the library's separate pieces (block, hub, ball) are named as joint hardware of this window
+    let mut hw = Vec::new();
+    for k in n_before..out.parts.len() {
+        let base = out.parts[k].name.clone();
+        let tail = base.rsplit(' ').next().unwrap_or("Part").to_string();
+        let label = r.design;
+        let mut name = format!("HW {} {label}{}", card.spot.label(), job.asm.suffix());
+        let mut n = 2;
+        while out.parts.iter().any(|p| p.name == name) {
+            name = format!("HW {} {label} {tail} {n}{}", card.spot.label(), job.asm.suffix());
+            n += 1;
+        }
+        out.parts[k].name = name.clone();
+        new_assign.push((name.clone(), job.asm));
+        hw.push(name);
+    }
+    let (pn, cn) = (out.parts[parent_i].name.clone(), out.parts[child_i].name.clone());
+    let tris_after = [out.parts[parent_i].tris.len(), out.parts[child_i].tris.len()];
+    let (host, recv) = if r.host == pn { ((pn.clone(), tris_before[0], tris_after[0]), (cn.clone(), tris_before[1], tris_after[1])) } else { ((cn.clone(), tris_before[1], tris_after[1]), (pn.clone(), tris_before[0], tris_after[0])) };
+    let note = format!(
+        "{jname}: {} (library) - {} {}->{} tris, {} {}->{} tris{}, all watertight. {}",
+        r.design,
+        host.0,
+        host.1,
+        host.2,
+        recv.0,
+        recv.1,
+        recv.2,
+        if hw.is_empty() { String::new() } else { format!(", + {}", hw.join(", ")) },
+        r.note
+    );
+    m = out;
+    let rec = JointRec { job: job.clone(), name: jname.to_string(), host: host.0, recv: recv.0, hardware: hw, tris: [(host.1, host.2), (recv.1, recv.2)] };
+    Ok(ApplyOut { model: m, assign: new_assign, rec, note })
+}
+
+#[cfg(feature = "manifold")]
+fn shape_changed_vol(a: f64, b: f64) -> bool {
+    (a - b).abs() > (1e-3f64).max(a.abs() * 1e-7)
 }
 
 /// The name of the piece that comes off at a cut spot ("Neck" when the head is already its own
@@ -1859,6 +1985,13 @@ pub fn auto_place(model: &Model, assign: &HashMap<String, Asm>, seams: &[Seam], 
     let tip = parts.iter().flat_map(|p| p.positions.iter()).copied().max_by(|a, b| length(sub(*a, seam.point)).partial_cmp(&length(sub(*b, seam.point))).unwrap_or(std::cmp::Ordering::Equal))?;
     let guess = lerp(seam.point, tip, spot.along());
     let dir = normalize(sub(tip, seam.point));
+    // the straight seam-to-tip line can run outside the limb (a foot pointing forward): start from
+    // the middle of the limb's own cross-section on that plane
+    let mut pts = Vec::new();
+    for p in &parts {
+        plane_points(p, guess, dir, 20.0, &mut pts);
+    }
+    let guess = if pts.len() >= 6 { scale(pts.iter().fold([0.0; 3], |s, q| add(s, *q)), 1.0 / pts.len() as f32) } else { guess };
     let (c0, _, _) = section(&parts, guess, dir, 25.0)?;
     let axis = best_axis(&parts, c0, dir, 25.0);
     let axis = if dot(axis, dir) < 0.0 { scale(axis, -1.0) } else { axis };
@@ -1986,7 +2119,7 @@ mod tests {
         }
         let mut model = s1.model.clone();
         let mut assign = s1.assign.clone();
-        for (asm, id) in [(Asm::LeftArm, "elbow_silurian"), (Asm::LeftArm, "wrist_swivel"), (Asm::LeftArm, "sh_slotted_ball"), (Asm::LeftLeg, "knee_3stage"), (Asm::LeftLeg, "hip_clevis"), (Asm::Core, "neck_collar")] {
+        for (asm, id) in [(Asm::LeftArm, "elbow_silurian"), (Asm::LeftArm, "wrist_swivel"), (Asm::LeftArm, "sh_slotted_ball"), (Asm::LeftLeg, "knee_3stage"), (Asm::LeftLeg, "hip_clevis"), (Asm::Core, "neck_collar"), (Asm::RightArm, "lib_elbow_block"), (Asm::RightArm, "lib_wrist_peg"), (Asm::RightLeg, "lib_knee_block"), (Asm::RightLeg, "lib_ankle_peg"), (Asm::RightLeg, "lib_hip_hub")] {
             let c = card(id).unwrap();
             let (pivot, axis, r) = auto_place(&model, &assign, &s1.seams, asm, c.spot).unwrap_or_else(|| panic!("{id} auto place"));
             let job = JointJob { asm, card: id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: c.radial, ..Clear::default() }, cap: (1.1, 0.4), chin_y: chin_y(&model), pair: None };

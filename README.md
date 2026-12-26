@@ -15,6 +15,31 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
 
+### What's new in 0.27.0 — a simple six-step flow, all in one window, with the library's Silurian joints
+No separate windows any more. The whole job is six big steps across the top:
+1. **Import / Generate** — import a full figure, make the Test Figure, or generate one from pictures, then **Next: Split the Body Parts**.
+2. **Split Body Parts** — one click cuts and caps the figure into five watertight parts: the core (torso, head and hips; the head is never cut), each arm with its hand, and each leg with its foot. Each part gets a preview card.
+3. **Choose a Part** — five big cards, each with a live 3D preview you can turn, its status (*Not started / In progress / ✔ Complete*), segments, cuts, joints and triangles. Click one to work on it. A big green **Next: Combine & Test** button waits at the bottom.
+4. **Work on Part** — the chosen part fills the window.
+   - **Cut into segments:** drag the red cut ring along the limb (Shift = fine), or click where it goes.
+   - **Add joints:** pick a joint card, then drag the ghost or its X / Y / Z arrows into place.
+   - Every joint is a Manifold **Boolean with clearance sliders** (radial, cheek, pin, relief), checked for real change and watertightness.
+   - **✔ Complete** returns you to the part cards to pick the next limb.
+5. **Combine & Test** — click parts in or out of the Assembly, each with its latest cuts and joints. The tests:
+   - A **joint clearance** list showing every joint's Boolean and its clearances.
+   - A **movement test** that swings each jointed segment forwards and back in 15° steps and measures overlap with a Boolean intersection.
+   - The library's **test stances**, with a collision check. Anything that binds is drawn red.
+6. **Export** — every part as its own STL, the whole model as one STL, or an OBJ that keeps the parts. Every file is checked watertight while it's written in the background. The print checks and assembly sheet are one click away.
+
+**Joints from the library, Silurian first.** Wherever the joint library has a Silurian design, that is now the default card and is built by the library's own Silurian builder:
+- Knee-Block elbow and 3-Stage Knee Block
+- Disc-and-Peg hip hub
+- Trapped Collar neck and Collared Waist swivels
+- Flanged wrist, ankle and bicep pegs
+- Slotted Ball and Disc-and-Peg shoulders (as alternatives)
+
+The radial slider scales the library's own print clearances. Each library joint must report success, change the pieces' volume and stay watertight, and it may not move the head above the chin. The shoulder default stays the **Silurian Integrated Shoulder Ball**: fused onto the arm, socket cut into the torso. A joint placed on a spot you already cut goes between those two segments, with no extra slice.
+
 ### What's new in 0.26.0 — anti-freeze engine, one part window at a time, click-to-assemble, Silurian integrated arm joints
 - **No more freezes.**
   - Every heavy step runs on a background worker: the figure split, segment cuts, the torso clamshell, joint Booleans, watertight checks, the assembly fit check, and STL export (including its folder dialog).

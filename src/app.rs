@@ -49,10 +49,16 @@ pub enum Tab {
     Check,
     /// Step 5: Test & Export
     Test,
-    /// Step 2: the body-part windows (one movable window per part).
+    /// Step 2: split the figure into core, arms and legs.
+    Split,
+    /// Step 3: choose the part to work on (big part cards).
     Limbs,
-    /// Step 3: Combine & Export (attach / detach limbs one at a time, export every part).
+    /// Step 4: work on the chosen part (cut into segments, add joints), then Complete.
+    Work,
+    /// Step 5: combine the parts, clearance / movement / stance tests.
     Combine,
+    /// Step 6: export the parts and the model.
+    Export,
 }
 // The five guided steps and their pages are in steps_ui::STEPS.
 

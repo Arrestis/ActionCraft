@@ -50,10 +50,13 @@ pub fn step_fraction(s: &str) -> Option<f32> {
 /// The five guided steps: (icon, name, the pages it holds).
 /// The strict three-step pipeline. Each step's first page is the main one; the older tools stay
 /// reachable as extra pages of the step they belong to.
-pub const STEPS: [(&str, &str, &[(Tab, &str)]); 3] = [
-    ("📥", "1. Import & Split Figure", &[(Tab::Pics, "Import & Split"), (Tab::Sculpt, "Sculpt & Fix"), (Tab::Checkpoints, "Cut Points")]),
-    ("🗗", "2. Body-Part Windows", &[(Tab::Limbs, "Part Windows"), (Tab::Cut, "Classic Cut"), (Tab::Joints, "Joint Map")]),
-    ("🔗", "3. Combine & Export", &[(Tab::Combine, "Combine & Export"), (Tab::Test, "Test & Export"), (Tab::Check, "Check Clearances")]),
+pub const STEPS: [(&str, &str, &[(Tab, &str)]); 6] = [
+    ("📥", "1. Import / Generate", &[(Tab::Pics, "Import / Generate"), (Tab::Sculpt, "Sculpt & Fix"), (Tab::Checkpoints, "Cut Points")]),
+    ("✂", "2. Split Body Parts", &[(Tab::Split, "Split"), (Tab::Cut, "Classic Cut")]),
+    ("👆", "3. Choose a Part", &[(Tab::Limbs, "Choose a Part")]),
+    ("🔧", "4. Work on Part", &[(Tab::Work, "Work on Part"), (Tab::Joints, "Joint Map")]),
+    ("🔗", "5. Combine & Test", &[(Tab::Combine, "Combine & Test"), (Tab::Check, "Check Clearances")]),
+    ("💾", "6. Export", &[(Tab::Export, "Export"), (Tab::Test, "Print Checks & Sheet")]),
 ];
 
 /// Pose / outfit presets for Step 1 (they set the scanner's pose mode and outfit preset together).
@@ -240,7 +243,7 @@ impl App {
 
     pub fn steps_bar(&mut self, ui: &mut egui::Ui) {
         let n = STEPS.len() as f32;
-        let w = ((ui.available_width() - (n - 1.0) * 26.0) / n).clamp(150.0, 420.0);
+        let w = ((ui.available_width() - (n - 1.0) * 26.0) / n).clamp(130.0, 300.0);
         let cur = self.step_of(self.tab);
         for (i, (icon, name, pages)) in STEPS.iter().enumerate() {
             if i > 0 {
@@ -1758,10 +1761,13 @@ mod tests {
     #[test]
     fn five_guided_steps_match_the_workflow() {
         let names: Vec<&str> = STEPS.iter().map(|s| s.1).collect();
-        assert_eq!(names, ["1. Import & Split Figure", "2. Body-Part Windows", "3. Combine & Export"]);
+        assert_eq!(names, ["1. Import / Generate", "2. Split Body Parts", "3. Choose a Part", "4. Work on Part", "5. Combine & Test", "6. Export"]);
         assert_eq!(STEPS[0].2[0].0, Tab::Pics);
-        assert_eq!(STEPS[1].2[0].0, Tab::Limbs);
-        assert_eq!(STEPS[2].2[0].0, Tab::Combine);
+        assert_eq!(STEPS[1].2[0].0, Tab::Split);
+        assert_eq!(STEPS[2].2[0].0, Tab::Limbs);
+        assert_eq!(STEPS[3].2[0].0, Tab::Work);
+        assert_eq!(STEPS[4].2[0].0, Tab::Combine);
+        assert_eq!(STEPS[5].2[0].0, Tab::Export);
         // every older page is still reachable from the step it belongs to
         for t in [Tab::Sculpt, Tab::Checkpoints, Tab::Cut, Tab::Joints, Tab::Test, Tab::Check] {
             assert!(STEPS.iter().any(|s| s.2.iter().any(|p| p.0 == t)), "{t:?}");

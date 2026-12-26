@@ -328,11 +328,12 @@ impl eframe::App for App {
         }
         self.limbs_frame(ctx);
         self.top_bar(ctx);
-        self.launcher_bar(ctx);
         self.status_bar(ctx);
         // The Cut Checkpoints tab is full-window: it replaces the 3D viewport (and hides the side
         // panels) so the two big Front & Side snapshots have room to breathe and zoom.
-        let checkpoints_full = self.tab == Tab::Checkpoints;
+        // Cut Points and the limb-first steps (Split, Choose a Part, Work on Part, Combine & Test,
+        // Export) take the whole window: no side panels, nothing crowding the part
+        let checkpoints_full = matches!(self.tab, Tab::Checkpoints | Tab::Split | Tab::Limbs | Tab::Work | Tab::Combine | Tab::Export);
         if self.show_left && !checkpoints_full {
             egui::SidePanel::left("tools").resizable(true).default_width(340.0).min_width(290.0).max_width(370.0).show(ctx, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -349,8 +350,8 @@ impl eframe::App for App {
                         Tab::Joints => self.joint_step_ui(ui),
                         Tab::Check => self.tab_check(ui),
                         Tab::Test => self.tab_test(ui),
-                        Tab::Limbs => self.tab_limbs(ui),
-                        Tab::Combine => self.tab_combine(ui),
+                        // the limb-first steps are full-window pages (central panel)
+                        Tab::Split | Tab::Limbs | Tab::Work | Tab::Combine | Tab::Export => {}
                     }
                 });
             });
@@ -360,14 +361,26 @@ impl eframe::App for App {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(18, 20, 26))).show(ctx, |ui| {
             if checkpoints_full {
-                self.tab_checkpoints(ui);
+                let margin = egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 10));
+                match self.tab {
+                    Tab::Split => {
+                        margin.show(ui, |ui| self.split_page(ui));
+                    }
+                    Tab::Limbs => {
+                        margin.show(ui, |ui| self.choose_page(ui));
+                    }
+                    Tab::Work => self.work_page(ui),
+                    Tab::Combine => self.combine_page(ui),
+                    Tab::Export => {
+                        margin.show(ui, |ui| self.export_page(ui));
+                    }
+                    _ => self.tab_checkpoints(ui),
+                }
             } else {
                 self.viewport(ui);
             }
         });
 
-        // each body part (and Combine & Export) in its own native OS window
-        self.limb_windows(ctx);
         self.brain_window(ctx);
         self.manual_window(ctx);
         self.reference_window(ctx);
@@ -1193,7 +1206,7 @@ impl App {
             }
             ctx.request_repaint();
         }
-        let drag_wait = (std::env::var_os("ACTIONCRAFT_DRAG_TEST").is_some() && !DRAG_TEST_DONE.load(std::sync::atomic::Ordering::Relaxed)) || (crate::limbs_ui::part_shot_pending() && waited < 140.0);
+        let drag_wait = std::env::var_os("ACTIONCRAFT_DRAG_TEST").is_some() && !DRAG_TEST_DONE.load(std::sync::atomic::Ordering::Relaxed);
         if !shot.requested && !drag_wait && shot.frames >= 120 && sized && minimized != Some(true) && (!blender_busy || waited > std::env::var("ACTIONCRAFT_SHOT_WAIT").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(50.0)) {
             shot.requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
