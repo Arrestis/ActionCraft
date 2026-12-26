@@ -1812,6 +1812,17 @@ fn shape_changed_vol(a: f64, b: f64) -> bool {
     (a - b).abs() > (1e-3f64).max(a.abs() * 1e-7)
 }
 
+/// Cut `part` exactly along the plane through `p` facing `n`: the piece on the `n` side nearest
+/// `p` (with whatever touches it) comes off; everything else stays. Both closed. (body, piece)
+#[cfg(feature = "manifold")]
+pub fn plane_take(part: &Part, p: V3, n: V3) -> Option<(Part, Part)> {
+    let solid = solid_of(part)?;
+    let (rest, piece) = split_take(&merged(&solid), p, n, p)?;
+    let body = part_of(&rest, part, &part.name);
+    let child = part_of(&piece, part, &part.name);
+    (!body.tris.is_empty() && !child.tris.is_empty()).then_some((body, child))
+}
+
 /// The name of the piece that comes off at a cut spot ("Neck" when the head is already its own
 /// piece, so the head itself is never what gets cut).
 pub fn cut_child_label(model: &Model, spot: Spot) -> &'static str {

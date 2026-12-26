@@ -213,6 +213,8 @@ pub enum ExactKind {
     LimbBox { boxes: Vec<BoxSpec> },
     /// boxes and cylinders joined (the head with a neck plug inside the collar)
     Shapes { boxes: Vec<BoxSpec>, cyls: Vec<crate::engine::boolean::CylSpec> },
+    /// a cut plane placed or turned by hand: cut exactly along it, the limb side comes off
+    UserPlane,
 }
 
 pub fn compute_cut_approved(original: &Model, approved: Vec<Suggestion>, _canon_preset: CanonPreset, _torso_mode: TorsoSplit) -> AutoCutResult {
@@ -382,6 +384,25 @@ fn plan_exact_cut(s: &Suggestion, approved: &[Suggestion], part: &Part, h: f32, 
                 plane.name = "Head".into();
                 return Ok((plane, ExactKind::Shapes { boxes: vec![head], cyls: Vec::new() }));
             }
+        }
+        // a cut plane you placed or turned by hand (the projected cut line in the view) is cut
+        // exactly where it is and at its angle — the automatic shoulder / briefs-line / along-the-limb
+        // rules only apply to planes you left alone
+        if s.cut_free.is_some() && s.region != Region::Neck {
+            let (up, un) = s.cut_plane();
+            plane.point = up;
+            plane.normal = normalize(un);
+            if s.side == 0 || matches!(s.region, Region::NeckBase | Region::Diaphragm | Region::Waist) {
+                return Ok((plane, ExactKind::Body));
+            }
+            // point the plane from the body into the limb (the limb side is the side that comes off)
+            let side = s.side as f32;
+            let leg = matches!(s.region, Region::Hip | Region::Thigh | Region::Knee | Region::Boot | Region::Ankle);
+            let away = if leg { [0.35 * side, -1.0, 0.0] } else if matches!(s.region, Region::Shoulder | Region::Bicep) { [side, -0.3, 0.0] } else { [0.15 * side, -1.0, 0.0] };
+            if dot(plane.normal, away) < 0.0 {
+                plane.normal = scale(plane.normal, -1.0);
+            }
+            return Ok((plane, ExactKind::UserPlane));
         }
         if s.side == 0 || matches!(s.region, Region::Neck | Region::NeckBase | Region::Diaphragm | Region::Waist) {
             return Ok((plane, ExactKind::Body));
@@ -836,6 +857,10 @@ pub fn separate_model_exact(model: &Model, planes: &[(CutPlane, ExactKind)]) -> 
             ExactKind::Shapes { boxes, cyls } => crate::app::shapes_cut_into(&mut m, ti, c.point, boxes, cyls, true).or_else(|| crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, false)),
             #[cfg(not(feature = "manifold"))]
             ExactKind::Shapes { .. } => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, false),
+            #[cfg(feature = "manifold")]
+            ExactKind::UserPlane => crate::app::plane_take_into(&mut m, ti, c.point, n).or_else(|| crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true)),
+            #[cfg(not(feature = "manifold"))]
+            ExactKind::UserPlane => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true),
         };
         // a limb cut must take only the limb: never across the body's centre line, never most of it
         let bad = |m: &Model, ci: usize| {
@@ -2335,6 +2360,37 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The red CUT button with a hip cut plane turned by hand: the leg comes off along that tilted
+    /// plane, not along the automatic straight / briefs-line cut.
+    #[cfg(feature = "manifold")]
+    #[test]
+    fn red_cut_follows_a_cut_plane_turned_by_hand() {
+        let mut fig = test_figure();
+        let mut one = Part::new("Figure", [200, 180, 160]);
+        for p in &fig.parts {
+            one.append(p);
+        }
+        fig.parts = vec![one];
+        let p = [7.0, 66.0, 0.0];
+        let n = normalize(rotate_axis([0.0, -1.0, 0.0], [0.0, 0.0, 1.0], 35f32.to_radians()));
+        let mut hip = Suggestion::new(Region::Hip, 1, p, [0.0, -1.0, 0.0], 8.0, "test");
+        hip.enabled = true;
+        // what the gizmo leaves behind when the cut plane is turned
+        hip.linked = false;
+        hip.cut_free = Some((p, n));
+        let r = compute_cut_approved(&fig, vec![hip], CanonPreset::ClassicalAdult, TorsoSplit::Locked);
+        let AutoCutResult::Done(out) = r else { panic!("the cut didn't happen") };
+        let thigh = out.model.parts.iter().find(|q| q.name.contains("Thigh")).unwrap_or_else(|| panic!("no thigh: {:?}", out.model.parts.iter().map(|q| &q.name).collect::<Vec<_>>()));
+        let on_plane: Vec<&V3> = thigh.positions.iter().filter(|q| dot(sub(**q, p), n).abs() < 0.05).collect();
+        let (lo, hi) = on_plane.iter().fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q[1]), b.max(q[1])));
+        assert!(on_plane.len() > 6 && hi - lo > 2.0, "the thigh's cut face lies on the tilted plane: {} points spanning {:.2} mm", on_plane.len(), hi - lo);
+        // and nothing of the thigh is on the body side of the plane
+        assert!(thigh.positions.iter().all(|q| dot(sub(*q, p), n) > -0.05), "the leg stops at the plane");
+        for q in &out.model.parts {
+            assert!(Model { name: String::new(), parts: vec![q.clone()] }.manifold_report().is_watertight(), "{} watertight", q.name);
+        }
+    }
 
     #[test]
     fn auto_split_makes_named_watertight_body_parts() {

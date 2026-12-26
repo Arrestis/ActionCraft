@@ -15,6 +15,13 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
 
+### What's new in 0.30.1 — the red CUT button follows your cut plane
+- **Fixed: an angled cut plane was ignored by the red CUT button.** The button used its own automatic rules for limbs: the briefs-line wedge for hips, the slice down the side of the chest for shoulders, and straight across the limb otherwise. So a cut plane you had moved or turned with the gizmo (the projected cut line in the view) was replaced by a straight cut.
+  - Any cut plane you place, move or rotate by hand, or whose linked joint you turn, is now marked as yours.
+  - The red CUT button then cuts **exactly along that plane, at its angle**. The limb side comes off, and stray bits on the far side of the body stay on the body.
+  - Body cuts (waist, diaphragm) follow a hand-set plane too.
+  - The head's protected seam is unchanged.
+
 ### What's new in 0.30.0 — smaller insert pins, cut angles that hold
 - **Smaller insert pin, same joint.** In **Movement clearance**, the **Insert pin Ø** slider runs from 0.60 to 1.50 mm, with 1.5 / 1.2 / 1.0 / 0.8 presets and the resulting hole size shown.
   - It shrinks only the pin and its hole; the joint itself (tongue, disc, clevis, ball) keeps its size.

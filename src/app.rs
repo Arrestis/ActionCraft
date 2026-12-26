@@ -1753,6 +1753,36 @@ pub fn shapes_cut_into(model: &mut Model, ti: usize, pin: V3, boxes: &[crate::en
     Some(child_i)
 }
 
+/// An exact cut along a cut plane you placed by hand: the limb side of the plane comes off as a new
+/// part, as `shapes_cut_into` does (names, colours, pivot and the parts hanging off it).
+#[cfg(feature = "manifold")]
+pub fn plane_take_into(model: &mut Model, ti: usize, pt: V3, n: V3) -> Option<usize> {
+    let part = model.parts[ti].clone();
+    let (mut body, mut child) = crate::limbs::plane_take(&part, pt, n)?;
+    let base_name = part.name.clone();
+    body.name = base_name.clone();
+    body.color = part.color;
+    body.pivot = part.pivot;
+    body.parent = part.parent;
+    body.pose = part.pose;
+    body.visible = true;
+    let n_existing = model.parts.iter().filter(|p| p.name.starts_with(&base_name)).count();
+    child.name = format!("{base_name} {}", n_existing + 1);
+    let tint = |c: u8| c.saturating_add(30);
+    child.color = [tint(part.color[0]), tint(part.color[1]), part.color[2]];
+    child.pivot = pt;
+    child.parent = Some(ti);
+    let child_i = model.parts.len();
+    for p in model.parts.iter_mut() {
+        if p.parent == Some(ti) && dot(sub(p.pivot, pt), n) > 0.0 {
+            p.parent = Some(child_i);
+        }
+    }
+    model.parts[ti] = body;
+    model.parts.push(child);
+    Some(child_i)
+}
+
 pub fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> Option<usize> {
     cut_into_mode(model, ti, pt, n, reach, false)
 }

@@ -188,10 +188,16 @@ pub fn set_joint_state(s: &mut Suggestion, st: ItemState) {
     if !s.linked && s.cut_free.is_none() {
         s.cut_free = Some(s.cut_plane());
     }
+    let turned = dot(normalize(s.normal), normalize(st.normal)) < 0.9998;
     s.point = st.pos;
     s.normal = normalize(st.normal);
     s.hinge_deg = wrap_deg(st.hinge_deg);
     s.diameter = st.size.clamp(1.0, 30.0);
+    // a linked joint turned by hand turns its cut plane: remember that plane as set by hand, so the
+    // red CUT button cuts along it (`cut_plane` still follows the joint while linked)
+    if s.linked && turned {
+        s.cut_free = Some(s.cut_plane());
+    }
 }
 
 pub fn cut_state(s: &Suggestion) -> ItemState {
@@ -208,6 +214,8 @@ pub fn set_cut_state(s: &mut Suggestion, st: ItemState) {
         s.point = add(s.point, sub(st.pos, old.pos));
         s.normal = normalize(st.normal);
         s.hinge_deg = wrap_deg(st.hinge_deg);
+        // mark the plane as set by hand (cut_plane() keeps following the joint while linked)
+        s.cut_free = Some(s.cut_plane());
     } else {
         s.cut_free = Some((st.pos, normalize(st.normal)));
     }
