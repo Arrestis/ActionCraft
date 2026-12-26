@@ -1437,6 +1437,9 @@ pub struct JointJob {
     /// the user's joint size (1.0 = auto size); `r` already includes it for the own designs, the
     /// library's Silurian builder gets it as its size multiplier
     pub scale: f32,
+    /// the rotate gizmo's turn of the whole joint (orientation columns; identity = none): the joint
+    /// frame, its cut plane and its hardware all turn with it
+    pub orient: [V3; 3],
 }
 
 /// A committed joint (for the Combine page, the mirror button and the report).
@@ -1458,6 +1461,15 @@ pub struct ApplyOut {
     pub assign: Vec<(String, Asm)>,
     pub rec: JointRec,
     pub note: String,
+}
+
+/// A job's joint frame: from its pivot, axis and pitch / yaw / roll, then turned by the gizmo.
+pub fn joint_frame(job: &JointJob, card: &Card) -> Frame {
+    let mut f = Frame::new(job.pivot, job.axis, card.host_child, card.spot.hinge_hint(), job.rot);
+    f.x = normalize(crate::gizmo3d::rot(&job.orient, f.x));
+    f.y = normalize(crate::gizmo3d::rot(&job.orient, f.y));
+    f.z = normalize(crate::gizmo3d::rot(&job.orient, f.z));
+    f
 }
 
 /// The bend side in the joint frame's y for this spot.
@@ -1497,6 +1509,8 @@ pub fn pick_parts(model: &Model, assign: &HashMap<String, Asm>, asm: Asm, spot: 
 #[cfg(feature = "manifold")]
 pub fn apply_joint(model: &Model, assign: &HashMap<String, Asm>, job: &JointJob) -> Result<ApplyOut, String> {
     let card = card(job.card).ok_or("unknown joint card")?;
+    // the joint's axis after the rotate gizmo's turn
+    let axis = crate::gizmo3d::rot(&job.orient, job.axis);
     let spot = card.spot;
     let jname = format!("{}{}", spot.label(), job.asm.suffix());
     // two segments already cut apart at this spot are used as they are (no second slice)
@@ -1519,12 +1533,12 @@ pub fn apply_joint(model: &Model, assign: &HashMap<String, Asm>, job: &JointJob)
     let whole_tris = model.parts[pi].tris.len();
     // the joint must sit on (in) the piece it works on
     let reach = 2.0 * job.r + 3.0;
-    if min_dist(&model.parts[pi].positions, job.pivot) > reach && section(&[&model.parts[pi]], job.pivot, job.axis, reach).is_none() {
+    if min_dist(&model.parts[pi].positions, job.pivot) > reach && section(&[&model.parts[pi]], job.pivot, axis, reach).is_none() {
         return Err(format!("{jname}: the joint isn't on {} - click the part to place it there", model.parts[pi].name));
     }
     let (parent_i, child_i) = if split {
         let child = format!("{}{}", cut_child_label(model, spot), job.asm.suffix());
-        let ci = split_piece(&mut m, pi, job.pivot, job.axis, &child, None).map_err(|e| format!("{jname}: {e}"))?;
+        let ci = split_piece(&mut m, pi, job.pivot, axis, &child, None).map_err(|e| format!("{jname}: {e}"))?;
         new_assign.push((m.parts[ci].name.clone(), job.asm));
         (pi, ci)
     } else {
@@ -1534,7 +1548,7 @@ pub fn apply_joint(model: &Model, assign: &HashMap<String, Asm>, job: &JointJob)
         return library_joint(m, new_assign, parent_i, child_i, job, card, region, &jname, model);
     }
     let (hi, ri) = if card.host_child { (child_i, parent_i) } else { (parent_i, child_i) };
-    let f = Frame::new(job.pivot, job.axis, card.host_child, spot.hinge_hint(), job.rot);
+    let f = joint_frame(job, card);
     let bend = bend_sign(&f, spot);
     let geo = build_geo(card, job.r, &job.clear, bend, job.cap);
     let mat = f.matrix();
@@ -1707,7 +1721,12 @@ fn library_joint(mut m: Model, mut new_assign: Vec<(String, Asm)>, parent_i: usi
     }
     silurian::set_params(p);
     let side = if job.asm.side() > 0.0 { 1 } else if job.asm.side() < 0.0 { -1 } else { 0 };
-    let mut sug = crate::anatomy::Suggestion::new(region, side, job.pivot, normalize(job.axis), 2.0 * job.r, "part window");
+    let axis = normalize(crate::gizmo3d::rot(&job.orient, job.axis));
+    let mut sug = crate::anatomy::Suggestion::new(region, side, job.pivot, axis, 2.0 * job.r, "part window");
+    // the hinge pin follows the gizmo's turn too
+    let xf = joint_frame(job, card).x;
+    let x0 = sug.hinge_axis();
+    sug.hinge_deg = dot(cross(x0, xf), axis).atan2(dot(x0, xf)).to_degrees();
     sug.parts = Some((m.parts[parent_i].name.clone(), m.parts[child_i].name.clone()));
     sug.kind = match card.fam {
         Fam::Knee3 | Fam::Hinge => crate::settings::JointKind::Hinge,
@@ -1934,8 +1953,14 @@ pub fn mirror_about(job: &JointJob, mid_x: f32) -> Option<JointJob> {
     j.asm = asm;
     j.pivot[0] = 2.0 * mid_x - job.pivot[0];
     j.axis[0] = -job.axis[0];
-    // a mirror flips handedness: yaw and roll turn the other way
+    // a mirror flips handedness: yaw and roll turn the other way, and so does the gizmo's turn
     j.rot = [job.rot[0], -job.rot[1], -job.rot[2]];
+    let s = [-1.0f32, 1.0, 1.0];
+    for c in 0..3 {
+        for r in 0..3 {
+            j.orient[c][r] = s[r] * s[c] * job.orient[c][r];
+        }
+    }
     Some(j)
 }
 
@@ -2126,7 +2151,7 @@ mod tests {
         for (asm, id) in [(Asm::LeftArm, "elbow_silurian"), (Asm::LeftArm, "wrist_swivel"), (Asm::LeftArm, "sh_slotted_ball"), (Asm::LeftLeg, "knee_3stage"), (Asm::LeftLeg, "hip_clevis"), (Asm::Core, "neck_collar"), (Asm::RightArm, "lib_elbow_block"), (Asm::RightArm, "lib_wrist_peg"), (Asm::RightLeg, "lib_knee_block"), (Asm::RightLeg, "lib_ankle_peg"), (Asm::RightLeg, "lib_hip_hub")] {
             let c = card(id).unwrap();
             let (pivot, axis, r) = auto_place(&model, &assign, &s1.seams, asm, c.spot).unwrap_or_else(|| panic!("{id} auto place"));
-            let job = JointJob { asm, card: id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: c.radial, ..Clear::default() }, cap: (1.1, 0.4), chin_y: chin_y(&model), pair: None, scale: 1.0 };
+            let job = JointJob { asm, card: id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: c.radial, ..Clear::default() }, cap: (1.1, 0.4), chin_y: chin_y(&model), pair: None, scale: 1.0, orient: crate::gizmo3d::IDENTITY };
             let before = model.tri_count();
             let out = apply_joint(&model, &assign, &job).unwrap_or_else(|e| panic!("{id}: {e}"));
             assert_ne!(out.model.tri_count(), before, "{id} changed the triangles");
@@ -2168,7 +2193,7 @@ mod tests {
         // the elbow joint goes between the two segments already cut (no new piece)
         let (_, pivot, axis, pn, cn) = cuts[0].clone();
         let c = card("elbow_silurian").unwrap();
-        let job = JointJob { asm: Asm::LeftArm, card: c.id, pivot, axis, rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 200.0, pair: Some((pn, cn)), scale: 1.0 };
+        let job = JointJob { asm: Asm::LeftArm, card: c.id, pivot, axis, rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 200.0, pair: Some((pn, cn)), scale: 1.0, orient: crate::gizmo3d::IDENTITY };
         let out = apply_joint(&model, &assign, &job).unwrap_or_else(|e| panic!("{e}"));
         let segs = out.model.parts.iter().filter(|p| !p.name.starts_with("HW ")).count();
         assert_eq!(segs, 3, "no extra slice");
@@ -2191,7 +2216,7 @@ mod tests {
         let c = card("sh_slotted_ball").unwrap();
         assert!(c.host_child && c.default, "the shoulder ball belongs to the arm");
         let (pivot, axis, r) = auto_place(&model, &assign, &s1.seams, Asm::LeftArm, Spot::Shoulder).unwrap();
-        let job = JointJob { asm: Asm::LeftArm, card: c.id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: 0.15, ..Clear::default() }, cap: (1.1, 0.4), chin_y: chin_y(&model), pair: None, scale: 1.0 };
+        let job = JointJob { asm: Asm::LeftArm, card: c.id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: 0.15, ..Clear::default() }, cap: (1.1, 0.4), chin_y: chin_y(&model), pair: None, scale: 1.0, orient: crate::gizmo3d::IDENTITY };
         let out = apply_joint(&model, &assign, &job).unwrap_or_else(|e| panic!("{e}"));
         let vol = |m: &Model, n: &str| m.parts.iter().find(|p| p.name == n).map(volume).unwrap();
         assert!(vol(&out.model, "Left_Arm") > vol(&model, "Left_Arm") + 1.0, "the ball is fused onto the arm");
@@ -2213,7 +2238,7 @@ mod tests {
         assert!(c.default && c.lib.is_some(), "the hip is the library's Silurian design");
         let (pivot, axis, r) = auto_place(&s1.model, &s1.assign, &s1.seams, Asm::LeftLeg, Spot::Hip).unwrap();
         let hip = |k: f32| {
-            let job = JointJob { asm: Asm::LeftLeg, card: c.id, pivot, axis, rot: [0.0; 3], r: joint_r(r, k), clear: Clear { radial: c.radial, ..Clear::default() }, cap: (1.1, 0.4), chin_y: 200.0, pair: None, scale: k };
+            let job = JointJob { asm: Asm::LeftLeg, card: c.id, pivot, axis, rot: [0.0; 3], r: joint_r(r, k), clear: Clear { radial: c.radial, ..Clear::default() }, cap: (1.1, 0.4), chin_y: 200.0, pair: None, scale: k, orient: crate::gizmo3d::IDENTITY };
             apply_joint(&s1.model, &s1.assign, &job).unwrap_or_else(|e| panic!("hip at {k}: {e}"))
         };
         let (small, big) = (hip(1.0), hip(1.3));
@@ -2240,7 +2265,7 @@ mod tests {
             assign.insert(n, x);
         }
         let kc = card("lib_knee_block").unwrap();
-        let job = JointJob { asm: Asm::LeftLeg, card: kc.id, pivot: kp, axis: tilted_axis, rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 200.0, pair: Some((pn, cn)), scale: 1.0 };
+        let job = JointJob { asm: Asm::LeftLeg, card: kc.id, pivot: kp, axis: tilted_axis, rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 200.0, pair: Some((pn, cn)), scale: 1.0, orient: crate::gizmo3d::IDENTITY };
         let out = apply_joint(&m, &assign, &job).unwrap_or_else(|e| panic!("knee on tilted cut: {e}"));
         for p in &out.model.parts {
             assert!(wt(p), "{} watertight", p.name);
@@ -2249,10 +2274,32 @@ mod tests {
 
     #[cfg(feature = "manifold")]
     #[test]
+    fn a_joint_turned_by_the_gizmo_still_builds_watertight() {
+        let s1 = stage1(&test_figure(), None).unwrap();
+        for id in ["lib_elbow_block", "elbow_single"] {
+            let c = card(id).unwrap();
+            let (pivot, axis, r) = auto_place(&s1.model, &s1.assign, &s1.seams, Asm::LeftArm, Spot::Elbow).unwrap();
+            let mut orient = crate::gizmo3d::IDENTITY;
+            crate::gizmo3d::rotate_basis(&mut orient, [0.0, 0.0, 1.0], 25f32.to_radians());
+            let job = JointJob { asm: Asm::LeftArm, card: c.id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.1), clear: Clear::default(), cap: (1.1, 0.4), chin_y: 200.0, pair: None, scale: 1.1, orient };
+            let out = apply_joint(&s1.model, &s1.assign, &job).unwrap_or_else(|e| panic!("{id}: {e}"));
+            for p in &out.model.parts {
+                assert!(wt(p), "{id}: {} watertight", p.name);
+            }
+            // the split follows the turned axis: the forearm's cut face is no longer level
+            let fa = out.model.parts.iter().find(|p| p.name == "Forearm L").unwrap();
+            let top = fa.positions.iter().map(|q| q[1]).fold(f32::MIN, f32::max);
+            let low_top = fa.positions.iter().filter(|q| q[1] > top - 6.0).map(|q| q[1]).fold(f32::MAX, f32::min);
+            assert!(top - low_top > 0.5, "{id}: tilted cut face ({top} vs {low_top})");
+        }
+    }
+
+    #[cfg(feature = "manifold")]
+    #[test]
     fn a_cut_that_misses_is_refused_not_reported() {
         let m = test_figure();
         let s1 = stage1(&m, None).unwrap();
-        let job = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [80.0, 80.0, 0.0], axis: [0.0, -1.0, 0.0], rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0, pair: None, scale: 1.0 };
+        let job = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [80.0, 80.0, 0.0], axis: [0.0, -1.0, 0.0], rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0, pair: None, scale: 1.0, orient: crate::gizmo3d::IDENTITY };
         assert!(apply_joint(&s1.model, &s1.assign, &job).is_err());
     }
 
@@ -2273,7 +2320,7 @@ mod tests {
 
     #[test]
     fn mirrored_joint_swaps_side() {
-        let j = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [22.0, 84.0, 0.0], axis: [0.1, -1.0, 0.0], rot: [5.0, 10.0, 15.0], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0, pair: None, scale: 1.0 };
+        let j = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [22.0, 84.0, 0.0], axis: [0.1, -1.0, 0.0], rot: [5.0, 10.0, 15.0], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0, pair: None, scale: 1.0, orient: crate::gizmo3d::IDENTITY };
         let k = mirror_about(&j, 0.0).unwrap();
         assert_eq!(k.asm, Asm::RightArm);
         assert_eq!(k.pivot[0], -22.0);

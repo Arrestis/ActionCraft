@@ -873,10 +873,12 @@ impl App {
         // the draw tool owns the primary drag while it is on (pen / touch / mouse); Alt+drag still orbits
         let drawing = self.draw_cut_viewport(ui, &resp, rect) || (self.draw.active && !alt);
         let ghost_clicked = if drawing { false } else { self.xform_viewport(ui, &resp, rect, sculpting) };
+        // the selected part's move / rotate / scale gizmo takes the pointer before the camera
+        let part_used = !alt && !drawing && !sculpting && self.classic_gizmo_input(ui, &resp, rect);
         // mouse navigation: right-drag orbits, middle-drag or Shift+right-drag pans, and a left-drag
         // on empty space does what the toolbar's Orbit / Pan toggle says (Alt+left-drag always orbits)
         let shift = ui.input(|i| i.modifiers.shift);
-        let left_nav = resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && !posing && self.xdrag.is_none() && !drawing;
+        let left_nav = resp.dragged_by(egui::PointerButton::Primary) && (!sculpting || alt) && !posing && self.xdrag.is_none() && !drawing && !part_used;
         let orbit = (left_nav && (self.mouse.nav == crate::mouse_ui::NavMode::Orbit || alt)) || (resp.dragged_by(egui::PointerButton::Secondary) && !shift);
         let pan = (left_nav && self.mouse.nav == crate::mouse_ui::NavMode::Pan && !alt)
             || resp.dragged_by(egui::PointerButton::Middle)
@@ -1003,7 +1005,7 @@ impl App {
             }
         }
         if let (Some(pos), Some(model)) = (hover, &self.model) {
-            if !drawing && !ball_click && !grabbing && (sculpting || (resp.clicked() && !ghost_clicked)) {
+            if !drawing && !ball_click && !grabbing && !part_used && (sculpting || (resp.clicked() && !ghost_clicked)) {
                 let xfs = render::part_transforms(model, self.explode);
                 let (o, d) = view.ray(pos);
                 // rest pose: ray-cast the model directly (no copy, all cores) so brushes stay responsive on big meshes
@@ -1107,6 +1109,7 @@ impl App {
         if !self.draw.active {
             self.draw_xform_overlays(&painter, &view);
         }
+        self.draw_classic_gizmo(ui, &painter, rect);
         let t3 = tq.elapsed().as_millis();
         self.draw_autoseg_overlay(&painter, &view);
         let t4 = tq.elapsed().as_millis();

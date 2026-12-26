@@ -370,6 +370,10 @@ pub struct App {
     pub limbs: crate::limbs_ui::LimbState,
     /// The window's egui context, so background results can ask for a repaint the moment they land.
     pub egui_ctx: egui::Context,
+    /// The move / rotate / scale gizmo on the part selected in the classic 3D view, and whether the
+    /// current drag already has its Undo step.
+    pub part_gizmo: crate::gizmo3d::Gizmo,
+    pub part_gizmo_undo: bool,
 }
 
 /// Model given with `--open <file>`, imported on the first frame.
@@ -579,6 +583,8 @@ impl App {
             checkpoint_panning: false,
             limbs: Default::default(),
             egui_ctx: cc.egui_ctx.clone(),
+            part_gizmo: Default::default(),
+            part_gizmo_undo: false,
         };
         app.outfit = app.config.outfit;
         app.config.toolbar.normalize();

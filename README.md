@@ -15,6 +15,21 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
 
+### What's new in 0.29.0 — a full move / rotate / scale gizmo for everything
+One 3D gizmo now moves, rotates and resizes every object and joint:
+- **Tools:**
+  - **W Move:** three axis arrows, plus the centre ring that slides it on the screen plane.
+  - **E Rotate:** three rings.
+  - **R Scale:** the centre box resizes all of it, an axis box resizes one direction.
+- **Options:** **L** toggles local or world axes, **Shift** gives fine 0.1× moves, and **Ctrl** snaps rotation to 15°. The same tools sit in a small picker in the view's top-right corner.
+- Drags are anchored at pointer-down and measured on a fixed line, plane or ring, so nothing jumps to the cursor. The gizmo takes the pointer, so the camera never fights it. While dragging, only transforms change; no Boolean runs.
+- **Where it works:**
+  - **Joints** (step 4, B. Add Joints): move, turn in any direction, and resize. The turn carries into the real cut: the joint frame, its split plane, its hardware and sockets, and the Silurian library's hinge direction all follow it. A size you set by hand is kept; the 0.8 mm wall guard then only warns, and Apply refuses a cutter that would break through the skin.
+  - **Cut planes** (step 4, A. Separate Limb Segments): move them anywhere and rotate them freely with the rings. The tilt sliders still work too.
+  - **Segments and hardware** (step 4, new **C. Move / Rotate / Scale Parts**): click a segment, then move, rotate or scale it, per axis or all at once. Each drag is one Undo step.
+  - **Assembly parts** (step 5, Neutral stance): click a part and transform it. Its own part page gets the same change, and the fit check reruns.
+  - **The classic views:** the part selected in the Scene list or the view gets the gizmo too, with Ctrl+Z to undo.
+
 ### What's new in 0.28.0 — Silurian hip, scalable joints, rotatable cuts
 - **The hip is the Silurian hip.** On a leg's **B. Add Joints**, the **Silurian Hip — Collared Disc-and-Peg** card is picked for you. It is built by the joint library's Silurian builder: a collared peg swivels in the pelvis socket cut into the core, and its disc is pinned in a side clevis cut into the thigh. The hub prints as its own piece, and every cut is a Manifold Boolean with clearance.
   - **⚡ Create all Silurian joints** builds the preferred Silurian joint at every spot of the part that has none yet (on a leg: hip, knee block, ankle peg), one after another, on your own cuts where you made them.

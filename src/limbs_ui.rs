@@ -14,6 +14,7 @@
 use crate::app::*;
 use crate::limbs::{self, Asm, Card, Clear, Frame, Ghost, JointJob, JointRec, Spot};
 use crate::mesh::*;
+use crate::gizmo3d::{Caps, Delta};
 use crate::render::{Camera, Shading, View};
 use eframe::egui::{self, Color32, Pos2, RichText, Sense, Stroke, Vec2};
 use std::collections::HashMap;
@@ -28,17 +29,11 @@ const VIEW_BASE: u32 = 10;
 const COMBINE_VIEW: u32 = 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Handle {
-    Free,
-    X,
-    Y,
-    Z,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Cut,
     Joints,
+    /// move / rotate / scale whole segments and hardware with the gizmo
+    Arrange,
 }
 
 /// The joint being placed in a window.
@@ -55,20 +50,10 @@ pub struct Placement {
     pub auto_size: bool,
     pub section_r: f32,
     pub wall: Option<f32>,
-}
-
-/// A drag anchored at pointer-down: the plane (or axis) it moves on, the grab offset, and the last
-/// raw position, so only the pointer's movement is applied (the joint never jumps to the cursor).
-pub struct Drag {
-    handle: Handle,
-    plane_n: V3,
-    plane_p: V3,
-    offset: V3,
-    last_raw: V3,
-    pending: V3,
-    axis_dir: V3,
-    t0: f32,
-    start_target: V3,
+    /// the user set the size by hand (gizmo, slider, Ctrl + wheel): the wall guard then only warns
+    pub user_sized: bool,
+    /// the rotate gizmo's turn of the joint (orientation columns; identity = none)
+    pub orient: [V3; 3],
 }
 
 /// A segment cut made in a window (the joint at that spot goes between these two pieces).
@@ -123,8 +108,6 @@ pub struct PartWin {
     pub place: Option<Placement>,
     ghost: Option<Ghost>,
     pub clear: Clear,
-    drag: Option<Drag>,
-    hot: Option<Handle>,
     hover: Option<V3>,
     hits: Vec<(f32, usize)>,
     last_pointer: Option<Pos2>,
@@ -139,12 +122,16 @@ pub struct PartWin {
     pub drawer: bool,
     /// the small turning view on the part's card (step 3)
     pub card_cam: Camera,
-    /// a cut plane being dragged along the limb: (line parameter at grab, offset at grab)
-    cut_drag: Option<(f32, f32)>,
-    /// the cut plane's tilt (degrees about its two in-plane directions), and a tilt handle being
-    /// dragged: (handle 0 / 1, tilt at grab, angle at grab)
+    /// the cut plane's tilt (degrees about its two in-plane directions), then the gizmo's turn
+    /// and shift of it
     pub cut_tilt: [f32; 2],
-    tilt_drag: Option<(u8, [f32; 2], f32)>,
+    pub cut_orient: [V3; 3],
+    pub cut_shift: V3,
+    /// the move / rotate / scale gizmo, the segment it arranges (mode C), and whether that
+    /// arrangement drag has already been put on the undo list
+    pub gizmo: crate::gizmo3d::Gizmo,
+    pub sel_part: Option<usize>,
+    arranging: bool,
     pub orbit: (f32, f32),
 }
 
@@ -173,8 +160,6 @@ impl PartWin {
             place: None,
             ghost: None,
             clear: Clear::default(),
-            drag: None,
-            hot: None,
             hover: None,
             hits: Vec::new(),
             last_pointer: None,
@@ -191,9 +176,12 @@ impl PartWin {
                 c.distance *= 0.82;
                 c
             },
-            cut_drag: None,
             cut_tilt: [0.0; 2],
-            tilt_drag: None,
+            cut_orient: crate::gizmo3d::IDENTITY,
+            cut_shift: [0.0; 3],
+            gizmo: Default::default(),
+            sel_part: None,
+            arranging: false,
             orbit: (0.0, 0.0),
         }
     }
@@ -240,6 +228,10 @@ pub struct LimbState {
     pub fps: f32,
     combine_orbit: (f32, f32),
     combine_framed: bool,
+    /// the gizmo in the Assembly, the part it works on, and whether the drag is on the undo list
+    pub combine_gizmo: crate::gizmo3d::Gizmo,
+    pub combine_sel: Option<String>,
+    combine_arranging: bool,
     /// pin cap recess (counterbore radius, seal depth) from the print profile
     pub cap: (f32, f32),
     /// messages for the main window's status bar
@@ -275,6 +267,9 @@ impl Default for LimbState {
             fps: 0.0,
             combine_orbit: (0.0, 0.0),
             combine_framed: false,
+            combine_gizmo: Default::default(),
+            combine_sel: None,
+            combine_arranging: false,
             cap: (1.1, 0.4),
             logs: Vec::new(),
             dirty: false,
@@ -287,7 +282,7 @@ impl Default for LimbState {
 /// moves its transform).
 fn ghost_for(p: &Placement, clear: &Clear, cap: (f32, f32), ghost: &mut Option<Ghost>) {
     let Some(c) = limbs::card(p.card) else { return };
-    let f = Frame::new(p.pivot, p.axis, c.host_child, c.spot.hinge_hint(), p.rot);
+    let f = placed_frame(p, c);
     let r = limbs::joint_r(p.section_r, p.scale);
     let bend = limbs::bend_sign(&f, c.spot);
     let key = limbs::ghost_key(c, r, clear, bend);
@@ -313,17 +308,13 @@ fn ring_r(section_r: f32) -> f32 {
     (section_r * 1.35).max(5.0)
 }
 
-/// The two tilt knobs on the cut ring (world positions): [purple → tilt A, orange → tilt B].
-fn tilt_knobs(w: &PartWin) -> Vec<V3> {
-    let Some((base, a0, r)) = w.cut else { return Vec::new() };
-    let a0 = normalize(a0);
-    let (u0, v0) = cut_basis(a0);
-    let c = add(base, scale(a0, w.cut_offset));
-    let rr = ring_r(r);
-    let t = w.cut_tilt;
-    let u1 = rotate_axis(rotate_axis(u0, u0, t[0].to_radians()), v0, t[1].to_radians());
-    let v1 = rotate_axis(rotate_axis(v0, u0, t[0].to_radians()), v0, t[1].to_radians());
-    vec![add(c, scale(normalize(v1), rr)), add(c, scale(normalize(u1), rr))]
+/// A placement's joint frame, with the gizmo's turn.
+fn placed_frame(p: &Placement, c: &Card) -> Frame {
+    let mut f = Frame::new(p.pivot, p.axis, c.host_child, c.spot.hinge_hint(), p.rot);
+    f.x = normalize(crate::gizmo3d::rot(&p.orient, f.x));
+    f.y = normalize(crate::gizmo3d::rot(&p.orient, f.y));
+    f.z = normalize(crate::gizmo3d::rot(&p.orient, f.z));
+    f
 }
 
 fn all_watertight(m: &Model) -> bool {
@@ -342,26 +333,6 @@ fn fmt_tris(n: usize) -> String {
     } else {
         n.to_string()
     }
-}
-
-/// Closest point on the line `p + u s` to the ray `o + d t`: the line parameter s.
-fn line_param(p: V3, u: V3, o: V3, d: V3) -> Option<f32> {
-    let w0 = sub(p, o);
-    let b = dot(u, d);
-    let denom = 1.0 - b * b;
-    if denom < 1e-5 {
-        return None;
-    }
-    Some((b * dot(d, w0) - dot(u, w0)) / denom)
-}
-
-fn ray_plane(o: V3, d: V3, p: V3, n: V3) -> Option<V3> {
-    let den = dot(d, n);
-    if den.abs() < 1e-5 {
-        return None;
-    }
-    let t = dot(sub(p, o), n) / den;
-    (t > 0.0).then(|| add(o, scale(d, t)))
 }
 
 /// "Upper Arm L" -> "Upper Arm R" (and back).
@@ -778,7 +749,7 @@ impl App {
                 ui.add_space(10.0);
                 ui.label(RichText::new(format!("Working on: {}", w.asm.label())).size(20.0).strong().color(ACCENT));
                 ui.add_space(14.0);
-                let steps = [("1", "Cut into segments", w.mode == Mode::Cut), ("2", "Add joints & drag into place", w.mode == Mode::Joints)];
+                let steps = [("1", "Cut into segments", w.mode == Mode::Cut), ("2", "Add joints & drag into place", w.mode == Mode::Joints), ("3", "Move / rotate / scale", w.mode == Mode::Arrange)];
                 for (n, t, on) in steps {
                     ui.label(RichText::new(format!(" {n} ")).size(13.0).strong().color(Color32::BLACK).background_color(if on { ACCENT } else { Color32::from_gray(120) }));
                     ui.label(RichText::new(t).size(13.5).color(if on { Color32::WHITE } else { Color32::from_gray(160) }));
@@ -882,6 +853,57 @@ impl App {
     }
 }
 
+impl App {
+    /// The gizmo on the part selected in the classic 3D view (Scene list or a click): the part's
+    /// own points move, turn or resize, one Undo step per drag. Only for a part shown at rest
+    /// (no explode, no pose), so what you drag is where the part really is.
+    fn classic_gizmo_target(&self) -> Option<(usize, V3)> {
+        if self.sel_item.is_some() || self.explode != 0.0 || matches!(self.tab, Tab::Checkpoints) || (self.tab == Tab::Sculpt && self.brush_on) || self.draw.active {
+            return None;
+        }
+        let m = self.model.as_ref()?;
+        let i = self.selected.filter(|&i| i < m.parts.len())?;
+        let p = &m.parts[i];
+        if !p.visible || m.parts.iter().any(|q| q.pose != [0.0; 3]) {
+            return None;
+        }
+        let (lo, hi) = p.bounds();
+        Some((i, scale(add(lo, hi), 0.5)))
+    }
+
+    pub fn classic_gizmo_input(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: egui::Rect) -> bool {
+        let Some((i, c)) = self.classic_gizmo_target() else { return false };
+        let view = self.cam.view(rect);
+        let was = self.part_gizmo.dragging();
+        let (used, d) = self.part_gizmo.input(ui, resp, &view, c, crate::gizmo3d::IDENTITY, Caps::ALL);
+        if !matches!(d, Delta::None) {
+            if !self.part_gizmo_undo {
+                self.part_gizmo_undo = true;
+                self.push_undo();
+            }
+            if let Some(p) = self.model.as_mut().and_then(|m| m.parts.get_mut(i)) {
+                crate::gizmo3d::apply_to_points(&d, &mut p.positions);
+                crate::gizmo3d::apply_to_points(&d, std::slice::from_mut(&mut p.pivot));
+            }
+        }
+        if was && !self.part_gizmo.dragging() {
+            self.part_gizmo_undo = false;
+            self.contain_cache.clear();
+            let name = self.model.as_ref().and_then(|m| m.parts.get(i)).map(|p| p.name.clone()).unwrap_or_default();
+            self.good(format!("{name} moved / turned / resized (Ctrl+Z undoes it)"));
+        }
+        used
+    }
+
+    pub fn draw_classic_gizmo(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect) {
+        let Some((_, c)) = self.classic_gizmo_target() else { return };
+        let view = self.cam.view(rect);
+        self.part_gizmo.draw(painter, &view, c, crate::gizmo3d::IDENTITY, Caps::ALL);
+        let r = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + 46.0), rect.right_bottom());
+        self.part_gizmo.toolbar(ui, r, Caps::ALL);
+    }
+}
+
 impl LimbState {
     fn log(&mut self, ok: bool, msg: impl Into<String>) {
         self.logs.push((ok, msg.into()));
@@ -939,12 +961,11 @@ impl LimbState {
                     w.drawer = !w.drawer;
                 }
                 ui.separator();
-                for (m, label) in [(Mode::Cut, "A. Separate Limb Segments"), (Mode::Joints, "B. Add Joints")] {
+                for (m, label) in [(Mode::Cut, "A. Separate Limb Segments"), (Mode::Joints, "B. Add Joints"), (Mode::Arrange, "C. Move / Rotate / Scale Parts")] {
                     let on = w.mode == m;
                     let text = RichText::new(label).strong().color(if on { Color32::BLACK } else { Color32::from_gray(220) });
                     if ui.add(egui::Button::new(text).fill(if on { ACCENT } else { Color32::from_rgb(46, 50, 60) }).corner_radius(6.0)).clicked() && !on {
                         w.mode = m;
-                        w.drag = None;
                         w.hover = None;
                         w.drawer = true;
                     }
@@ -980,11 +1001,12 @@ impl LimbState {
             });
         });
         if w.drawer {
-            egui::SidePanel::left(egui::Id::new(("part-drawer", w.view_id))).resizable(true).default_width(340.0).min_width(240.0).max_width(560.0).show_inside(ui, |ui| {
+            egui::SidePanel::left(egui::Id::new(("part-drawer", w.view_id))).resizable(true).default_width(340.0).min_width(240.0).max_width(440.0).show_inside(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt(("drawer", w.view_id)).auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(80.0);
                     match w.mode {
                         Mode::Cut => self.cut_controls(ui, w),
+                        Mode::Arrange => self.arrange_controls(ui, w),
                         Mode::Joints => self.joint_controls(ui, w),
                     }
                     ui.add_space(6.0);
@@ -1045,6 +1067,8 @@ impl LimbState {
                     w.cut_spot = Some(*spot);
                     w.cut_offset = 0.0;
                     w.cut_tilt = [0.0; 2];
+                    w.cut_orient = crate::gizmo3d::IDENTITY;
+                    w.cut_shift = [0.0; 3];
                     w.cut = limbs::auto_place(&w.model, &w.assign(), &self.seams, w.asm, *spot);
                     if w.cut.is_none() {
                         w.badge = Some((false, format!("Couldn't find the {} - click the part in the view to put the cut there.", spot.label())));
@@ -1057,13 +1081,15 @@ impl LimbState {
             if w.cut.is_some() {
                 ui.label(RichText::new("Move the cut along the limb (mm)").size(11.5).color(Color32::from_gray(190)));
                 ui.add(egui::Slider::new(&mut w.cut_offset, -30.0..=30.0).step_by(0.1).fixed_decimals(1));
-                ui.label(RichText::new("Rotate the cut — tilt A / tilt B (°), or drag the orange / purple knobs on the ring").size(11.5).color(Color32::from_gray(190)));
+                ui.label(RichText::new("Tilt the cut — A / B (°), or turn it freely with the gizmo's rotate rings (E)").size(11.5).color(Color32::from_gray(190)));
                 ui.add(egui::Slider::new(&mut w.cut_tilt[0], -75.0..=75.0).step_by(0.5).fixed_decimals(1).suffix("°"));
                 ui.add(egui::Slider::new(&mut w.cut_tilt[1], -75.0..=75.0).step_by(0.5).fixed_decimals(1).suffix("°"));
-                if ui.small_button("Reset tilt").clicked() {
+                if ui.small_button("Reset tilt / turn / shift").clicked() {
                     w.cut_tilt = [0.0; 2];
+                    w.cut_orient = crate::gizmo3d::IDENTITY;
+                    w.cut_shift = [0.0; 3];
                 }
-                ui.label(RichText::new("Drag the red ring along the limb (Shift = fine), or click the part to put the cut there.").size(11.0).color(Color32::from_gray(160)));
+                ui.label(RichText::new("Use the gizmo on the cut: W move it, E rotate the plane with its rings (Shift = fine, Ctrl = 15° snap), or click the part to put the cut there.").size(11.0).color(Color32::from_gray(160)));
             } else {
                 ui.label(RichText::new(format!("Click the part where the {} cut goes.", spot.label())).size(11.5).color(WARN));
             }
@@ -1087,7 +1113,7 @@ impl LimbState {
     fn planned_cut(w: &PartWin) -> Option<(V3, V3)> {
         let (p, a, _) = w.cut?;
         let a = normalize(a);
-        Some((add(p, scale(a, w.cut_offset)), tilted(a, w.cut_tilt)))
+        Some((add(add(p, scale(a, w.cut_offset)), w.cut_shift), normalize(crate::gizmo3d::rot(&w.cut_orient, tilted(a, w.cut_tilt)))))
     }
 
     fn apply_cut(&mut self, w: &mut PartWin) {
@@ -1158,6 +1184,109 @@ impl LimbState {
         (w.model.clone(), assign, Vec::new())
     }
 
+    /// What the gizmo works on in this mode: the placed joint (move / rotate / uniform size), the
+    /// planned cut plane (move / rotate) or the picked segment (move / rotate / scale per axis).
+    fn gizmo_target(&self, w: &PartWin) -> Option<(V3, [V3; 3], Caps)> {
+        match w.mode {
+            Mode::Joints => {
+                let p = w.place.as_ref()?;
+                let (f, _) = Self::frame_of(p)?;
+                Some((p.pivot, [f.x, f.y, f.z], Caps::JOINT))
+            }
+            Mode::Cut => {
+                let (c, a) = Self::planned_cut(w)?;
+                let u = perpendicular(a);
+                Some((c, [u, cross(a, u), a], Caps::PLANE))
+            }
+            Mode::Arrange => {
+                let part = w.model.parts.get(w.sel_part?)?;
+                let (lo, hi) = part.bounds();
+                Some((scale(add(lo, hi), 0.5), crate::gizmo3d::IDENTITY, Caps::ALL))
+            }
+        }
+    }
+
+    /// One frame of a gizmo drag: only transforms change (the joint's matrix and size, the cut
+    /// plane, or the segment's points) — no Boolean runs while dragging.
+    fn apply_gizmo(&mut self, w: &mut PartWin, d: Delta) {
+        match w.mode {
+            Mode::Joints => {
+                let Some(p) = w.place.as_mut() else { return };
+                match d {
+                    Delta::Move(t) => {
+                        p.target = add(p.target, t);
+                        p.pivot = add(p.pivot, t);
+                    }
+                    Delta::Rotate { axis, angle, .. } => crate::gizmo3d::rotate_basis(&mut p.orient, axis, angle),
+                    Delta::Scale { f, .. } => {
+                        p.scale = (p.scale * (f[0] + f[1] + f[2]) / 3.0).clamp(0.3, 2.0);
+                        p.user_sized = true;
+                    }
+                    Delta::None => {}
+                }
+            }
+            Mode::Cut => match d {
+                Delta::Move(t) => w.cut_shift = add(w.cut_shift, t),
+                Delta::Rotate { axis, angle, .. } => crate::gizmo3d::rotate_basis(&mut w.cut_orient, axis, angle),
+                _ => {}
+            },
+            Mode::Arrange => {
+                let Some(i) = w.sel_part.filter(|&i| i < w.model.parts.len()) else { return };
+                if !w.arranging {
+                    w.arranging = true;
+                    w.undo.push(Snap { model: w.model.clone(), cuts: w.cuts.len(), joints: w.joints.len(), core: None, wt: w.wt });
+                }
+                let part = &mut w.model.parts[i];
+                crate::gizmo3d::apply_to_points(&d, &mut part.positions);
+                crate::gizmo3d::apply_to_points(&d, std::slice::from_mut(&mut part.pivot));
+            }
+        }
+    }
+
+    /// A gizmo drag ended: re-measure a joint (walls), or commit a moved segment (fresh hover tree,
+    /// the main and Assembly views brought up to date).
+    fn gizmo_released(&mut self, w: &mut PartWin) {
+        match w.mode {
+            Mode::Joints => self.refresh_win(w),
+            Mode::Arrange if w.arranging => {
+                w.arranging = false;
+                w.bvh = None;
+                self.dirty = true;
+                let name = w.sel_part.and_then(|i| w.model.parts.get(i)).map(|p| p.name.clone()).unwrap_or_default();
+                self.log(true, format!("{name} moved / turned / resized (Undo puts it back)"));
+            }
+            _ => {}
+        }
+    }
+
+    /// C. Move / Rotate / Scale Parts: pick a segment (or a joint's hardware) and use the gizmo.
+    fn arrange_controls(&mut self, ui: &mut egui::Ui, w: &mut PartWin) {
+        ui.label(RichText::new("C. Move / Rotate / Scale Parts").strong().size(14.0).color(ACCENT));
+        ui.label(RichText::new("Click a segment in the view (or pick it below), then use the gizmo: W move (arrows, or the centre to slide it on the screen), E rotate (rings), R scale (the centre box for all of it, an axis box for one direction). Shift = fine, Ctrl = snap rotation to 15°, L = local / world axes.").size(11.5).color(Color32::from_gray(175)));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for (m, label) in [(crate::gizmo3d::GMode::Move, "✥ Move"), (crate::gizmo3d::GMode::Rotate, "⟳ Rotate"), (crate::gizmo3d::GMode::Scale, "⤢ Scale")] {
+                if ui.selectable_label(w.gizmo.mode == m, RichText::new(label).size(14.0)).clicked() {
+                    w.gizmo.mode = m;
+                }
+            }
+        });
+        ui.add_space(4.0);
+        let mut pick = None;
+        for (i, p) in w.model.parts.iter().enumerate() {
+            if ui.selectable_label(w.sel_part == Some(i), RichText::new(&p.name).size(12.5)).clicked() {
+                pick = Some(i);
+            }
+        }
+        if let Some(i) = pick {
+            w.sel_part = Some(i);
+        }
+        if let Some(p) = w.sel_part.and_then(|i| w.model.parts.get(i)) {
+            let (lo, hi) = p.bounds();
+            ui.label(RichText::new(format!("{}: {:.1} × {:.1} × {:.1} mm", p.name, hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])).size(11.5).color(Color32::from_gray(185)));
+        }
+    }
+
     /// The preferred card for the first spot of this part that has no joint yet (on a leg: the
     /// Silurian hip).
     fn select_default_card(&mut self, w: &mut PartWin) {
@@ -1195,7 +1324,7 @@ impl LimbState {
                 }
             };
             let chin = self.wins[0].as_ref().map(|c| limbs::chin_y(&c.model)).unwrap_or(f32::MAX);
-            w.queue.push(JointJob { asm: w.asm, card: c.id, pivot, axis, rot: [0.0; 3], r: limbs::joint_r(r, 1.0), clear: Clear { radial: c.radial, ..Clear::default() }, cap: self.cap, chin_y: chin, pair, scale: 1.0 });
+            w.queue.push(JointJob { asm: w.asm, card: c.id, pivot, axis, rot: [0.0; 3], r: limbs::joint_r(r, 1.0), clear: Clear { radial: c.radial, ..Clear::default() }, cap: self.cap, chin_y: chin, pair, scale: 1.0, orient: crate::gizmo3d::IDENTITY });
             n += 1;
         }
         n
@@ -1209,7 +1338,7 @@ impl LimbState {
         if let Some(cut) = w.cuts.iter().rev().find(|x| x.spot == c.spot).cloned() {
             let r = limbs::section(&w.model.parts.iter().collect::<Vec<_>>(), add(cut.pivot, scale(normalize(cut.axis), 0.6)), cut.axis, 25.0).map(|s| s.1).unwrap_or(4.0);
             let glide = w.place.as_ref().map(|p| p.pivot).unwrap_or(cut.pivot);
-            w.place = Some(Placement { card: c.id, pivot: glide, target: cut.pivot, axis: cut.axis, rot: [0.0; 3], scale: 1.0, auto_size: true, section_r: r, wall: None });
+            w.place = Some(Placement { card: c.id, pivot: glide, target: cut.pivot, axis: cut.axis, rot: [0.0; 3], scale: 1.0, auto_size: true, section_r: r, wall: None, user_sized: false, orient: crate::gizmo3d::IDENTITY });
         } else {
             self.auto_place_win(w);
             return;
@@ -1223,7 +1352,7 @@ impl LimbState {
         match limbs::auto_place(&m, &assign, &self.seams, w.asm, c.spot) {
             Some((pivot, axis, r)) => {
                 let glide = w.place.as_ref().map(|p| p.pivot).unwrap_or(pivot);
-                w.place = Some(Placement { card: c.id, pivot: glide, target: pivot, axis, rot: [0.0; 3], scale: 1.0, auto_size: true, section_r: r, wall: None });
+                w.place = Some(Placement { card: c.id, pivot: glide, target: pivot, axis, rot: [0.0; 3], scale: 1.0, auto_size: true, section_r: r, wall: None, user_sized: false, orient: crate::gizmo3d::IDENTITY });
                 self.refresh_win(w);
             }
             None => w.badge = Some((false, format!("Couldn't find the {} - click the part to place it.", c.spot.label()))),
@@ -1232,7 +1361,7 @@ impl LimbState {
 
     fn frame_of(p: &Placement) -> Option<(Frame, &'static Card)> {
         let c = limbs::card(p.card)?;
-        Some((Frame::new(p.pivot, p.axis, c.host_child, c.spot.hinge_hint(), p.rot), c))
+        Some((placed_frame(p, c), c))
     }
 
     /// Ghost up to date (rebuilt only when the card, size or clearances change; a drag only moves
@@ -1274,7 +1403,7 @@ impl LimbState {
             let Some((mut f, _)) = Self::frame_of(p) else { return };
             f.o = p.target;
             let wall = limbs::wall_left(&recv, &host, &f, g);
-            let shrink = w.auto_shrink && wall.map(|x| x < limbs::MIN_WALL).unwrap_or(false);
+            let shrink = w.auto_shrink && !p.user_sized && wall.map(|x| x < limbs::MIN_WALL).unwrap_or(false);
             p.wall = wall;
             if shrink && p.scale > 0.45 {
                 p.scale *= 0.92;
@@ -1348,11 +1477,11 @@ impl LimbState {
             self.select_default_card(w);
         }
         let todo = limbs::joint_spots(w.asm).iter().filter(|s| !w.joints.iter().any(|r| limbs::card(r.job.card).map(|c| c.spot) == Some(**s))).count();
-        if ui.add_enabled(todo > 0 && !w.busy(), egui::Button::new(RichText::new(format!("⚡ Create all Silurian joints ({todo})")).strong().color(Color32::WHITE)).fill(Color32::from_rgb(130, 90, 190)).min_size(Vec2::new(ui.available_width(), 32.0))).on_hover_text("Builds the preferred Silurian joint at every spot of this part that has none yet (on a leg: Silurian hip, knee block, ankle peg), each with its Boolean and clearances, on your cuts where you made them").clicked() {
+        if ui.add_enabled(todo > 0 && !w.busy(), egui::Button::new(RichText::new(format!("⚡ Create all Silurian joints ({todo})")).strong().color(Color32::WHITE)).fill(Color32::from_rgb(130, 90, 190)).min_size(Vec2::new(ui.available_width().min(320.0), 32.0))).on_hover_text("Builds the preferred Silurian joint at every spot of this part that has none yet (on a leg: Silurian hip, knee block, ankle peg), each with its Boolean and clearances, on your cuts where you made them").clicked() {
             let n = self.create_silurian_joints(w);
             w.badge = Some((true, format!("Building {n} Silurian joint(s), one after another…")));
         }
-        ui.label(RichText::new("Pick a card, then click the part (or Auto-place). Drag the ghost or an X/Y/Z arrow to move it; Shift = fine.").size(11.5).color(Color32::from_gray(175)));
+        ui.label(RichText::new("Pick a card, then click the part (or Auto-place). Then use the gizmo: W move, E rotate, R resize (Shift = fine, Ctrl = 15° snap, L = local / world).").size(11.5).color(Color32::from_gray(175)));
         let mut budget = 1u32;
         let mut picked = None;
         let cols = (((ui.available_width() + 8.0) / (CARD_IMG + 22.0)).floor() as usize).max(1);
@@ -1419,6 +1548,7 @@ impl LimbState {
             return;
         };
         let before = (p.target, p.rot, p.scale, p.auto_size);
+        let scale_before = p.scale;
         egui::Grid::new(("place-grid", w.view_id)).num_columns(2).spacing([6.0, 3.0]).show(ui, |ui| {
             ui.label("Move X/Y/Z");
             ui.horizontal_wrapped(|ui| {
@@ -1451,6 +1581,9 @@ impl LimbState {
             ui.checkbox(&mut w.smoothing, "Smooth motion");
         });
         let changed = before != (p.target, p.rot, p.scale, p.auto_size);
+        if p.scale != scale_before {
+            p.user_sized = true;
+        }
         if changed && !w.smoothing {
             p.pivot = p.target;
         }
@@ -1510,7 +1643,7 @@ impl LimbState {
         // between the two segments cut at this spot, when they are both still there
         let pair = w.cuts.iter().rev().find(|x| x.spot == c.spot && length(sub(x.pivot, p.target)) < 0.6 && w.model.parts.iter().any(|q| q.name == x.parent) && w.model.parts.iter().any(|q| q.name == x.child)).map(|x| (x.parent.clone(), x.child.clone()));
         let chin = self.wins[0].as_ref().map(|c| limbs::chin_y(&c.model)).unwrap_or(f32::MAX);
-        Some(JointJob { asm: w.asm, card: p.card, pivot: p.target, axis: p.axis, rot: p.rot, r: limbs::joint_r(p.section_r, p.scale), clear: w.clear, cap: self.cap, chin_y: chin, pair, scale: p.scale })
+        Some(JointJob { asm: w.asm, card: p.card, pivot: p.target, axis: p.axis, rot: p.rot, r: limbs::joint_r(p.section_r, p.scale), clear: w.clear, cap: self.cap, chin_y: chin, pair, scale: p.scale, orient: p.orient })
     }
 
     fn apply_joint_win(&mut self, w: &mut PartWin) {
@@ -1705,39 +1838,11 @@ impl LimbState {
         w.bvh = Some((key, b));
     }
 
-    fn gizmo_mm(view: &View, p: V3) -> f32 {
-        58.0 * dot(sub(p, view.eye), view.fwd).max(1.0) / view.focal
-    }
-
-    fn handle_at(w: &PartWin, view: &View, pos: Pos2) -> Option<Handle> {
-        let p = w.place.as_ref()?;
-        let (c, _) = view.project(p.pivot)?;
-        let len = Self::gizmo_mm(view, p.pivot);
-        let mut best: Option<(f32, Handle)> = None;
-        for (h, dir) in [(Handle::X, [1.0, 0.0, 0.0]), (Handle::Y, [0.0, 1.0, 0.0]), (Handle::Z, [0.0, 0.0, 1.0])] {
-            if let Some((e, _)) = view.project(add(p.pivot, scale(dir, len))) {
-                let ab = e - c;
-                let t = ((pos - c).dot(ab) / ab.length_sq().max(1.0)).clamp(0.15, 1.08);
-                let d = (c + ab * t - pos).length();
-                if d < 8.0 && best.map(|b| d < b.0).unwrap_or(true) {
-                    best = Some((d, h));
-                }
-            }
-        }
-        if best.is_none() {
-            let r_px = (limbs::joint_r(p.section_r, p.scale) * view.focal / dot(sub(p.pivot, view.eye), view.fwd).max(1.0)).clamp(10.0, 60.0);
-            if (pos - c).length() <= r_px {
-                return Some(Handle::Free);
-            }
-        }
-        best.map(|b| b.1)
-    }
-
     fn win_view(&mut self, ui: &mut egui::Ui, w: &mut PartWin, size: Vec2) {
         // ease the drawn joint towards where it is wanted (frame-rate independent), in this
         // window's own frames; keep repainting only while it moves
         let dt = ui.input(|i| i.stable_dt).clamp(1e-4, 0.1);
-        let mut moving = w.drag.is_some();
+        let mut moving = w.gizmo.dragging();
         if let Some(p) = w.place.as_mut() {
             let d = sub(p.target, p.pivot);
             if length(d) > 0.004 {
@@ -1762,6 +1867,7 @@ impl LimbState {
             if (f - 1.0).abs() > 1e-4 {
                 if let Some(p) = w.place.as_mut() {
                     p.scale = (p.scale * f).clamp(0.3, 2.0);
+                    p.user_sized = true;
                 }
                 self.refresh_win(w);
             }
@@ -1772,7 +1878,12 @@ impl LimbState {
         let view = w.cam.view(rect);
         let painter = ui.painter_at(rect);
         let plane = if w.mode == Mode::Cut { Self::planned_cut(w) } else { None };
-        let drawn = crate::render::draw_scene(&painter, &w.cam, rect, Some(&w.model), &opts(w.view_id, plane));
+        let mut o = opts(w.view_id, plane);
+        if w.mode == Mode::Arrange {
+            o.selected = w.sel_part;
+        }
+        let drawn = crate::render::draw_scene(&painter, &w.cam, rect, Some(&w.model), &o);
+        let target = self.gizmo_target(w);
         if w.mode == Mode::Joints {
             self.draw_ghost(&painter, &view, w);
         }
@@ -1787,33 +1898,29 @@ impl LimbState {
                 })
                 .collect();
             painter.add(egui::Shape::line(ring, Stroke::new(2.0_f32, Color32::from_rgb(255, 90, 70))));
-            // tilt knobs: orange turns the cut about one direction, purple about the other
-            for (k, pos) in tilt_knobs(w).into_iter().enumerate() {
-                if let Some((sp, _)) = view.project(pos) {
-                    let col = if k == 0 { Color32::from_rgb(190, 120, 255) } else { Color32::from_rgb(255, 170, 60) };
-                    let hot = w.tilt_drag.map(|t| t.0 as usize == k).unwrap_or(false);
-                    painter.circle_filled(sp, if hot { 8.0 } else { 6.0 }, col);
-                    painter.circle_stroke(sp, if hot { 8.0 } else { 6.0 }, Stroke::new(1.5_f32, Color32::WHITE));
-                }
-            }
             if w.cut_tilt != [0.0; 2] {
                 if let Some((sp, _)) = view.project(p) {
                     painter.text(sp + egui::vec2(12.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("tilt {:.0}° / {:.0}°", w.cut_tilt[0], w.cut_tilt[1]), egui::FontId::proportional(11.5), Color32::from_gray(225));
                 }
             }
         }
-        if let (Some(h), true) = (w.hover, w.drag.is_none()) {
+        if let (Some(h), true) = (w.hover, !w.gizmo.dragging()) {
             if let Some((s, _)) = view.project(h) {
                 painter.circle_stroke(s, 6.0, Stroke::new(1.5_f32, ACCENT));
             }
         }
+        if let Some((c, local, caps)) = target {
+            w.gizmo.draw(&painter, &view, c, local, caps);
+            w.gizmo.toolbar(ui, rect, caps);
+        }
         painter.text(rect.left_top() + egui::vec2(8.0, 6.0), egui::Align2::LEFT_TOP, format!("{} · {} tris drawn", w.asm.label(), fmt_tris(drawn)), egui::FontId::proportional(11.5), Color32::from_gray(170));
         let hint = match w.mode {
-            Mode::Cut => "drag the red ring: move the cut (Shift fine) · click the part: place it · drag empty: orbit · scroll: zoom",
-            Mode::Joints => "click the part: place · drag ghost / arrows: move (Shift fine) · drag empty: orbit",
+            Mode::Cut => "click the part: place the cut · gizmo W move / E rotate the plane (Shift fine, Ctrl snap) · drag empty: orbit",
+            Mode::Joints => "click the part: place · gizmo W move / E rotate / R scale (Shift fine, Ctrl snap) · drag empty: orbit",
+            Mode::Arrange => "click a segment to pick it · gizmo W move / E rotate / R scale (Shift fine, Ctrl snap) · drag empty: orbit",
         };
         painter.text(rect.left_bottom() + egui::vec2(8.0, -6.0), egui::Align2::LEFT_BOTTOM, hint, egui::FontId::proportional(10.5), Color32::from_gray(140));
-        if w.drag.is_some() {
+        if w.gizmo.dragging() {
             painter.text(rect.right_top() + egui::vec2(-8.0, 6.0), egui::Align2::RIGHT_TOP, format!("{:.0} fps{}", self.fps, if ui.input(|i| i.modifiers.shift) { " · fine 0.1×" } else { "" }), egui::FontId::proportional(11.0), Color32::from_gray(190));
         }
     }
@@ -1825,148 +1932,34 @@ impl LimbState {
         let (shift, primary_down, press_origin) = ui.input(|i| (i.modifiers.shift, i.pointer.primary_down(), i.pointer.press_origin()));
         let pointer = resp.hover_pos().or(resp.interact_pointer_pos());
         let joints = w.mode == Mode::Joints;
-        if joints && w.drag.is_none() {
-            w.hot = pointer.and_then(|p| Self::handle_at(w, &view, p));
-        } else if !joints {
-            w.hot = None;
-        }
+        let arrange = w.mode == Mode::Arrange;
+        let _ = (shift, primary_down, press_origin);
+        // the gizmo (move / rotate / scale) on whatever this mode works on: the joint, the cut
+        // plane or the selected segment
         let mut consumed = false;
-        if joints && w.drag.is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
-            if let (Some(h), Some(origin), Some(p)) = (press_origin.and_then(|o| Self::handle_at(w, &view, o)), press_origin, w.place.as_ref()) {
-                let (o, d) = view.ray(origin);
-                let plane_n = scale(view.fwd, -1.0);
-                let anchor = p.target;
-                let (axis_dir, t0, offset) = match h {
-                    Handle::Free => ([0.0; 3], 0.0, sub(anchor, ray_plane(o, d, anchor, plane_n).unwrap_or(anchor))),
-                    _ => {
-                        let u = match h {
-                            Handle::X => [1.0, 0.0, 0.0],
-                            Handle::Y => [0.0, 1.0, 0.0],
-                            _ => [0.0, 0.0, 1.0],
-                        };
-                        (u, line_param(anchor, u, o, d).unwrap_or(0.0), [0.0; 3])
-                    }
-                };
-                w.drag = Some(Drag { handle: h, plane_n, plane_p: anchor, offset, last_raw: anchor, pending: [0.0; 3], axis_dir, t0, start_target: anchor });
-                w.hot = Some(h);
+        if let Some((c, local, caps)) = self.gizmo_target(w) {
+            let was = w.gizmo.dragging();
+            let (used, d) = w.gizmo.input(ui, resp, &view, c, local, caps);
+            if !matches!(d, Delta::None) {
+                self.apply_gizmo(w, d);
             }
-        }
-        if let Some(dr) = w.drag.as_mut() {
-            consumed = true;
-            if primary_down {
-                if let Some(pos) = pointer {
-                    let (o, d) = view.ray(pos);
-                    let raw = match dr.handle {
-                        Handle::Free => ray_plane(o, d, dr.plane_p, dr.plane_n).map(|h| add(h, dr.offset)),
-                        _ => line_param(dr.plane_p, dr.axis_dir, o, d).map(|s| add(dr.start_target, scale(dr.axis_dir, s - dr.t0))),
-                    };
-                    if let Some(raw) = raw {
-                        let mut delta = sub(raw, dr.last_raw);
-                        dr.last_raw = raw;
-                        if shift {
-                            delta = scale(delta, 0.1);
-                        }
-                        // dead zone: hand tremor under 0.05 mm is collected, not applied
-                        dr.pending = add(dr.pending, delta);
-                        if length(dr.pending) >= 0.05 {
-                            if let Some(p) = w.place.as_mut() {
-                                p.target = add(p.target, dr.pending);
-                            }
-                            dr.pending = [0.0; 3];
-                        }
-                    }
-                }
-            } else {
-                w.drag = None;
-                self.refresh_win(w);
+            if was && !w.gizmo.dragging() {
+                self.gizmo_released(w);
             }
-        }
-        if w.hot.is_some() {
-            consumed = true;
-        }
-        // cutting: drag the red ring along the limb (Shift = fine); only the plane moves
-        if !joints {
-            // tilt knobs first: dragging one turns the cut plane (Shift = fine)
-            if w.tilt_drag.is_none() && w.cut_drag.is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
-                if let Some(origin) = press_origin {
-                    for (k, pos) in tilt_knobs(w).into_iter().enumerate() {
-                        if view.project(pos).map(|(sp, _)| (sp - origin).length() < 12.0).unwrap_or(false) {
-                            w.tilt_drag = Some((k as u8, w.cut_tilt, 0.0));
-                        }
-                    }
-                }
+            if used {
+                return true;
             }
-            if let Some((k, start, _)) = w.tilt_drag {
-                consumed = true;
-                if primary_down {
-                    if let (Some(pos), Some((base, a0, _))) = (pointer, w.cut) {
-                        // the knob follows the pointer: try nudges either way and keep whichever
-                        // brings it closer (no sign conventions to get wrong)
-                        let _ = (base, a0);
-                        let step = if shift { 0.1 } else { 1.0 };
-                        for _ in 0..12 {
-                            let here = tilt_knobs(w).get(k as usize).and_then(|q| view.project(*q)).map(|(sp, _)| (sp - pos).length()).unwrap_or(f32::MAX);
-                            let mut best = (here, 0.0f32);
-                            for d in [step, -step] {
-                                let mut t = w.cut_tilt;
-                                t[k as usize] = (t[k as usize] + d).clamp(-75.0, 75.0);
-                                let saved = w.cut_tilt;
-                                w.cut_tilt = t;
-                                let dist = tilt_knobs(w).get(k as usize).and_then(|q| view.project(*q)).map(|(sp, _)| (sp - pos).length()).unwrap_or(f32::MAX);
-                                w.cut_tilt = saved;
-                                if dist < best.0 - 0.05 {
-                                    best = (dist, d);
-                                }
-                            }
-                            if best.1 == 0.0 {
-                                break;
-                            }
-                            w.cut_tilt[k as usize] = (w.cut_tilt[k as usize] + best.1).clamp(-75.0, 75.0);
-                        }
-                        let _ = start;
-                    }
-                } else {
-                    w.tilt_drag = None;
-                }
-            }
-            if let (Some((base, a, _)), true) = (w.cut, w.tilt_drag.is_none()) {
-                let a = normalize(a);
-                if w.cut_drag.is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
-                    let at = add(base, scale(a, w.cut_offset));
-                    if let (Some(origin), Some((c, _))) = (press_origin, view.project(at)) {
-                        if (origin - c).length() < 44.0 {
-                            let (o, d) = view.ray(origin);
-                            if let Some(t) = line_param(base, a, o, d) {
-                                w.cut_drag = Some((t, w.cut_offset));
-                            }
-                        }
-                    }
-                }
-                if let Some((t0, off0)) = w.cut_drag {
-                    consumed = true;
-                    if primary_down {
-                        if let Some(pos) = pointer {
-                            let (o, d) = view.ray(pos);
-                            if let Some(t) = line_param(base, a, o, d) {
-                                let k = if shift { 0.1 } else { 1.0 };
-                                w.cut_offset = (off0 + (t - t0) * k).clamp(-30.0, 30.0);
-                            }
-                        }
-                    } else {
-                        w.cut_drag = None;
-                    }
-                }
-            }
+            consumed = used;
         }
         // hover (only when the pointer moved) and click-to-place, through the window's BVH
         let moved = pointer != w.last_pointer;
         w.last_pointer = pointer;
-        let wants_click = if joints { w.card.is_some() } else { w.cut_spot.is_some() };
+        let wants_click = if arrange { true } else if joints { w.card.is_some() } else { w.cut_spot.is_some() };
         if !wants_click {
             w.hover = None;
             return consumed;
         }
-        if w.drag.is_some() || w.hot.is_some() || w.cut_drag.is_some() || w.tilt_drag.is_some() {
+        if w.gizmo.dragging() {
             return consumed;
         }
         let Some(pos) = pointer else {
@@ -1983,6 +1976,12 @@ impl LimbState {
             b.hits(o, d, &mut hits);
         }
         w.hover = hits.first().map(|h| add(o, scale(d, h.0)));
+        if resp.clicked() && !hits.is_empty() && arrange {
+            // arranging: a click picks the segment the gizmo works on
+            w.sel_part = hits.first().map(|h| h.1);
+            w.hits = hits;
+            return true;
+        }
         if resp.clicked() && !hits.is_empty() {
             consumed = true;
             let assign = w.assign();
@@ -1998,7 +1997,7 @@ impl LimbState {
                                 p.axis = axis;
                                 p.section_r = r;
                             }
-                            None => w.place = Some(Placement { card: c.id, pivot, target: pivot, axis, rot: [0.0; 3], scale: 1.0, auto_size: true, section_r: r, wall: None }),
+                            None => w.place = Some(Placement { card: c.id, pivot, target: pivot, axis, rot: [0.0; 3], scale: 1.0, auto_size: true, section_r: r, wall: None, user_sized: false, orient: crate::gizmo3d::IDENTITY }),
                         }
                         self.refresh_win(w);
                     }
@@ -2006,6 +2005,8 @@ impl LimbState {
                     w.cut = Some((pivot, axis, r));
                     w.cut_offset = 0.0;
                     w.cut_tilt = [0.0; 2];
+                    w.cut_orient = crate::gizmo3d::IDENTITY;
+                    w.cut_shift = [0.0; 3];
                 }
                 w.badge = None;
             }
@@ -2060,16 +2061,6 @@ impl LimbState {
             }
         }
         let Some((c, _)) = view.project(p.pivot) else { return };
-        let len = Self::gizmo_mm(view, p.pivot);
-        for (h, dir, col) in [(Handle::X, [1.0, 0.0, 0.0], Color32::from_rgb(235, 80, 80)), (Handle::Y, [0.0, 1.0, 0.0], Color32::from_rgb(90, 210, 110)), (Handle::Z, [0.0, 0.0, 1.0], Color32::from_rgb(90, 140, 245))] {
-            if let Some((e, _)) = view.project(add(p.pivot, scale(dir, len))) {
-                let (wd, colr) = if w.hot == Some(h) { (3.5_f32, Color32::WHITE) } else { (2.2_f32, col) };
-                painter.line_segment([c, e], Stroke::new(wd, colr));
-                painter.circle_filled(e, if w.hot == Some(h) { 6.0 } else { 4.5 }, colr);
-            }
-        }
-        let free_hot = w.hot == Some(Handle::Free);
-        painter.circle_stroke(c, if free_hot { 9.0 } else { 7.0 }, Stroke::new(if free_hot { 2.5_f32 } else { 1.5_f32 }, Color32::WHITE));
         let wall = p.wall.map(|x| format!(" · wall {x:.2} mm{}", if x < limbs::MIN_WALL { " ⚠" } else { "" })).unwrap_or_default();
         painter.text(c + egui::vec2(14.0, 14.0), egui::Align2::LEFT_TOP, format!("{} · {} · size {:.0}%{wall}", card.spot.label(), card.title, p.scale * 100.0), egui::FontId::proportional(11.5), if bad { BAD } else { Color32::from_gray(230) });
     }
@@ -2300,8 +2291,33 @@ impl LimbState {
                 self.combine_cam.frame(lo, hi);
                 self.combine_framed = true;
             }
+            // the gizmo on the picked part (rest pose only: in a stance the parts are turned)
+            let view = self.combine_cam.view(rect);
+            let mut used = false;
+            if self.stance == 0 {
+                if let Some(c) = self.combine_target() {
+                    let was = self.combine_gizmo.dragging();
+                    let (u, d) = self.combine_gizmo.input(ui, &resp, &view, c, crate::gizmo3d::IDENTITY, Caps::ALL);
+                    used = u;
+                    if !matches!(d, Delta::None) {
+                        self.apply_combine_gizmo(d);
+                    }
+                    if was && !self.combine_gizmo.dragging() && self.combine_arranging {
+                        self.combine_arranging = false;
+                        self.dirty = true;
+                        self.start_assembly_check();
+                        self.log(true, format!("{} moved / turned / resized in the Assembly (its part page has the same change)", self.combine_sel.clone().unwrap_or_default()));
+                    }
+                }
+                if !used && resp.clicked() {
+                    if let (Some(m), Some(pos)) = (&self.combine_model, resp.interact_pointer_pos()) {
+                        let (o, d) = view.ray(pos);
+                        self.combine_sel = crate::mesh::raycast(m, o, d).map(|(i, _)| m.parts[i].name.clone());
+                    }
+                }
+            }
             let mut spin = self.combine_orbit;
-            nav(ui, &resp, &mut self.combine_cam, &mut spin, rect, false);
+            nav(ui, &resp, &mut self.combine_cam, &mut spin, rect, used);
             self.combine_orbit = spin;
             if spin != (0.0, 0.0) {
                 ui.ctx().request_repaint();
@@ -2313,8 +2329,19 @@ impl LimbState {
                 bad.extend(self.clash.iter().cloned());
                 o.highlight = m.parts.iter().enumerate().filter(|(_, p)| bad.contains(&p.name)).map(|(i, _)| i).collect();
             }
+            if let (Some(m), Some(n)) = (&self.combine_model, &self.combine_sel) {
+                o.selected = m.parts.iter().position(|p| &p.name == n);
+            }
             let painter = ui.painter_at(rect);
             let drawn = crate::render::draw_scene(&painter, &self.combine_cam, rect, self.combine_model.as_ref(), &o);
+            if self.stance == 0 {
+                if let Some(c) = self.combine_target() {
+                    self.combine_gizmo.draw(&painter, &view, c, crate::gizmo3d::IDENTITY, Caps::ALL);
+                    self.combine_gizmo.toolbar(ui, rect, Caps::ALL);
+                }
+            } else if self.combine_sel.is_some() {
+                painter.text(rect.left_bottom() + egui::vec2(10.0, -10.0), egui::Align2::LEFT_BOTTOM, "Switch to Neutral to move / rotate / scale parts", egui::FontId::proportional(12.0), Color32::from_gray(170));
+            }
             let n = self.attached.iter().filter(|a| **a).count();
             let stance = crate::engine::stances::STANCES[self.stance.min(crate::engine::stances::STANCES.len() - 1)].name;
             let text = if n == 0 { "Empty — click a part on the left to add it".to_string() } else { format!("{n} part(s) · {} tris · {stance} · double-click to frame", fmt_tris(drawn)) };
@@ -2323,6 +2350,39 @@ impl LimbState {
                 painter.text(rect.right_top() + egui::vec2(-10.0, 8.0), egui::Align2::RIGHT_TOP, "testing…", egui::FontId::proportional(12.0), Color32::from_gray(170));
             }
         });
+    }
+
+    /// The picked Assembly part's centre, if it is still there.
+    fn combine_target(&self) -> Option<V3> {
+        let m = self.combine_model.as_ref()?;
+        let n = self.combine_sel.as_ref()?;
+        let p = m.parts.iter().find(|p| &p.name == n)?;
+        let (lo, hi) = p.bounds();
+        Some(scale(add(lo, hi), 0.5))
+    }
+
+    /// Move / turn / resize the picked part in the Assembly and on its own part page at once.
+    fn apply_combine_gizmo(&mut self, d: Delta) {
+        let Some(n) = self.combine_sel.clone() else { return };
+        if !self.combine_arranging {
+            self.combine_arranging = true;
+            for w in self.wins.iter_mut().flatten() {
+                if w.model.parts.iter().any(|p| p.name == n) {
+                    w.undo.push(Snap { model: w.model.clone(), cuts: w.cuts.len(), joints: w.joints.len(), core: None, wt: w.wt });
+                }
+            }
+        }
+        if let Some(p) = self.combine_model.as_mut().and_then(|m| m.parts.iter_mut().find(|p| p.name == n)) {
+            crate::gizmo3d::apply_to_points(&d, &mut p.positions);
+            crate::gizmo3d::apply_to_points(&d, std::slice::from_mut(&mut p.pivot));
+        }
+        for w in self.wins.iter_mut().flatten() {
+            if let Some(p) = w.model.parts.iter_mut().find(|p| p.name == n) {
+                crate::gizmo3d::apply_to_points(&d, &mut p.positions);
+                crate::gizmo3d::apply_to_points(&d, std::slice::from_mut(&mut p.pivot));
+                w.bvh = None;
+            }
+        }
     }
 
     // ------------------------------------------------------------------ step 6: export
@@ -2410,6 +2470,50 @@ impl App {
                 next(1);
                 self.tab = Tab::Split;
                 self.run_split();
+            }
+            1 if self.limbs.any_windows() && (spec == "gizmo" || spec == "arrange") => {
+                next(50);
+                self.limbs.current = Some(asm_index(Asm::LeftArm));
+                self.tab = Tab::Work;
+            }
+            50 => {
+                next(51);
+                self.limbs.with_win(Asm::LeftArm, |st, w| {
+                    w.mode = Mode::Cut;
+                    w.cut_spot = Some(Spot::Elbow);
+                    w.cut = limbs::auto_place(&w.model, &w.assign(), &st.seams, w.asm, Spot::Elbow);
+                    st.apply_cut(w);
+                });
+            }
+            51 => {
+                next(99);
+                let arrange = spec == "arrange";
+                self.limbs.with_win(Asm::LeftArm, |st, w| {
+                    if arrange {
+                        // the forearm picked and turned 20° about the elbow line, gizmo on Scale
+                        w.mode = Mode::Arrange;
+                        w.sel_part = w.model.parts.iter().position(|p| p.name.starts_with("Forearm"));
+                        w.gizmo.mode = crate::gizmo3d::GMode::Rotate;
+                        if let Some(c) = st.gizmo_target(w).map(|t| t.0) {
+                            st.apply_gizmo(w, Delta::Rotate { axis: [1.0, 0.0, 0.0], angle: -20f32.to_radians(), center: c });
+                            st.gizmo_released(w);
+                        }
+                        w.gizmo.mode = crate::gizmo3d::GMode::Scale;
+                    } else {
+                        // the Silurian elbow placed on the cut, turned 20° and sized 115 %, gizmo on Rotate
+                        w.mode = Mode::Joints;
+                        if let Some(c) = limbs::card("lib_elbow_block") {
+                            st.select_card(w, c);
+                        }
+                        if let Some(p) = w.place.as_mut() {
+                            crate::gizmo3d::rotate_basis(&mut p.orient, [0.0, 0.0, 1.0], 20f32.to_radians());
+                            p.scale = 1.15;
+                            p.user_sized = true;
+                        }
+                        st.refresh_win(w);
+                        w.gizmo.mode = crate::gizmo3d::GMode::Rotate;
+                    }
+                });
             }
             1 if self.limbs.any_windows() && spec == "leg" => {
                 next(40);
