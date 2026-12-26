@@ -141,6 +141,10 @@ pub struct PartWin {
     pub card_cam: Camera,
     /// a cut plane being dragged along the limb: (line parameter at grab, offset at grab)
     cut_drag: Option<(f32, f32)>,
+    /// the cut plane's tilt (degrees about its two in-plane directions), and a tilt handle being
+    /// dragged: (handle 0 / 1, tilt at grab, angle at grab)
+    pub cut_tilt: [f32; 2],
+    tilt_drag: Option<(u8, [f32; 2], f32)>,
     pub orbit: (f32, f32),
 }
 
@@ -188,6 +192,8 @@ impl PartWin {
                 c
             },
             cut_drag: None,
+            cut_tilt: [0.0; 2],
+            tilt_drag: None,
             orbit: (0.0, 0.0),
         }
     }
@@ -288,6 +294,36 @@ fn ghost_for(p: &Placement, clear: &Clear, cap: (f32, f32), ghost: &mut Option<G
     if ghost.as_ref().map(|g| g.key) != Some(key) {
         *ghost = Some(limbs::build_ghost(c, r, clear, bend, cap));
     }
+}
+
+/// The cut plane's two in-plane handle directions for a limb axis (fixed, so tilting is stable).
+fn cut_basis(a: V3) -> (V3, V3) {
+    let u = perpendicular(a);
+    (u, cross(a, u))
+}
+
+/// A cut axis tilted by (angle about u, angle about v) in degrees.
+fn tilted(a: V3, tilt: [f32; 2]) -> V3 {
+    let (u, v) = cut_basis(a);
+    normalize(rotate_axis(rotate_axis(a, u, tilt[0].to_radians()), v, tilt[1].to_radians()))
+}
+
+/// The cut ring's radius: a little outside the limb, never so small its knobs are hard to grab.
+fn ring_r(section_r: f32) -> f32 {
+    (section_r * 1.35).max(5.0)
+}
+
+/// The two tilt knobs on the cut ring (world positions): [purple → tilt A, orange → tilt B].
+fn tilt_knobs(w: &PartWin) -> Vec<V3> {
+    let Some((base, a0, r)) = w.cut else { return Vec::new() };
+    let a0 = normalize(a0);
+    let (u0, v0) = cut_basis(a0);
+    let c = add(base, scale(a0, w.cut_offset));
+    let rr = ring_r(r);
+    let t = w.cut_tilt;
+    let u1 = rotate_axis(rotate_axis(u0, u0, t[0].to_radians()), v0, t[1].to_radians());
+    let v1 = rotate_axis(rotate_axis(v0, u0, t[0].to_radians()), v0, t[1].to_radians());
+    vec![add(c, scale(normalize(v1), rr)), add(c, scale(normalize(u1), rr))]
 }
 
 fn all_watertight(m: &Model) -> bool {
@@ -1008,6 +1044,7 @@ impl LimbState {
                 if ui.selectable_label(w.cut_spot == Some(*spot), RichText::new(label).size(13.0)).clicked() {
                     w.cut_spot = Some(*spot);
                     w.cut_offset = 0.0;
+                    w.cut_tilt = [0.0; 2];
                     w.cut = limbs::auto_place(&w.model, &w.assign(), &self.seams, w.asm, *spot);
                     if w.cut.is_none() {
                         w.badge = Some((false, format!("Couldn't find the {} - click the part in the view to put the cut there.", spot.label())));
@@ -1020,6 +1057,12 @@ impl LimbState {
             if w.cut.is_some() {
                 ui.label(RichText::new("Move the cut along the limb (mm)").size(11.5).color(Color32::from_gray(190)));
                 ui.add(egui::Slider::new(&mut w.cut_offset, -30.0..=30.0).step_by(0.1).fixed_decimals(1));
+                ui.label(RichText::new("Rotate the cut — tilt A / tilt B (°), or drag the orange / purple knobs on the ring").size(11.5).color(Color32::from_gray(190)));
+                ui.add(egui::Slider::new(&mut w.cut_tilt[0], -75.0..=75.0).step_by(0.5).fixed_decimals(1).suffix("°"));
+                ui.add(egui::Slider::new(&mut w.cut_tilt[1], -75.0..=75.0).step_by(0.5).fixed_decimals(1).suffix("°"));
+                if ui.small_button("Reset tilt").clicked() {
+                    w.cut_tilt = [0.0; 2];
+                }
                 ui.label(RichText::new("Drag the red ring along the limb (Shift = fine), or click the part to put the cut there.").size(11.0).color(Color32::from_gray(160)));
             } else {
                 ui.label(RichText::new(format!("Click the part where the {} cut goes.", spot.label())).size(11.5).color(WARN));
@@ -1043,7 +1086,8 @@ impl LimbState {
 
     fn planned_cut(w: &PartWin) -> Option<(V3, V3)> {
         let (p, a, _) = w.cut?;
-        Some((add(p, scale(normalize(a), w.cut_offset)), a))
+        let a = normalize(a);
+        Some((add(p, scale(a, w.cut_offset)), tilted(a, w.cut_tilt)))
     }
 
     fn apply_cut(&mut self, w: &mut PartWin) {
@@ -1112,6 +1156,49 @@ impl LimbState {
             }
         }
         (w.model.clone(), assign, Vec::new())
+    }
+
+    /// The preferred card for the first spot of this part that has no joint yet (on a leg: the
+    /// Silurian hip).
+    fn select_default_card(&mut self, w: &mut PartWin) {
+        let next = limbs::joint_spots(w.asm).iter().copied().find(|s| !w.joints.iter().any(|r| limbs::card(r.job.card).map(|c| c.spot) == Some(*s)));
+        if let Some(spot) = next {
+            let mut cards: Vec<&'static Card> = limbs::cards_for(spot).collect();
+            cards.sort_by_key(|c| (!c.default, c.lib.is_none()));
+            if let Some(c) = cards.first() {
+                self.select_card(w, c);
+            }
+        }
+    }
+
+    /// Queue the preferred (Silurian) joint for every spot of this part that has none yet; they are
+    /// built one after another on the worker, each with its Boolean and clearances.
+    fn create_silurian_joints(&mut self, w: &mut PartWin) -> usize {
+        let mut n = 0;
+        for spot in limbs::joint_spots(w.asm) {
+            if w.joints.iter().any(|r| limbs::card(r.job.card).map(|c| c.spot) == Some(*spot)) {
+                continue;
+            }
+            let mut cards: Vec<&'static Card> = limbs::cards_for(*spot).collect();
+            cards.sort_by_key(|c| (!c.default, c.lib.is_none()));
+            let Some(c) = cards.first().copied() else { continue };
+            let cut = w.cuts.iter().rev().find(|x| x.spot == *spot).cloned();
+            let (pivot, axis, r, pair) = match cut {
+                Some(x) if w.model.parts.iter().any(|q| q.name == x.parent) && w.model.parts.iter().any(|q| q.name == x.child) => {
+                    let r = limbs::section(&w.model.parts.iter().collect::<Vec<_>>(), add(x.pivot, scale(normalize(x.axis), 0.6)), x.axis, 25.0).map(|s| s.1).unwrap_or(4.0);
+                    (x.pivot, x.axis, r, Some((x.parent.clone(), x.child.clone())))
+                }
+                _ => {
+                    let (m, assign, _) = self.joint_scope(w, *spot);
+                    let Some((p, a, r)) = limbs::auto_place(&m, &assign, &self.seams, w.asm, *spot) else { continue };
+                    (p, a, r, None)
+                }
+            };
+            let chin = self.wins[0].as_ref().map(|c| limbs::chin_y(&c.model)).unwrap_or(f32::MAX);
+            w.queue.push(JointJob { asm: w.asm, card: c.id, pivot, axis, rot: [0.0; 3], r: limbs::joint_r(r, 1.0), clear: Clear { radial: c.radial, ..Clear::default() }, cap: self.cap, chin_y: chin, pair, scale: 1.0 });
+            n += 1;
+        }
+        n
     }
 
     fn select_card(&mut self, w: &mut PartWin, c: &'static Card) {
@@ -1257,6 +1344,14 @@ impl LimbState {
 
     fn joint_controls(&mut self, ui: &mut egui::Ui, w: &mut PartWin) {
         ui.label(RichText::new("B. Add Joints").strong().size(14.0).color(ACCENT));
+        if w.card.is_none() && !w.busy() {
+            self.select_default_card(w);
+        }
+        let todo = limbs::joint_spots(w.asm).iter().filter(|s| !w.joints.iter().any(|r| limbs::card(r.job.card).map(|c| c.spot) == Some(**s))).count();
+        if ui.add_enabled(todo > 0 && !w.busy(), egui::Button::new(RichText::new(format!("⚡ Create all Silurian joints ({todo})")).strong().color(Color32::WHITE)).fill(Color32::from_rgb(130, 90, 190)).min_size(Vec2::new(ui.available_width(), 32.0))).on_hover_text("Builds the preferred Silurian joint at every spot of this part that has none yet (on a leg: Silurian hip, knee block, ankle peg), each with its Boolean and clearances, on your cuts where you made them").clicked() {
+            let n = self.create_silurian_joints(w);
+            w.badge = Some((true, format!("Building {n} Silurian joint(s), one after another…")));
+        }
         ui.label(RichText::new("Pick a card, then click the part (or Auto-place). Drag the ghost or an X/Y/Z arrow to move it; Shift = fine.").size(11.5).color(Color32::from_gray(175)));
         let mut budget = 1u32;
         let mut picked = None;
@@ -1339,8 +1434,16 @@ impl LimbState {
                 }
             });
             ui.end_row();
-            ui.label("Size ×");
-            ui.add(egui::DragValue::new(&mut p.scale).speed(0.01).range(0.4..=1.6).fixed_decimals(2));
+            ui.label("Joint size");
+            ui.horizontal(|ui| {
+                if ui.small_button("−").on_hover_text("Smaller (or Ctrl + mouse wheel over the view)").clicked() {
+                    p.scale = (p.scale - 0.05).max(0.3);
+                }
+                ui.add(egui::Slider::new(&mut p.scale, 0.3..=2.0).fixed_decimals(2).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                if ui.small_button("+").on_hover_text("Bigger (or Ctrl + mouse wheel over the view)").clicked() {
+                    p.scale = (p.scale + 0.05).min(2.0);
+                }
+            });
             ui.end_row();
         });
         ui.horizontal_wrapped(|ui| {
@@ -1407,7 +1510,7 @@ impl LimbState {
         // between the two segments cut at this spot, when they are both still there
         let pair = w.cuts.iter().rev().find(|x| x.spot == c.spot && length(sub(x.pivot, p.target)) < 0.6 && w.model.parts.iter().any(|q| q.name == x.parent) && w.model.parts.iter().any(|q| q.name == x.child)).map(|x| (x.parent.clone(), x.child.clone()));
         let chin = self.wins[0].as_ref().map(|c| limbs::chin_y(&c.model)).unwrap_or(f32::MAX);
-        Some(JointJob { asm: w.asm, card: p.card, pivot: p.target, axis: p.axis, rot: p.rot, r: limbs::joint_r(p.section_r, p.scale), clear: w.clear, cap: self.cap, chin_y: chin, pair })
+        Some(JointJob { asm: w.asm, card: p.card, pivot: p.target, axis: p.axis, rot: p.rot, r: limbs::joint_r(p.section_r, p.scale), clear: w.clear, cap: self.cap, chin_y: chin, pair, scale: p.scale })
     }
 
     fn apply_joint_win(&mut self, w: &mut PartWin) {
@@ -1553,7 +1656,7 @@ fn nav(ui: &egui::Ui, resp: &egui::Response, cam: &mut Camera, spin: &mut (f32, 
         let d = resp.drag_delta();
         cam.pan(d.x, d.y, rect);
     }
-    if resp.hovered() {
+    if resp.hovered() && !(consumed && ui.input(|i| i.modifiers.command)) {
         let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
         if (pinch - 1.0).abs() > 1e-4 {
             cam.distance = (cam.distance / pinch).clamp(5.0, 2000.0);
@@ -1650,8 +1753,21 @@ impl LimbState {
         }
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let consumed = self.win_input(ui, w, &resp, rect);
+        let ctrl = ui.input(|i| i.modifiers.command);
+        let mut zoom_ok = true;
+        if ctrl && resp.hovered() && w.mode == Mode::Joints && w.place.is_some() {
+            zoom_ok = false;
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y + i.raw_scroll_delta.y * 0.0, i.zoom_delta()));
+            let f = if (pinch - 1.0).abs() > 1e-4 { pinch } else { 1.0 + scroll * 0.0015 };
+            if (f - 1.0).abs() > 1e-4 {
+                if let Some(p) = w.place.as_mut() {
+                    p.scale = (p.scale * f).clamp(0.3, 2.0);
+                }
+                self.refresh_win(w);
+            }
+        }
         let mut spin = w.orbit;
-        nav(ui, &resp, &mut w.cam, &mut spin, rect, consumed);
+        nav(ui, &resp, &mut w.cam, &mut spin, rect, consumed || !zoom_ok);
         w.orbit = spin;
         let view = w.cam.view(rect);
         let painter = ui.painter_at(rect);
@@ -1667,10 +1783,24 @@ impl LimbState {
             let ring: Vec<Pos2> = (0..=40)
                 .filter_map(|k| {
                     let t = k as f32 / 40.0 * std::f32::consts::TAU;
-                    view.project(add(p, add(scale(u, t.cos() * r * 1.35), scale(v, t.sin() * r * 1.35)))).map(|q| q.0)
+                    view.project(add(p, add(scale(u, t.cos() * ring_r(r)), scale(v, t.sin() * ring_r(r))))).map(|q| q.0)
                 })
                 .collect();
             painter.add(egui::Shape::line(ring, Stroke::new(2.0_f32, Color32::from_rgb(255, 90, 70))));
+            // tilt knobs: orange turns the cut about one direction, purple about the other
+            for (k, pos) in tilt_knobs(w).into_iter().enumerate() {
+                if let Some((sp, _)) = view.project(pos) {
+                    let col = if k == 0 { Color32::from_rgb(190, 120, 255) } else { Color32::from_rgb(255, 170, 60) };
+                    let hot = w.tilt_drag.map(|t| t.0 as usize == k).unwrap_or(false);
+                    painter.circle_filled(sp, if hot { 8.0 } else { 6.0 }, col);
+                    painter.circle_stroke(sp, if hot { 8.0 } else { 6.0 }, Stroke::new(1.5_f32, Color32::WHITE));
+                }
+            }
+            if w.cut_tilt != [0.0; 2] {
+                if let Some((sp, _)) = view.project(p) {
+                    painter.text(sp + egui::vec2(12.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("tilt {:.0}° / {:.0}°", w.cut_tilt[0], w.cut_tilt[1]), egui::FontId::proportional(11.5), Color32::from_gray(225));
+                }
+            }
         }
         if let (Some(h), true) = (w.hover, w.drag.is_none()) {
             if let Some((s, _)) = view.project(h) {
@@ -1756,7 +1886,50 @@ impl LimbState {
         }
         // cutting: drag the red ring along the limb (Shift = fine); only the plane moves
         if !joints {
-            if let Some((base, a, _)) = w.cut {
+            // tilt knobs first: dragging one turns the cut plane (Shift = fine)
+            if w.tilt_drag.is_none() && w.cut_drag.is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(origin) = press_origin {
+                    for (k, pos) in tilt_knobs(w).into_iter().enumerate() {
+                        if view.project(pos).map(|(sp, _)| (sp - origin).length() < 12.0).unwrap_or(false) {
+                            w.tilt_drag = Some((k as u8, w.cut_tilt, 0.0));
+                        }
+                    }
+                }
+            }
+            if let Some((k, start, _)) = w.tilt_drag {
+                consumed = true;
+                if primary_down {
+                    if let (Some(pos), Some((base, a0, _))) = (pointer, w.cut) {
+                        // the knob follows the pointer: try nudges either way and keep whichever
+                        // brings it closer (no sign conventions to get wrong)
+                        let _ = (base, a0);
+                        let step = if shift { 0.1 } else { 1.0 };
+                        for _ in 0..12 {
+                            let here = tilt_knobs(w).get(k as usize).and_then(|q| view.project(*q)).map(|(sp, _)| (sp - pos).length()).unwrap_or(f32::MAX);
+                            let mut best = (here, 0.0f32);
+                            for d in [step, -step] {
+                                let mut t = w.cut_tilt;
+                                t[k as usize] = (t[k as usize] + d).clamp(-75.0, 75.0);
+                                let saved = w.cut_tilt;
+                                w.cut_tilt = t;
+                                let dist = tilt_knobs(w).get(k as usize).and_then(|q| view.project(*q)).map(|(sp, _)| (sp - pos).length()).unwrap_or(f32::MAX);
+                                w.cut_tilt = saved;
+                                if dist < best.0 - 0.05 {
+                                    best = (dist, d);
+                                }
+                            }
+                            if best.1 == 0.0 {
+                                break;
+                            }
+                            w.cut_tilt[k as usize] = (w.cut_tilt[k as usize] + best.1).clamp(-75.0, 75.0);
+                        }
+                        let _ = start;
+                    }
+                } else {
+                    w.tilt_drag = None;
+                }
+            }
+            if let (Some((base, a, _)), true) = (w.cut, w.tilt_drag.is_none()) {
                 let a = normalize(a);
                 if w.cut_drag.is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
                     let at = add(base, scale(a, w.cut_offset));
@@ -1793,7 +1966,7 @@ impl LimbState {
             w.hover = None;
             return consumed;
         }
-        if w.drag.is_some() || w.hot.is_some() || w.cut_drag.is_some() {
+        if w.drag.is_some() || w.hot.is_some() || w.cut_drag.is_some() || w.tilt_drag.is_some() {
             return consumed;
         }
         let Some(pos) = pointer else {
@@ -1832,6 +2005,7 @@ impl LimbState {
                 } else {
                     w.cut = Some((pivot, axis, r));
                     w.cut_offset = 0.0;
+                    w.cut_tilt = [0.0; 2];
                 }
                 w.badge = None;
             }
@@ -1897,7 +2071,7 @@ impl LimbState {
         let free_hot = w.hot == Some(Handle::Free);
         painter.circle_stroke(c, if free_hot { 9.0 } else { 7.0 }, Stroke::new(if free_hot { 2.5_f32 } else { 1.5_f32 }, Color32::WHITE));
         let wall = p.wall.map(|x| format!(" · wall {x:.2} mm{}", if x < limbs::MIN_WALL { " ⚠" } else { "" })).unwrap_or_default();
-        painter.text(c + egui::vec2(14.0, 14.0), egui::Align2::LEFT_TOP, format!("{} · {}{wall}", card.spot.label(), card.title), egui::FontId::proportional(11.5), if bad { BAD } else { Color32::from_gray(230) });
+        painter.text(c + egui::vec2(14.0, 14.0), egui::Align2::LEFT_TOP, format!("{} · {} · size {:.0}%{wall}", card.spot.label(), card.title, p.scale * 100.0), egui::FontId::proportional(11.5), if bad { BAD } else { Color32::from_gray(230) });
     }
 }
 
@@ -2236,6 +2410,46 @@ impl App {
                 next(1);
                 self.tab = Tab::Split;
                 self.run_split();
+            }
+            1 if self.limbs.any_windows() && spec == "leg" => {
+                next(40);
+                self.limbs.current = Some(asm_index(Asm::LeftLeg));
+                self.tab = Tab::Work;
+            }
+            // the leg: a tilted knee cut, then every Silurian joint in one click, then a tilted
+            // ankle cut ring shown with its knobs
+            40 => {
+                next(41);
+                self.limbs.with_win(Asm::LeftLeg, |st, w| {
+                    w.mode = Mode::Cut;
+                    w.cut_spot = Some(Spot::Knee);
+                    w.cut = limbs::auto_place(&w.model, &w.assign(), &st.seams, w.asm, Spot::Knee);
+                    w.cut_tilt = [0.0, 12.0];
+                    st.apply_cut(w);
+                });
+            }
+            41 => {
+                next(42);
+                self.limbs.with_win(Asm::LeftLeg, |st, w| {
+                    w.mode = Mode::Joints;
+                    let n = st.create_silurian_joints(w);
+                    eprintln!("ActionCraft page demo: {n} Silurian joint(s) queued on the left leg");
+                });
+            }
+            42 => {
+                next(99);
+                self.limbs.with_win(Asm::LeftLeg, |st, w| {
+                    for r in &w.joints {
+                        eprintln!("ActionCraft page demo: joint {} ({}) host {} recv {} tris {:?} hw {:?}", r.name, r.job.card, r.host, r.recv, r.tris, r.hardware);
+                    }
+                    if let Some((ok, msg)) = &w.badge {
+                        eprintln!("ActionCraft page demo: {} {}", if *ok { "OK" } else { "FAILED" }, msg.chars().take(300).collect::<String>());
+                    }
+                    w.mode = Mode::Cut;
+                    w.cut_spot = Some(Spot::Ankle);
+                    w.cut = limbs::auto_place(&w.model, &w.assign(), &st.seams, w.asm, Spot::Ankle);
+                    w.cut_tilt = [14.0, -10.0];
+                });
             }
             1 if self.limbs.any_windows() => {
                 if spec == "choose" {

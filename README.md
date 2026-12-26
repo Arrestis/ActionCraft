@@ -15,6 +15,16 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
 
+### What's new in 0.28.0 — Silurian hip, scalable joints, rotatable cuts
+- **The hip is the Silurian hip.** On a leg's **B. Add Joints**, the **Silurian Hip — Collared Disc-and-Peg** card is picked for you. It is built by the joint library's Silurian builder: a collared peg swivels in the pelvis socket cut into the core, and its disc is pinned in a side clevis cut into the thigh. The hub prints as its own piece, and every cut is a Manifold Boolean with clearance.
+  - **⚡ Create all Silurian joints** builds the preferred Silurian joint at every spot of the part that has none yet (on a leg: hip, knee block, ankle peg), one after another, on your own cuts where you made them.
+  - When the library can't fit a design, it says so and builds its own fallback (for example a plain friction peg where a flanged snap peg is too deep for the piece).
+- **Joints scale.** Every placed joint has a **Joint size** slider (30–200 %) with − / + buttons, or use **Ctrl + mouse wheel** over the 3D view. The ghost and its label follow live.
+  - The library's Silurian joints honour the size too: every core size starts that much bigger or smaller, and the library's 0.8 mm wall guard still shrinks it if a wall would get too thin.
+  - Clearances are never scaled; they're about the printer.
+- **Cuts rotate.** The cut plane can be tilted with two sliders (±75°), or by dragging the **orange and purple knobs** on the red cut ring (Shift = fine). Dragging the ring itself still moves the cut along the limb.
+  - The joint added on that cut follows its tilt.
+
 ### What's new in 0.27.0 — a simple six-step flow, all in one window, with the library's Silurian joints
 No separate windows any more. The whole job is six big steps across the top:
 1. **Import / Generate** — import a full figure, make the Test Figure, or generate one from pictures, then **Next: Split the Body Parts**.

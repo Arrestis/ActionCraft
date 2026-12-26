@@ -208,7 +208,7 @@ pub const CARDS: &[Card] = &[
     Card { id: "lib_bicep_peg", spot: Spot::Bicep, title: "Silurian Flanged Swivel Peg", badge: "Silurian", summary: "Library: flanged peg, the arm twists 360°", fam: Fam::Swivel { collar: false }, default: true, host_child: false, radial: 0.10, lib: Some(crate::anatomy::Region::Bicep) },
     Card { id: "lib_elbow_block", spot: Spot::Elbow, title: "Silurian Knee-Block Elbow", badge: "Silurian", summary: "Library: double-pinned block, clevis in both segments, deep bend", fam: Fam::Knee3, default: true, host_child: true, radial: 0.10, lib: Some(crate::anatomy::Region::Elbow) },
     Card { id: "lib_wrist_peg", spot: Spot::Wrist, title: "Silurian Flanged Wrist Peg", badge: "Silurian", summary: "Library: flanged swivel peg between forearm and hand", fam: Fam::Swivel { collar: false }, default: true, host_child: true, radial: 0.10, lib: Some(crate::anatomy::Region::Wrist) },
-    Card { id: "lib_hip_hub", spot: Spot::Hip, title: "Silurian Disc-and-Peg Hip Hub", badge: "Silurian", summary: "Library: hub swivels in the pelvis, its disc pinned in the thigh", fam: Fam::SwivelHinge, default: true, host_child: false, radial: 0.10, lib: Some(crate::anatomy::Region::Hip) },
+    Card { id: "lib_hip_hub", spot: Spot::Hip, title: "Silurian Hip — Collared Disc-and-Peg", badge: "Silurian", summary: "Library Silurian hip: collared peg swivels in the pelvis, its disc is pinned in a side clevis in the thigh", fam: Fam::SwivelHinge, default: true, host_child: false, radial: 0.10, lib: Some(crate::anatomy::Region::Hip) },
     Card { id: "lib_knee_block", spot: Spot::Knee, title: "Silurian 3-Stage Knee Block", badge: "Silurian", summary: "Library: separate block, two pins, folds past 140°", fam: Fam::Knee3, default: true, host_child: true, radial: 0.10, lib: Some(crate::anatomy::Region::Knee) },
     Card { id: "lib_ankle_peg", spot: Spot::Ankle, title: "Silurian Flanged Ankle Peg", badge: "Silurian", summary: "Library: flanged swivel peg between shin and foot", fam: Fam::Swivel { collar: false }, default: true, host_child: true, radial: 0.10, lib: Some(crate::anatomy::Region::Ankle) },
     Card { id: "neck_collar", spot: Spot::Neck, title: "Trapped Collar Swivel", badge: "Default", summary: "Collared neck peg on the head, socket in the collar: turns 360°", fam: Fam::Swivel { collar: true }, default: false, host_child: true, radial: 0.15, lib: None },
@@ -1434,6 +1434,9 @@ pub struct JointJob {
     pub chin_y: f32,
     /// (parent, child) segments already cut apart at this spot: the joint goes between them
     pub pair: Option<(String, String)>,
+    /// the user's joint size (1.0 = auto size); `r` already includes it for the own designs, the
+    /// library's Silurian builder gets it as its size multiplier
+    pub scale: f32,
 }
 
 /// A committed joint (for the Combine page, the mirror button and the report).
@@ -1693,6 +1696,7 @@ fn library_joint(mut m: Model, mut new_assign: Vec<(String, Asm)>, parent_i: usi
     p.hub_clr *= k;
     p.ankle_clr *= k;
     p.collar_clr *= k;
+    p.size_scale = job.scale.clamp(0.3, 3.0);
     match card.id {
         "lib_shoulder_hub" => p.shoulder_mode = 1,
         "lib_shoulder_ball" => p.shoulder_mode = 0,
@@ -2122,7 +2126,7 @@ mod tests {
         for (asm, id) in [(Asm::LeftArm, "elbow_silurian"), (Asm::LeftArm, "wrist_swivel"), (Asm::LeftArm, "sh_slotted_ball"), (Asm::LeftLeg, "knee_3stage"), (Asm::LeftLeg, "hip_clevis"), (Asm::Core, "neck_collar"), (Asm::RightArm, "lib_elbow_block"), (Asm::RightArm, "lib_wrist_peg"), (Asm::RightLeg, "lib_knee_block"), (Asm::RightLeg, "lib_ankle_peg"), (Asm::RightLeg, "lib_hip_hub")] {
             let c = card(id).unwrap();
             let (pivot, axis, r) = auto_place(&model, &assign, &s1.seams, asm, c.spot).unwrap_or_else(|| panic!("{id} auto place"));
-            let job = JointJob { asm, card: id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: c.radial, ..Clear::default() }, cap: (1.1, 0.4), chin_y: chin_y(&model), pair: None };
+            let job = JointJob { asm, card: id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: c.radial, ..Clear::default() }, cap: (1.1, 0.4), chin_y: chin_y(&model), pair: None, scale: 1.0 };
             let before = model.tri_count();
             let out = apply_joint(&model, &assign, &job).unwrap_or_else(|e| panic!("{id}: {e}"));
             assert_ne!(out.model.tri_count(), before, "{id} changed the triangles");
@@ -2164,7 +2168,7 @@ mod tests {
         // the elbow joint goes between the two segments already cut (no new piece)
         let (_, pivot, axis, pn, cn) = cuts[0].clone();
         let c = card("elbow_silurian").unwrap();
-        let job = JointJob { asm: Asm::LeftArm, card: c.id, pivot, axis, rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 200.0, pair: Some((pn, cn)) };
+        let job = JointJob { asm: Asm::LeftArm, card: c.id, pivot, axis, rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 200.0, pair: Some((pn, cn)), scale: 1.0 };
         let out = apply_joint(&model, &assign, &job).unwrap_or_else(|e| panic!("{e}"));
         let segs = out.model.parts.iter().filter(|p| !p.name.starts_with("HW ")).count();
         assert_eq!(segs, 3, "no extra slice");
@@ -2187,7 +2191,7 @@ mod tests {
         let c = card("sh_slotted_ball").unwrap();
         assert!(c.host_child && c.default, "the shoulder ball belongs to the arm");
         let (pivot, axis, r) = auto_place(&model, &assign, &s1.seams, Asm::LeftArm, Spot::Shoulder).unwrap();
-        let job = JointJob { asm: Asm::LeftArm, card: c.id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: 0.15, ..Clear::default() }, cap: (1.1, 0.4), chin_y: chin_y(&model), pair: None };
+        let job = JointJob { asm: Asm::LeftArm, card: c.id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: 0.15, ..Clear::default() }, cap: (1.1, 0.4), chin_y: chin_y(&model), pair: None, scale: 1.0 };
         let out = apply_joint(&model, &assign, &job).unwrap_or_else(|e| panic!("{e}"));
         let vol = |m: &Model, n: &str| m.parts.iter().find(|p| p.name == n).map(volume).unwrap();
         assert!(vol(&out.model, "Left_Arm") > vol(&model, "Left_Arm") + 1.0, "the ball is fused onto the arm");
@@ -2203,10 +2207,52 @@ mod tests {
 
     #[cfg(feature = "manifold")]
     #[test]
+    fn silurian_hip_scales_and_a_tilted_cut_takes_a_joint() {
+        let s1 = stage1(&test_figure(), None).unwrap();
+        let c = card("lib_hip_hub").unwrap();
+        assert!(c.default && c.lib.is_some(), "the hip is the library's Silurian design");
+        let (pivot, axis, r) = auto_place(&s1.model, &s1.assign, &s1.seams, Asm::LeftLeg, Spot::Hip).unwrap();
+        let hip = |k: f32| {
+            let job = JointJob { asm: Asm::LeftLeg, card: c.id, pivot, axis, rot: [0.0; 3], r: joint_r(r, k), clear: Clear { radial: c.radial, ..Clear::default() }, cap: (1.1, 0.4), chin_y: 200.0, pair: None, scale: k };
+            apply_joint(&s1.model, &s1.assign, &job).unwrap_or_else(|e| panic!("hip at {k}: {e}"))
+        };
+        let (small, big) = (hip(1.0), hip(1.3));
+        for out in [&small, &big] {
+            for p in &out.model.parts {
+                assert!(wt(p), "{} watertight", p.name);
+            }
+        }
+        // the bigger joint removes more from the receiving piece
+        let removed = |out: &ApplyOut| {
+            let n = &out.rec.recv;
+            volume(s1.model.parts.iter().find(|p| &p.name == n).unwrap()) - volume(out.model.parts.iter().find(|p| &p.name == n).unwrap())
+        };
+        assert!(removed(&big) > removed(&small) * 1.05, "scaled: {} vs {}", removed(&big), removed(&small));
+        // a knee cut tilted 15 degrees, then the Silurian knee block on it
+        let leg = Model { name: "leg".into(), parts: s1.model.parts.iter().filter(|p| s1.assign.get(&p.name) == Some(&Asm::LeftLeg)).cloned().collect() };
+        let assign: HashMap<String, Asm> = leg.parts.iter().map(|p| (p.name.clone(), Asm::LeftLeg)).collect();
+        let (kp, ka, _) = auto_place(&leg, &assign, &s1.seams, Asm::LeftLeg, Spot::Knee).unwrap();
+        let (u, _) = (perpendicular(ka), 0);
+        let tilted_axis = normalize(rotate_axis(ka, u, 15f32.to_radians()));
+        let (m, a, _, pn, cn) = plane_cut(&leg, &assign, Asm::LeftLeg, Spot::Knee, kp, tilted_axis).unwrap_or_else(|e| panic!("{e}"));
+        let mut assign = assign;
+        for (n, x) in a {
+            assign.insert(n, x);
+        }
+        let kc = card("lib_knee_block").unwrap();
+        let job = JointJob { asm: Asm::LeftLeg, card: kc.id, pivot: kp, axis: tilted_axis, rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 200.0, pair: Some((pn, cn)), scale: 1.0 };
+        let out = apply_joint(&m, &assign, &job).unwrap_or_else(|e| panic!("knee on tilted cut: {e}"));
+        for p in &out.model.parts {
+            assert!(wt(p), "{} watertight", p.name);
+        }
+    }
+
+    #[cfg(feature = "manifold")]
+    #[test]
     fn a_cut_that_misses_is_refused_not_reported() {
         let m = test_figure();
         let s1 = stage1(&m, None).unwrap();
-        let job = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [80.0, 80.0, 0.0], axis: [0.0, -1.0, 0.0], rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0, pair: None };
+        let job = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [80.0, 80.0, 0.0], axis: [0.0, -1.0, 0.0], rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0, pair: None, scale: 1.0 };
         assert!(apply_joint(&s1.model, &s1.assign, &job).is_err());
     }
 
@@ -2227,7 +2273,7 @@ mod tests {
 
     #[test]
     fn mirrored_joint_swaps_side() {
-        let j = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [22.0, 84.0, 0.0], axis: [0.1, -1.0, 0.0], rot: [5.0, 10.0, 15.0], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0, pair: None };
+        let j = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [22.0, 84.0, 0.0], axis: [0.1, -1.0, 0.0], rot: [5.0, 10.0, 15.0], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0, pair: None, scale: 1.0 };
         let k = mirror_about(&j, 0.0).unwrap();
         assert_eq!(k.asm, Asm::RightArm);
         assert_eq!(k.pivot[0], -22.0);

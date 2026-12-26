@@ -72,6 +72,9 @@ pub struct SilurianParams {
     pub collar_peg_d: f32,
     pub collar_clr: f32,
     pub fillet_r: f32,
+    /// the user's joint size (1.0 = the auto size): every core size starts this much bigger or
+    /// smaller, then the 0.8 mm wall guard still shrinks it if a wall would get too thin
+    pub size_scale: f32,
 }
 
 impl SilurianParams {
@@ -103,6 +106,7 @@ impl SilurianParams {
         collar_peg_d: 2.8,
         collar_clr: 0.15,
         fillet_r: 0.5,
+        size_scale: 1.0,
     };
     fn segs(&self) -> i32 {
         self.segments.max(32) as i32
@@ -204,8 +208,16 @@ fn pick_pin(ring_r: f32, wanted_hole: f32, warn: &mut Vec<String>) -> (f32, f32)
     PINS[2]
 }
 
-/// Shrink `v` in 0.1 mm steps (not below `min`) until `ok(v)`; notes when it had to.
+thread_local! {
+    /// The joint size multiplier of the build running on this thread (see `size_scale`).
+    static SIZE_K: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Shrink `v` in 0.1 mm steps (not below `min`) until `ok(v)`; notes when it had to. The start
+/// size is scaled by the user's joint size first.
 fn guard(v: f32, min: f32, what: &str, warn: &mut Vec<String>, ok: impl Fn(f32) -> bool) -> f32 {
+    let k = SIZE_K.with(|c| c.get());
+    let v = if (k - 1.0).abs() > 1e-3 { (v * k).max(min.min(v)) } else { v };
     let mut x = v;
     while !ok(x) && x - 0.1 >= min {
         x -= 0.1;
@@ -875,6 +887,7 @@ pub(super) fn ankle_peg(f: &Frame, section_r: f32, lens: (f32, f32), s: &Suggest
 /// Build the design for this seam.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build(design: &str, f: &Frame, section_r: f32, lens: (f32, f32), s: &Suggestion, body: &Manifold, limb: &Manifold, p: &SilurianParams, sec: Section) -> SilBuilt {
+    SIZE_K.with(|c| c.set(p.size_scale.clamp(0.3, 3.0)));
     match design {
         KNEE => knee_block(f, section_r, lens, s, body, limb, p, sec),
         HUB => hub_joint(f, section_r, lens, s, body, limb, p, sec),
