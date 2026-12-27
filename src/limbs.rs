@@ -1261,19 +1261,28 @@ pub fn crotch_y(body: &Part, cx: f32, lo: V3, h: f32) -> f32 {
     }
 }
 
-/// The hip joint centre on one side of a one-piece figure, and the radius of the curved hip cut
-/// round it. The leg's middle comes from its cross-section a little below the crotch; the height
-/// sits a little above the crotch, held inside the canon's hip-ball band (48–53 % of the height);
-/// the radius reaches from the centre down to the crotch.
-pub fn hip_centre(body: &Part, side: f32, cx: f32, crotch: f32, lo: V3, h: f32) -> (V3, f32) {
+/// The hip fit on one side of a one-piece figure: the hip joint centre, the radius of the curved
+/// cut round it (wide enough to take the whole thigh, so no bits of leg stay on the pelvis), and the
+/// x of the leg's inner face (the crotch between the legs stays on the pelvis). The leg is the
+/// cross-section next to the mid-line a little below the crotch (an arm hanging alongside is
+/// ignored); the height sits a little above the crotch, inside the canon's hip-ball band (48–53 %).
+#[derive(Clone, Copy, Debug)]
+pub struct HipFit {
+    pub centre: V3,
+    pub radius: f32,
+    pub inner_x: f32,
+}
+
+pub fn hip_centre(body: &Part, side: f32, cx: f32, crotch: f32, lo: V3, h: f32) -> HipFit {
     let probe_y = crotch - 0.04 * h;
+    let zc = (lo[2] + body.bounds().1[2]) * 0.5;
     let mut pts = Vec::new();
-    plane_points(body, [cx + side * 0.05 * h, probe_y, (lo[2] + body.bounds().1[2]) * 0.5], [0.0, 1.0, 0.0], 0.5 * h, &mut pts);
+    plane_points(body, [cx + side * 0.05 * h, probe_y, zc], [0.0, 1.0, 0.0], 0.5 * h, &mut pts);
     // only the leg next to the mid-line (an arm hanging alongside the thigh is further out)
     let side_pts: Vec<V3> = pts.into_iter().filter(|q| (q[0] - cx) * side > 0.003 * h).collect();
     let inner = side_pts.iter().map(|q| (q[0] - cx) * side).fold(f32::MAX, f32::min);
     let mine: Vec<V3> = side_pts.into_iter().filter(|q| (q[0] - cx) * side <= inner + 0.11 * h).collect();
-    let (x, z) = if mine.len() >= 6 {
+    let (x, z, half, inner_x) = if mine.len() >= 6 {
         let (mut x0, mut x1, mut z0, mut z1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         for q in &mine {
             x0 = x0.min(q[0]);
@@ -1281,30 +1290,39 @@ pub fn hip_centre(body: &Part, side: f32, cx: f32, crotch: f32, lo: V3, h: f32) 
             z0 = z0.min(q[2]);
             z1 = z1.max(q[2]);
         }
-        ((x0 + x1) * 0.5, (z0 + z1) * 0.5)
+        let inner_x = if side > 0.0 { x0 } else { x1 };
+        ((x0 + x1) * 0.5, (z0 + z1) * 0.5, 0.5 * (x1 - x0).max(z1 - z0), inner_x)
     } else {
-        (cx + side * 0.046 * h, (lo[2] + body.bounds().1[2]) * 0.5)
+        (cx + side * 0.046 * h, zc, 0.045 * h, cx + side * 0.004 * h)
     };
     let y = (crotch + 0.045 * h).clamp(lo[1] + 0.48 * h, lo[1] + 0.53 * h);
     let centre = [x, y, z];
-    let radius = length(sub(centre, [cx, crotch, z])).clamp(0.045 * h, 0.07 * h);
-    (centre, radius)
+    let to_crotch = length(sub(centre, [cx, crotch, z]));
+    let radius = to_crotch.max(1.15 * half).clamp(0.045 * h, 0.09 * h);
+    HipFit { centre, radius, inner_x }
 }
 
-/// Cut one leg off along the curved hip: the cutter is a sphere round the hip joint (only on the
-/// leg's own side of the mid-line) joined to everything below the crotch on that side. The piece
-/// nearest `near` (with whatever touches it on that side) is the leg. Returns (rest, leg).
+/// Cut one leg off along the curved hip: a rounded dome over the hip joint, straight sides down to
+/// the crotch wide enough for the whole thigh (a capsule, only on the leg's side of its inner face),
+/// joined to everything below the crotch on that side. The piece nearest `near` (with whatever
+/// touches it on that side) is the leg. Returns (rest, leg).
 #[cfg(feature = "manifold")]
 #[allow(clippy::too_many_arguments)]
-fn curved_hip_take(body: &M, side: f32, cx: f32, crotch: f32, hip: V3, radius: f32, lo: V3, hi: V3, near: V3) -> Option<(M, M)> {
+fn curved_hip_take(body: &M, side: f32, cx: f32, crotch: f32, fit: HipFit, lo: V3, hi: V3, near: V3) -> Option<(M, M)> {
     let big = 2.0 * (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]).max(10.0);
     let gap = 0.002 * (hi[1] - lo[1]);
-    // the leg's side of the mid-line
+    let (hip, radius) = (fit.centre, fit.radius);
+    let half_from = |x0: f32| if side > 0.0 { cube_c([big, big * 2.0, big * 2.0], [x0 + big * 0.5, crotch, hip[2]]) } else { cube_c([big, big * 2.0, big * 2.0], [x0 - big * 0.5, crotch, hip[2]]) };
+    // the crotch between the legs stays on the pelvis: the dome and its sides start at the leg's
+    // inner face; below the crotch the legs are apart, so there the mid-line is the limit
+    let leg_side = half_from(fit.inner_x - side * gap);
+    let segs = ((radius * 6.0) as i32).clamp(32, 64);
+    let dome = M::sphere(radius as f64, segs).scale(1.0, 0.85, 1.0).translate(hip[0] as f64, hip[1] as f64, hip[2] as f64);
+    let sides = M::cylinder((hip[1] - crotch + 1.0).max(0.5) as f64, radius as f64, radius as f64, segs, false).rotate(-90.0, 0.0, 0.0).translate(hip[0] as f64, (crotch - 1.0) as f64, hip[2] as f64);
+    let capsule = dome.union(&sides).intersection(&leg_side);
     let x0 = cx + side * gap;
-    let half = if side > 0.0 { cube_c([big, big * 2.0, big * 2.0], [x0 + big * 0.5, crotch, hip[2]]) } else { cube_c([big, big * 2.0, big * 2.0], [x0 - big * 0.5, crotch, hip[2]]) };
-    let ball = M::sphere(radius as f64, ((radius * 6.0) as i32).clamp(32, 64)).translate(hip[0] as f64, hip[1] as f64, hip[2] as f64).intersection(&half);
     let below = cube_c([big, (crotch - lo[1]) + 10.0, big * 2.0], [x0 + side * big * 0.5, (crotch + lo[1] - 10.0) * 0.5, hip[2]]);
-    let cutter = ball.union(&below);
+    let cutter = capsule.union(&below);
     let (inside, outside) = body.split(&cutter);
     if inside.is_empty() {
         return None;
@@ -1326,11 +1344,158 @@ fn curved_hip_take(body: &M, side: f32, cx: f32, crotch: f32, hip: V3, radius: f
     (!rest.is_empty() && !leg.is_empty()).then_some((rest, leg))
 }
 
+/// Cut one arm off a one-piece figure. From the armpit up the shoulder plane decides; below the
+/// armpit only what lies beyond the arm's gap (the emptiest vertical slice between the thigh and the
+/// hanging arm, found by scanning) goes with the arm, so the shoulder plane never runs on down into
+/// the leg. The piece nearest `near`, whatever touches it and any loose piece fully beyond the gap
+/// (a hand that only touches its wrist) is the arm. Returns (rest, arm, gap x).
+#[cfg(feature = "manifold")]
+#[allow(clippy::too_many_arguments)]
+fn arm_take(body: &M, side: f32, p: V3, n: V3, cx: f32, lo: V3, hi: V3, near: V3) -> Option<(M, M, f32)> {
+    let h = (hi[1] - lo[1]).max(1.0);
+    let big = 2.0 * (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]).max(10.0);
+    let zc = (lo[2] + hi[2]) * 0.5;
+    let mut band_top = p[1] - 0.12 * h;
+    let band_lo = lo[1] + 0.25 * h;
+    // above the hands, up to the armpit: (from y, to y, gap x) strips
+    let mut steps: Vec<(f32, f32, f32)> = Vec::new();
+    let gap_x = if band_top > band_lo + 1.0 {
+        let band = body.intersection(&cube_c([big, band_top - band_lo, big], [cx, (band_top + band_lo) * 0.5, zc]));
+        let ext = band.bounding_box().map(|b| if side > 0.0 { b.max()[0] as f32 } else { b.min()[0] as f32 }).unwrap_or(cx + side * 0.2 * h);
+        let step = (0.004 * h).max(0.2);
+        let from = 0.05 * h;
+        let to = (ext - cx) * side - 1.5 * step;
+        let mut occ: Vec<(f32, f64)> = Vec::new();
+        let mut d = from;
+        while d < to {
+            let x = cx + side * (d + step * 0.5);
+            occ.push((d, band.intersection(&cube_c([step, band_top - band_lo + 2.0, big], [x, (band_top + band_lo) * 0.5, zc])).volume()));
+            d += step;
+        }
+        if occ.is_empty() {
+            cx + side * ((ext - cx) * side).max(from)
+        } else {
+            let min = occ.iter().map(|o| o.1).fold(f64::MAX, f64::min);
+            let ok = |v: f64| v <= min * 1.05 + 1e-3;
+            // the longest run of the emptiest slices; its middle is the gap
+            let (mut best, mut run) = ((0usize, 0usize), None::<usize>);
+            for i in 0..=occ.len() {
+                match (i < occ.len() && ok(occ[i].1), run) {
+                    (true, None) => run = Some(i),
+                    (false, Some(r)) => {
+                        if i - r > best.1 - best.0 {
+                            best = (r, i);
+                        }
+                        run = None;
+                    }
+                    _ => {}
+                }
+            }
+            let mid = (occ[best.0].0 + occ[best.1 - 1].0 + step) * 0.5;
+            let gx = cx + side * mid;
+            // the armpit: above the hands the gap runs on up between the chest and the upper arm
+            // (often further in), strip by strip, until the arm meets the body; below it the chest
+            // side stays on the torso, only the shoulder above it goes with the arm
+            let dy = (0.01 * h).max(0.3);
+            let top_y = p[1] - 0.02 * h;
+            let mut y = band_top;
+            if n[0].abs() > 0.3 && top_y > band_top + dy {
+                let upper = body.intersection(&cube_c([big, top_y - band_top + 1.0, big], [cx, (top_y + band_top) * 0.5, zc]));
+                while y + dy < top_y {
+                    let ym = y + dy * 0.5;
+                    // where the shoulder plane crosses this height: the arm's inner limit above the armpit
+                    let plane_d = ((p[0] - (n[1] * (ym - p[1]) + n[2] * (zc - p[2])) / n[0]) - cx) * side;
+                    let strip = upper.intersection(&cube_c([big, dy, big], [cx, ym, zc]));
+                    let (d0, d1) = (plane_d.max(from), mid.max(plane_d.max(from) + step));
+                    let mut socc: Vec<(f32, f64)> = Vec::new();
+                    let mut d = d0;
+                    while d < d1 {
+                        socc.push((d, strip.intersection(&cube_c([step, dy + 0.2, big], [cx + side * (d + step * 0.5), ym, zc])).volume()));
+                        d += step;
+                    }
+                    let smin = socc.iter().map(|o| o.1).fold(f64::MAX, f64::min);
+                    // more than half a millimetre of material across every slice: the armpit
+                    if socc.is_empty() || smin > 0.5 * (step * dy) as f64 {
+                        break;
+                    }
+                    let mut run = (0usize, 0usize);
+                    let mut i = 0;
+                    while i < socc.len() {
+                        if socc[i].1 <= smin * 1.05 + 1e-3 {
+                            let j = (i..socc.len()).find(|&j| socc[j].1 > smin * 1.05 + 1e-3).unwrap_or(socc.len());
+                            if j - i > run.1 - run.0 {
+                                run = (i, j);
+                            }
+                            i = j;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    let sx = cx + side * (socc[run.0].0 + socc[run.1 - 1].0 + step) * 0.5;
+                    steps.push((y, y + dy, sx));
+                    y += dy;
+                }
+            }
+            if std::env::var_os("ACTIONCRAFT_SPLIT_DIAG").is_some() {
+                eprintln!("arm gap side {side}: occ {:?}", occ.iter().map(|o| format!("{:.1}:{:.2}", o.0, o.1)).collect::<Vec<_>>());
+                eprintln!("arm gap side {side}: gap x {gx:.2} band {band_lo:.1}..{band_top:.1} armpit {y:.1} steps {:?}", steps.iter().map(|s| format!("{:.1}@{:.2}", s.0, s.2)).collect::<Vec<_>>());
+            }
+            band_top = y;
+            gx
+        }
+    } else {
+        cx + side * 0.2 * h
+    };
+    let n = normalize(n);
+    let (a, b) = body.split_by_plane([n[0] as f64, n[1] as f64, n[2] as f64], dot(n, p) as f64);
+    let (plus, minus) = if plus_side(&a, p, n) >= plus_side(&b, p, n) { (a, b) } else { (b, a) };
+    if plus.is_empty() {
+        return None;
+    }
+    // below the armpit only what is beyond the gap
+    let inside_of = |x: f32, y0: f32, y1: f32| cube_c([big, y1 - y0, big * 2.0], [x - side * big * 0.5, (y0 + y1) * 0.5, zc]);
+    let first_y = steps.first().map(|s| s.0).unwrap_or(band_top);
+    let mut boxes = vec![inside_of(gap_x, first_y - big, first_y + 0.01)];
+    for &(y0, y1, x) in &steps {
+        boxes.push(inside_of(x, y0 - 0.01, y1 + 0.01));
+    }
+    let low_inner = M::batch_union(&boxes);
+    let (inner, candidate) = plus.split(&low_inner);
+    let mut pieces = candidate.decompose();
+    let best = nearest_piece(&pieces, near)?;
+    let first = pieces.remove(best);
+    let (mut arm, pieces) = gather_touching(first, pieces);
+    let mut rest = vec![minus, inner];
+    for q in pieces {
+        // (feet splayed out past the gap are the legs', not the arm's)
+        let beyond = q.bounding_box().map(|b| (if side > 0.0 { b.min()[0] as f32 >= gap_x - 0.01 } else { b.max()[0] as f32 <= gap_x + 0.01 }) && b.min()[1] as f32 >= band_lo).unwrap_or(false);
+        if beyond {
+            arm = arm.union(&q);
+        } else {
+            rest.push(q);
+        }
+    }
+    // loose pieces of the body beyond the gap below the armpit (a hand that only touches the end
+    // of its forearm, so it's an island of its own) belong to the arm too
+    let rest = M::batch_union(&rest);
+    let mut keep = Vec::new();
+    for q in rest.decompose() {
+        let beyond = q.bounding_box().map(|b| (if side > 0.0 { b.min()[0] as f32 >= gap_x - 0.01 } else { b.max()[0] as f32 <= gap_x + 0.01 }) && (b.max()[1] as f32) < band_top && b.min()[1] as f32 >= band_lo).unwrap_or(false);
+        if beyond {
+            arm = arm.union(&q);
+        } else {
+            keep.push(q);
+        }
+    }
+    let rest = M::batch_union(&keep);
+    (!rest.is_empty() && !arm.is_empty()).then_some((rest, arm, gap_x))
+}
+
 /// Stage 1. A figure already cut into named parts is grouped (and each limb's parts joined into one
 /// piece); a one-piece figure is cut at the shoulder sockets and below the hip sockets. The head is
 /// never cut or changed (Head Protection Lock).
 #[cfg(feature = "manifold")]
-pub fn stage1(model: &Model, shoulders: Option<[(V3, V3); 2]>) -> Result<Stage1Out, String> {
+pub fn stage1(model: &Model, guides: &[crate::anatomy::Suggestion]) -> Result<Stage1Out, String> {
     if model.parts.is_empty() {
         return Err("Nothing to cut: load a figure first.".into());
     }
@@ -1417,43 +1582,43 @@ pub fn stage1(model: &Model, shoulders: Option<[(V3, V3); 2]>) -> Result<Stage1O
         // ---- one piece: the biggest part is the body
         let bi = (0..model.parts.len()).max_by_key(|&i| model.parts[i].tris.len()).unwrap_or(0);
         let body_part = &model.parts[bi];
-        let mut body = merged(&solid_of(body_part).ok_or_else(|| format!("{} isn't a closed solid and couldn't be repaired (run Repair in Sculpt & Fix first)", body_part.name))?);
         let s = h / 140.0;
         let cz = (lo[2] + hi[2]) * 0.5;
-        let sh = shoulders.unwrap_or([
-            ([mid_x + 17.0 * s, lo[1] + 114.8 * s, cz], normalize([0.985, -0.18, 0.0])),
-            ([mid_x - 17.0 * s, lo[1] + 114.8 * s, cz], normalize([-0.985, -0.18, 0.0])),
-        ]);
         let mut limbs: Vec<(Asm, M)> = Vec::new();
-        for (a, (p, n)) in [(Asm::LeftArm, sh[0]), (Asm::RightArm, sh[1])] {
-            // the piece nearest a point a little out along the arm
+        // ---- arms: the shoulder plane from the armpit up (so the shoulder goes with the arm); below
+        // the armpit the arm only goes as far in as the empty gap between it and the thigh, so a
+        // hand hanging by the leg comes off whole and takes no leg with it
+        let guide = |region: crate::anatomy::Region, side: i8, p: V3, n: V3| guides.iter().find(|g| g.region == region && g.side == side).map(|g| (g.point, normalize(g.normal))).unwrap_or((p, n));
+        let mut body = merged(&solid_of(body_part).ok_or_else(|| format!("{} isn't a closed solid and couldn't be repaired (run Repair in Sculpt & Fix first)", body_part.name))?);
+        for a in [Asm::LeftArm, Asm::RightArm] {
+            let (p, n) = guide(crate::anatomy::Region::Shoulder, a.side() as i8, [mid_x + a.side() * 17.0 * s, lo[1] + 114.8 * s, cz], normalize([a.side() * 0.985, -0.18, 0.0]));
             let near = add(p, scale(n, 3.0 * s));
-            let (rest, arm) = split_take(&body, p, n, near).ok_or_else(|| format!("the {} shoulder cut missed the figure", a.label()))?;
+            let (rest, arm, gap_x) = arm_take(&body, a.side(), p, n, mid_x, lo, hi, near).ok_or_else(|| format!("the {} shoulder cut missed the figure", a.label()))?;
             body = rest;
             seams.push(Seam { asm: a, point: p, normal: n, curved: false });
             limbs.push((a, arm));
+            notes.push(format!("{}: shoulder cut, arm freed from the body below the armpit at {:.1} mm from the middle", a.label(), (gap_x - mid_x).abs()));
         }
-        let bp = part_of(&body, body_part, "body");
+        let bp = part_of(&body, &body_part, "body");
         let crotch = crotch_y(&bp, mid_x, lo, h);
         for a in [Asm::LeftLeg, Asm::RightLeg] {
-            // Silurian-style hips: find the hip joint centre, then the leg comes off along a curve —
-            // a sphere round the hip joint rising from the crotch up and round the hip — plus all of
-            // the leg below the crotch. The thigh gets a rounded top that sits in a matching curved
-            // pocket in the pelvis, with room for the hip joint at the centre.
-            let (hip, radius) = hip_centre(&bp, a.side(), mid_x, crotch, lo, h);
-            let near = [hip[0], crotch - 0.03 * h, hip[2]];
-            let (rest, leg) = curved_hip_take(&body, a.side(), mid_x, crotch, hip, radius, lo, hi, near).ok_or_else(|| format!("the {} hip cut missed the figure", a.label()))?;
+            // Silurian-style hips: the leg comes off with a rounded top round the hip joint and straight
+            // sides down to the crotch wide enough for the whole thigh, plus all of the leg below — no
+            // bits of leg stay on the pelvis, and the crotch between the legs stays on the pelvis
+            let fit = hip_centre(&bp, a.side(), mid_x, crotch, lo, h);
+            let near = [fit.centre[0], crotch - 0.03 * h, fit.centre[2]];
+            let (rest, leg) = curved_hip_take(&body, a.side(), mid_x, crotch, fit, lo, hi, near).ok_or_else(|| format!("the {} hip cut missed the figure", a.label()))?;
             body = rest;
-            seams.push(Seam { asm: a, point: hip, normal: [0.0, -1.0, 0.0], curved: true });
+            seams.push(Seam { asm: a, point: fit.centre, normal: [0.0, -1.0, 0.0], curved: true });
             limbs.push((a, leg));
-            notes.push(format!("{}: curved hip cut round the hip joint at {:.1} mm height, radius {:.1} mm", a.label(), hip[1] - lo[1], radius));
+            notes.push(format!("{}: curved hip round the hip joint at {:.1} mm height, radius {:.1} mm", a.label(), fit.centre[1] - lo[1], fit.radius));
         }
-        let mut core = part_of(&body, body_part, Asm::Core.piece());
+        let mut core = part_of(&body, &body_part, Asm::Core.piece());
         core.parent = None;
         assign.insert(core.name.clone(), Asm::Core);
         out.parts.push(core);
         for (a, m) in limbs {
-            let mut piece = part_of(&m, body_part, a.piece());
+            let mut piece = part_of(&m, &body_part, a.piece());
             piece.color = if a.is_arm() { [120, 165, 225] } else { [110, 120, 150] };
             piece.parent = Some(0);
             piece.pivot = seams.iter().find(|s| s.asm == a).map(|s| s.point).unwrap_or(piece.pivot);
@@ -1484,7 +1649,7 @@ pub fn stage1(model: &Model, shoulders: Option<[(V3, V3); 2]>) -> Result<Stage1O
 }
 
 #[cfg(not(feature = "manifold"))]
-pub fn stage1(_model: &Model, _shoulders: Option<[(V3, V3); 2]>) -> Result<Stage1Out, String> {
+pub fn stage1(_model: &Model, _guides: &[crate::anatomy::Suggestion]) -> Result<Stage1Out, String> {
     Err("Cut Whole Limbs needs the Manifold kernel (build with the default features).".into())
 }
 
@@ -1884,10 +2049,10 @@ fn shape_changed_vol(a: f64, b: f64) -> bool {
 /// The curved Silurian hip cut on one part (see `curved_hip_take`): (body, leg), both closed.
 #[cfg(feature = "manifold")]
 #[allow(clippy::too_many_arguments)]
-pub fn curved_hip_cut(part: &Part, side: f32, cx: f32, crotch: f32, hip: V3, radius: f32, lo: V3, hi: V3) -> Option<(Part, Part)> {
+pub fn curved_hip_cut(part: &Part, side: f32, cx: f32, crotch: f32, fit: HipFit, lo: V3, hi: V3) -> Option<(Part, Part)> {
     let solid = merged(&solid_of(part)?);
-    let near = [hip[0], crotch - 0.03 * (hi[1] - lo[1]), hip[2]];
-    let (rest, leg) = curved_hip_take(&solid, side, cx, crotch, hip, radius, lo, hi, near)?;
+    let near = [fit.centre[0], crotch - 0.03 * (hi[1] - lo[1]), fit.centre[2]];
+    let (rest, leg) = curved_hip_take(&solid, side, cx, crotch, fit, lo, hi, near)?;
     Some((part_of(&rest, part, &part.name), part_of(&leg, part, &part.name)))
 }
 
@@ -2196,7 +2361,7 @@ mod tests {
     #[test]
     fn stage1_groups_the_test_figure_into_five_watertight_assemblies() {
         let m = test_figure();
-        let out = stage1(&m, None).expect("stage 1");
+        let out = stage1(&m, &[]).expect("stage 1");
         for a in Asm::ALL {
             assert!(out.model.parts.iter().any(|p| p.name == a.piece()), "{} missing", a.piece());
         }
@@ -2225,7 +2390,7 @@ mod tests {
         }
         let one = part_of(&M::batch_union(&ms), &m.parts[0], "Figure");
         let model = Model { name: "one".into(), parts: vec![one] };
-        let out = stage1(&model, None).expect("stage 1 one piece");
+        let out = stage1(&model, &[]).expect("stage 1 one piece");
         assert_eq!(out.model.parts.len(), 5, "{:?}", out.model.parts.iter().map(|p| &p.name).collect::<Vec<_>>());
         for p in &out.model.parts {
             assert!(wt(p), "{} watertight", p.name);
@@ -2233,6 +2398,13 @@ mod tests {
         // the arms keep their hands and the legs their feet
         let la = out.model.parts.iter().find(|p| p.name == "Left_Arm").unwrap();
         assert!(la.bounds().0[1] < 56.0, "hand on the arm: {:?}", la.bounds());
+        // the arm carries no leg: nothing of it near the thigh (x < 12) or below the hand
+        assert!(la.bounds().0[0] > 12.0 && la.bounds().0[1] > 45.0, "the arm is only the arm: {:?}", la.bounds());
+        // no bits of leg left on the pelvis: below the hip joints only the crotch between the legs stays
+        let core = out.model.parts.iter().find(|p| p.name == "Core_Assembly").unwrap();
+        let stray: Vec<&V3> = core.positions.iter().filter(|q| q[1] < 68.0 && q[0].abs() > 2.5).collect();
+        assert!(stray.is_empty(), "{} core points of leg left under the hips, e.g. {:?}", stray.len(), stray.first());
+        assert!(core.bounds().0[1] > 62.0, "no leg stubs hanging below the pelvis: {:?}", core.bounds());
         let ll = out.model.parts.iter().find(|p| p.name == "Left_Leg").unwrap();
         assert!(ll.bounds().0[1] < 1.0 && ll.bounds().1[2] > 10.0, "foot on the leg: {:?}", ll.bounds());
         // Silurian-style hip: the leg's top is a curve rising well above the crotch (64 mm) round the
@@ -2270,7 +2442,7 @@ mod tests {
     #[test]
     fn every_card_builds_a_ghost_and_a_verified_cut() {
         let m = test_figure();
-        let s1 = stage1(&m, None).unwrap();
+        let s1 = stage1(&m, &[]).unwrap();
         for c in CARDS {
             let g = build_ghost(c, 4.5, &Clear::default(), 1.0, (1.1, 0.4));
             assert!(!g.male.is_empty(), "{} ghost has hardware", c.id);
@@ -2300,7 +2472,7 @@ mod tests {
     #[cfg(feature = "manifold")]
     #[test]
     fn segments_cut_then_jointed_between_them() {
-        let s1 = stage1(&test_figure(), None).unwrap();
+        let s1 = stage1(&test_figure(), &[]).unwrap();
         // the left arm alone, as its own window holds it
         let mut model = Model { name: "Left Arm".into(), parts: s1.model.parts.iter().filter(|p| s1.assign.get(&p.name) == Some(&Asm::LeftArm)).cloned().collect() };
         let mut assign: HashMap<String, Asm> = model.parts.iter().map(|p| (p.name.clone(), Asm::LeftArm)).collect();
@@ -2336,7 +2508,7 @@ mod tests {
     #[cfg(feature = "manifold")]
     #[test]
     fn integrated_shoulder_ball_is_on_the_arm_and_its_socket_in_both_torso_halves() {
-        let s1 = stage1(&test_figure(), None).unwrap();
+        let s1 = stage1(&test_figure(), &[]).unwrap();
         // the torso split front / back first, so the socket has to reach both halves
         let (model, more, _) = clamshell(&s1.model, &s1.assign).unwrap();
         let mut assign = s1.assign.clone();
@@ -2363,7 +2535,7 @@ mod tests {
     #[cfg(feature = "manifold")]
     #[test]
     fn silurian_hip_scales_and_a_tilted_cut_takes_a_joint() {
-        let s1 = stage1(&test_figure(), None).unwrap();
+        let s1 = stage1(&test_figure(), &[]).unwrap();
         let c = card("lib_hip_hub").unwrap();
         assert!(c.default && c.lib.is_some(), "the hip is the library's Silurian design");
         let (pivot, axis, r) = auto_place(&s1.model, &s1.assign, &s1.seams, Asm::LeftLeg, Spot::Hip).unwrap();
@@ -2405,7 +2577,7 @@ mod tests {
     #[cfg(feature = "manifold")]
     #[test]
     fn a_joint_turned_by_the_gizmo_still_builds_watertight() {
-        let s1 = stage1(&test_figure(), None).unwrap();
+        let s1 = stage1(&test_figure(), &[]).unwrap();
         for id in ["lib_elbow_block", "elbow_single"] {
             let c = card(id).unwrap();
             let (pivot, axis, r) = auto_place(&s1.model, &s1.assign, &s1.seams, Asm::LeftArm, Spot::Elbow).unwrap();
@@ -2427,7 +2599,7 @@ mod tests {
     #[cfg(feature = "manifold")]
     #[test]
     fn a_smaller_insert_pin_keeps_the_joint_and_a_steep_cut_angle_is_cut() {
-        let s1 = stage1(&test_figure(), None).unwrap();
+        let s1 = stage1(&test_figure(), &[]).unwrap();
         let (pivot, axis, r) = auto_place(&s1.model, &s1.assign, &s1.seams, Asm::LeftArm, Spot::Elbow).unwrap();
         let build = |id: &'static str, pin: f32| {
             let job = JointJob { asm: Asm::LeftArm, card: id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { pin_d: pin, ..Clear::default() }, cap: (1.1, 0.4), chin_y: 200.0, pair: None, scale: 1.0, orient: crate::gizmo3d::IDENTITY };
@@ -2469,7 +2641,7 @@ mod tests {
     #[test]
     fn a_cut_that_misses_is_refused_not_reported() {
         let m = test_figure();
-        let s1 = stage1(&m, None).unwrap();
+        let s1 = stage1(&m, &[]).unwrap();
         let job = JointJob { asm: Asm::LeftArm, card: "elbow_single", pivot: [80.0, 80.0, 0.0], axis: [0.0, -1.0, 0.0], rot: [0.0; 3], r: 4.0, clear: Clear::default(), cap: (1.1, 0.4), chin_y: 120.0, pair: None, scale: 1.0, orient: crate::gizmo3d::IDENTITY };
         assert!(apply_joint(&s1.model, &s1.assign, &job).is_err());
     }

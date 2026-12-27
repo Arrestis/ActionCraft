@@ -260,6 +260,55 @@ pub fn run_cut_check(path: &Path, tick: Option<Vec<String>>, png: Option<&Path>)
     Ok(lines)
 }
 
+/// Step 2 (Split Body Parts) on a file, without a window: scan for the shoulder and hip spots, split
+/// into the five body parts and list them (and an exploded front picture with `png`).
+#[cfg(feature = "manifold")]
+pub fn run_split_check(path: &Path, png: Option<&Path>) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    let mut model = crate::formats::load_any(path)?;
+    model.normalize_height(140.0);
+    let st = PrintSettings::resin();
+    let input = crate::scan_ui::ScanInput {
+        model: std::sync::Arc::new(model.clone()),
+        prior: Vec::new(),
+        outfit: Default::default(),
+        pose: anatomy::PoseMode::Auto,
+        canon_blend: true,
+        canon: crate::canon::CanonPreset::ClassicalAdult,
+        torso: Default::default(),
+        min_wall: st.min_wall,
+        clearance: st.swivel,
+        arch: Default::default(),
+        restraint: Default::default(),
+    };
+    let scan = crate::scan_ui::compute_scan(&input).map(|s| s.fresh).unwrap_or_default();
+    let guides: Vec<anatomy::Suggestion> = scan.into_iter().filter(|s| matches!(s.region, anatomy::Region::Shoulder | anatomy::Region::Hip) && s.side != 0).collect();
+    lines.push(format!("guides: {}", guides.iter().map(|s| format!("{} @ ({:.1}, {:.1}, {:.1})", s.name(), s.point[0], s.point[1], s.point[2])).collect::<Vec<_>>().join("; ")));
+    let t = std::time::Instant::now();
+    let out = crate::limbs::stage1(&model, &guides)?;
+    lines.push(format!("split: {} pieces in {:.1} s ({})", out.model.parts.len(), t.elapsed().as_secs_f32(), out.note));
+    for p in &out.model.parts {
+        let (a, b) = p.bounds();
+        lines.push(format!("  {:<16} {:>8} tris  x {:6.1}..{:6.1}  y {:6.1}..{:6.1}  z {:6.1}..{:6.1}", p.name, p.tris.len(), a[0], b[0], a[1], b[1], a[2], b[2]));
+    }
+    if let Some(png) = png {
+        let (lo, hi) = out.model.bounds();
+        let c = scale(add(lo, hi), 0.5);
+        let mut ex = out.model.clone();
+        for p in ex.parts.iter_mut() {
+            let (a, b) = p.bounds();
+            let off = scale(sub(scale(add(a, b), 0.5), c), 0.6);
+            for v in p.positions.iter_mut() {
+                *v = add(*v, off);
+            }
+        }
+        let (img, _) = anatomy::render_front(&ex, 1100);
+        img.save(png).map_err(|e| e.to_string())?;
+        lines.push(format!("picture: {}", png.display()));
+    }
+    Ok(lines)
+}
+
 /// Load a file and run the pipeline.
 #[cfg(feature = "manifold")]
 pub fn run_file(path: &Path, out: Option<&Path>) -> Result<E2eReport, String> {

@@ -15,6 +15,15 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
 
+### What's new in 0.32.0 — whole arms, whole legs, clean hips
+- **Arms come off whole, with their hands and no leg.**
+  - On a one-piece figure, **2. Split Body Parts** no longer lets the shoulder cut run on down into the thigh.
+  - Below the armpit it finds the empty gap between the hanging arm and the body (thigh, waist and chest), height by height, and frees the arm there.
+  - A hand that only just touches its wrist still goes with the arm. Feet that splay out stay with the legs.
+- **The torso keeps its chest sides.** Only the shoulder above the real armpit goes with the arm.
+- **No bits of leg left in the hips.** The curved Silurian hip cut is now wide enough for the whole thigh and starts at the leg's inner face, so the pelvis keeps only the crotch between the legs.
+- New check without a window: `--test-split <model> [--png out.png]` runs step 2 on a file and lists the five parts.
+
 ### What's new in 0.31.0 — Silurian curved hips in the auto split
 - **The hips are found and cut the Silurian way.**
   - On a one-piece figure, **2. Split Body Parts** finds the crotch (the lowest point where the mid-line still crosses the body) and each **hip joint centre**. The centre's height is held inside the canon's hip-ball band of 48–53 %, and its side position comes from the cross-section of the leg next to the mid-line (an arm hanging alongside is ignored).

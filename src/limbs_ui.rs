@@ -544,14 +544,11 @@ impl App {
             self.warn("Load or generate a figure first (step 1).");
             return;
         };
-        let sh = |side: i8| self.suggestions.iter().find(|s| s.region == crate::anatomy::Region::Shoulder && s.side == side).map(|s| (s.point, normalize(s.normal)));
-        let shoulders = match (sh(1), sh(-1)) {
-            (Some(l), Some(r)) if model.parts.len() == 1 => Some([l, r]),
-            _ => None,
-        };
+        // the scan's shoulder and hip spots guide the cut (the canon's are used where there are none)
+        let guides: Vec<crate::anatomy::Suggestion> = self.suggestions.iter().filter(|s| matches!(s.region, crate::anatomy::Region::Shoulder | crate::anatomy::Region::Hip) && s.side != 0).cloned().collect();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(limbs::stage1(&model, shoulders));
+            let _ = tx.send(limbs::stage1(&model, &guides));
         });
         self.limbs.split_job = Some((rx, Instant::now()));
         self.info("✂ Splitting the figure into body parts (in the background)…");

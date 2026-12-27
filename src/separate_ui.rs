@@ -217,7 +217,7 @@ pub enum ExactKind {
     UserPlane,
     /// Silurian-style hip: the leg comes off along a curve round the hip joint (a sphere from the
     /// crotch up and round the hip) plus everything below the crotch on its side
-    CurvedHip { side: f32, cx: f32, crotch: f32, hip: V3, radius: f32, lo: V3, hi: V3 },
+    CurvedHip { side: f32, cx: f32, crotch: f32, fit: crate::limbs::HipFit, lo: V3, hi: V3 },
 }
 
 /// The older straight briefs-line hip wedge instead of the curved Silurian hip (a setting on the Cut
@@ -477,10 +477,10 @@ fn plan_exact_cut(s: &Suggestion, approved: &[Suggestion], part: &Part, h: f32, 
             Some((_, _)) if s.region == Region::Hip && !LEGACY_HIP_WEDGE.load(std::sync::atomic::Ordering::Relaxed) => {
                 let (lo, hi) = part.bounds();
                 let crotch = crate::limbs::crotch_y(part, cx, lo, h);
-                let (hip, radius) = crate::limbs::hip_centre(part, s.side as f32, cx, crotch, lo, h);
-                plane.point = hip;
+                let fit = crate::limbs::hip_centre(part, s.side as f32, cx, crotch, lo, h);
+                plane.point = fit.centre;
                 plane.normal = [0.0, -1.0, 0.0];
-                Ok((plane, ExactKind::CurvedHip { side: s.side as f32, cx, crotch, hip, radius, lo, hi }))
+                Ok((plane, ExactKind::CurvedHip { side: s.side as f32, cx, crotch, fit, lo, hi }))
             }
             Some((p, ring)) if s.region == Region::Hip => {
                 let side = s.side as f32;
@@ -880,7 +880,7 @@ pub fn separate_model_exact(model: &Model, planes: &[(CutPlane, ExactKind)]) -> 
             #[cfg(not(feature = "manifold"))]
             ExactKind::UserPlane => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true),
             #[cfg(feature = "manifold")]
-            ExactKind::CurvedHip { side, cx, crotch, hip, radius, lo, hi } => crate::app::curved_hip_into(&mut m, ti, *side, *cx, *crotch, *hip, *radius, *lo, *hi),
+            ExactKind::CurvedHip { side, cx, crotch, fit, lo, hi } => crate::app::curved_hip_into(&mut m, ti, *side, *cx, *crotch, *fit, *lo, *hi),
             #[cfg(not(feature = "manifold"))]
             ExactKind::CurvedHip { .. } => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true),
         };

@@ -116,6 +116,17 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    // --test-split <model> [--png out.png]: step 2 (Split Body Parts) without a window
+    #[cfg(feature = "manifold")]
+    if let Some(k) = args.iter().position(|a| a == "--test-split") {
+        let file = args.get(k + 1).cloned().unwrap_or_default();
+        let png = args.iter().position(|a| a == "--png").and_then(|j| args.get(j + 1)).cloned();
+        match e2e::run_split_check(std::path::Path::new(&file), png.as_deref().map(std::path::Path::new)) {
+            Ok(lines) => lines.iter().for_each(|l| println!("{l}")),
+            Err(e) => println!("split check failed: {e}"),
+        }
+        return Ok(());
+    }
     // --ingest-joints <folder> [--out <file>]: add JointCraft joint profiles to the knowledge base
     if let Some(k) = args.iter().position(|a| a == "--ingest-joints") {
         let Some(dir) = args.get(k + 1) else {

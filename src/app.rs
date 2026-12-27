@@ -1787,9 +1787,10 @@ pub fn plane_take_into(model: &mut Model, ti: usize, pt: V3, n: V3) -> Option<us
 /// off with a rounded top round the hip joint, booked like the other cuts.
 #[cfg(feature = "manifold")]
 #[allow(clippy::too_many_arguments)]
-pub fn curved_hip_into(model: &mut Model, ti: usize, side: f32, cx: f32, crotch: f32, hip: V3, radius: f32, lo: V3, hi: V3) -> Option<usize> {
+pub fn curved_hip_into(model: &mut Model, ti: usize, side: f32, cx: f32, crotch: f32, fit: crate::limbs::HipFit, lo: V3, hi: V3) -> Option<usize> {
+    let hip = fit.centre;
     let part = model.parts[ti].clone();
-    let (mut body, mut child) = crate::limbs::curved_hip_cut(&part, side, cx, crotch, hip, radius, lo, hi)?;
+    let (mut body, mut child) = crate::limbs::curved_hip_cut(&part, side, cx, crotch, fit, lo, hi)?;
     let base_name = part.name.clone();
     body.name = base_name.clone();
     body.color = part.color;
