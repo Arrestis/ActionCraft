@@ -215,7 +215,14 @@ pub enum ExactKind {
     Shapes { boxes: Vec<BoxSpec>, cyls: Vec<crate::engine::boolean::CylSpec> },
     /// a cut plane placed or turned by hand: cut exactly along it, the limb side comes off
     UserPlane,
+    /// Silurian-style hip: the leg comes off along a curve round the hip joint (a sphere from the
+    /// crotch up and round the hip) plus everything below the crotch on its side
+    CurvedHip { side: f32, cx: f32, crotch: f32, hip: V3, radius: f32, lo: V3, hi: V3 },
 }
+
+/// The older straight briefs-line hip wedge instead of the curved Silurian hip (a setting on the Cut
+/// page).
+pub static LEGACY_HIP_WEDGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn compute_cut_approved(original: &Model, approved: Vec<Suggestion>, _canon_preset: CanonPreset, _torso_mode: TorsoSplit) -> AutoCutResult {
     if approved.is_empty() {
@@ -464,6 +471,17 @@ fn plan_exact_cut(s: &Suggestion, approved: &[Suggestion], part: &Part, h: f32, 
             }
             // leg opening: an angled slice from the crotch up and out to the hip (the briefs line), plus
             // the whole leg below the crotch; the hip region stays with the torso
+            // Silurian-style hip (the default): a curved cut round the hip joint, so the thigh gets a
+            // rounded top in a matching pocket and the hip joint has room at its centre
+            #[cfg(feature = "manifold")]
+            Some((_, _)) if s.region == Region::Hip && !LEGACY_HIP_WEDGE.load(std::sync::atomic::Ordering::Relaxed) => {
+                let (lo, hi) = part.bounds();
+                let crotch = crate::limbs::crotch_y(part, cx, lo, h);
+                let (hip, radius) = crate::limbs::hip_centre(part, s.side as f32, cx, crotch, lo, h);
+                plane.point = hip;
+                plane.normal = [0.0, -1.0, 0.0];
+                Ok((plane, ExactKind::CurvedHip { side: s.side as f32, cx, crotch, hip, radius, lo, hi }))
+            }
             Some((p, ring)) if s.region == Region::Hip => {
                 let side = s.side as f32;
                 let crotch = ring.iter().copied().min_by(|a, b| (a[0] * side).partial_cmp(&(b[0] * side)).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(p);
@@ -861,12 +879,18 @@ pub fn separate_model_exact(model: &Model, planes: &[(CutPlane, ExactKind)]) -> 
             ExactKind::UserPlane => crate::app::plane_take_into(&mut m, ti, c.point, n).or_else(|| crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true)),
             #[cfg(not(feature = "manifold"))]
             ExactKind::UserPlane => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true),
+            #[cfg(feature = "manifold")]
+            ExactKind::CurvedHip { side, cx, crotch, hip, radius, lo, hi } => crate::app::curved_hip_into(&mut m, ti, *side, *cx, *crotch, *hip, *radius, *lo, *hi),
+            #[cfg(not(feature = "manifold"))]
+            ExactKind::CurvedHip { .. } => crate::app::cut_into_mode(&mut m, ti, c.point, n, c.reach, true),
         };
         // a limb cut must take only the limb: never across the body's centre line, never most of it
+        // (a curved hip's own rounded cut face adds triangles, so only the centre line counts there)
+        let curved = matches!(kind, ExactKind::CurvedHip { .. });
         let bad = |m: &Model, ci: usize| {
             let (a, b) = m.parts[ci].bounds();
             let _ = before_tris;
-            (a[0] < cx - 1.0 && b[0] > cx + 1.0) || m.parts[ci].tris.len() as f32 > 0.4 * total_tris as f32
+            (a[0] < cx - 1.0 && b[0] > cx + 1.0) || (!curved && m.parts[ci].tris.len() as f32 > 0.4 * total_tris as f32)
         };
         // a limb that touches the body (a hand resting on the hip) makes a flat cut take body with it:
         // retry with a box that follows just this limb from the pin to its end
@@ -1584,7 +1608,11 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
                     NECK_WITH_HEAD.store(neck, std::sync::atomic::Ordering::Relaxed);
                 }
                 ui.horizontal_wrapped(|ui| self.pin_snap_ui(ui));
-                ui.label(RichText::new("Only the ticked spots are cut — nothing is added. Shoulders come off down the side of the chest (the shoulder ball goes with the arm); legs come off along the briefs line.").size(11.0).color(Color32::from_gray(170)));
+                let mut curved = !LEGACY_HIP_WEDGE.load(std::sync::atomic::Ordering::Relaxed);
+                if ui.checkbox(&mut curved, "Silurian curved hips (the leg comes off with a rounded top round the hip joint)").on_hover_text("On (default): each leg is cut along a curve from the crotch up and round the hip, so the thigh has a rounded top in a matching pocket and the hip joint sits at its centre. Off: the older straight briefs-line cut.").changed() {
+                    LEGACY_HIP_WEDGE.store(!curved, std::sync::atomic::Ordering::Relaxed);
+                }
+                ui.label(RichText::new("Only the ticked spots are cut — nothing is added. Shoulders come off down the side of the chest (the shoulder ball goes with the arm); legs come off with a Silurian curved hip round the hip joint.").size(11.0).color(Color32::from_gray(170)));
             });
         if cut {
             self.cut_approved_now();
@@ -2360,6 +2388,30 @@ Keeps: {}", l.surface, l.keeps)).unwrap_or_default());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The red CUT button's hip, left alone: the Silurian curved hip — the thigh's top rises round
+    /// the hip joint, well above the crotch, and stays on its own side.
+    #[cfg(feature = "manifold")]
+    #[test]
+    fn red_cut_makes_a_curved_silurian_hip() {
+        let mut fig = test_figure();
+        let mut one = Part::new("Figure", [200, 180, 160]);
+        for p in &fig.parts {
+            one.append(p);
+        }
+        fig.parts = vec![one];
+        let mut hip = Suggestion::new(Region::Hip, 1, [7.0, 70.0, 0.0], [0.0, -1.0, 0.0], 8.0, "test");
+        hip.enabled = true;
+        let r = compute_cut_approved(&fig, vec![hip], CanonPreset::ClassicalAdult, TorsoSplit::Locked);
+        let AutoCutResult::Done(out) = r else { panic!("the cut didn't happen") };
+        let thigh = out.model.parts.iter().find(|q| q.name.contains("Thigh")).unwrap_or_else(|| panic!("no thigh: {:?}", out.model.parts.iter().map(|q| &q.name).collect::<Vec<_>>()));
+        let (lo, hi) = thigh.bounds();
+        assert!(hi[1] > 72.0 && lo[1] < 1.0, "rounded thigh top above the crotch, foot on: {lo:?} {hi:?}");
+        assert!(thigh.positions.iter().all(|q| q[0] > -0.5), "the other leg stays put");
+        for q in &out.model.parts {
+            assert!(Model { name: String::new(), parts: vec![q.clone()] }.manifold_report().is_watertight(), "{} watertight", q.name);
+        }
+    }
 
     /// The red CUT button with a hip cut plane turned by hand: the leg comes off along that tilted
     /// plane, not along the automatic straight / briefs-line cut.

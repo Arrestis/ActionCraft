@@ -15,6 +15,15 @@ ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone pro
 
 All downloads are on the [Releases page](https://github.com/Arrestis/ActionCraft/releases), and full details are [below](#2-install-actioncraft). **Blender comes inside the download** (4.5 LTS, in its own `blender` folder with its GPL licence). ActionCraft runs it headless in the background ([details](#running-blender-headless)); pick another Blender any time from the Blender status menu in the top bar (**Find Blender…**).
 
+### What's new in 0.31.0 — Silurian curved hips in the auto split
+- **The hips are found and cut the Silurian way.**
+  - On a one-piece figure, **2. Split Body Parts** finds the crotch (the lowest point where the mid-line still crosses the body) and each **hip joint centre**. The centre's height is held inside the canon's hip-ball band of 48–53 %, and its side position comes from the cross-section of the leg next to the mid-line (an arm hanging alongside is ignored).
+  - Each leg then comes off along a **curved cut**: a sphere around the hip joint, rising from the crotch up and around the hip, plus everything below the crotch on that side.
+  - The thigh gets a **rounded top** that sits in a matching curved pocket in the pelvis. The other leg is never touched, and both parts are watertight.
+- **Room for the leg joints.** The hip seam remembers the hip centre, so on a leg's page the **Silurian Hip** is placed right there, inside the rounded top, and builds with its Boolean and clearances.
+- **The classic Cut page's red CUT button** uses the same curved Silurian hip by default. A checkbox brings back the older straight briefs-line cut. A hip plane you set by hand is still cut exactly as you set it.
+- The older non-library joint cards are now labelled **Classic**, so the Silurian defaults stand out.
+
 ### What's new in 0.30.1 — the red CUT button follows your cut plane
 - **Fixed: an angled cut plane was ignored by the red CUT button.** The button used its own automatic rules for limbs: the briefs-line wedge for hips, the slice down the side of the chest for shoulders, and straight across the limb otherwise. So a cut plane you had moved or turned with the gizmo (the projected cut line in the view) was replaced by a straight cut.
   - Any cut plane you place, move or rotate by hand, or whose linked joint you turn, is now marked as yours.

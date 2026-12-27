@@ -2487,8 +2487,29 @@ impl App {
         match stage {
             0 => {
                 next(1);
+                if spec.ends_with("1p") {
+                    // a one-piece figure, so the split really cuts the hips
+                    self.load_one_piece_test_figure();
+                }
                 self.tab = Tab::Split;
                 self.run_split();
+            }
+            1 if self.limbs.any_windows() && spec == "leg1p" => {
+                next(70);
+                self.limbs.current = Some(asm_index(Asm::LeftLeg));
+                self.tab = Tab::Work;
+            }
+            70 => {
+                next(99);
+                self.limbs.with_win(Asm::LeftLeg, |st, w| {
+                    w.mode = Mode::Joints;
+                    st.select_default_card(w);
+                    w.gizmo.mode = crate::gizmo3d::GMode::Move;
+                });
+            }
+            1 if self.limbs.any_windows() && spec == "split1p" => {
+                next(99);
+                self.tab = Tab::Split;
             }
             1 if self.limbs.any_windows() && spec == "angle" => {
                 next(60);

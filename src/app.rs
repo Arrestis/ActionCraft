@@ -1783,6 +1783,32 @@ pub fn plane_take_into(model: &mut Model, ti: usize, pt: V3, n: V3) -> Option<us
     Some(child_i)
 }
 
+/// The curved Silurian hip cut on part `ti` (the classic Auto Cut / red CUT button): the leg comes
+/// off with a rounded top round the hip joint, booked like the other cuts.
+#[cfg(feature = "manifold")]
+#[allow(clippy::too_many_arguments)]
+pub fn curved_hip_into(model: &mut Model, ti: usize, side: f32, cx: f32, crotch: f32, hip: V3, radius: f32, lo: V3, hi: V3) -> Option<usize> {
+    let part = model.parts[ti].clone();
+    let (mut body, mut child) = crate::limbs::curved_hip_cut(&part, side, cx, crotch, hip, radius, lo, hi)?;
+    let base_name = part.name.clone();
+    body.name = base_name.clone();
+    body.color = part.color;
+    body.pivot = part.pivot;
+    body.parent = part.parent;
+    body.pose = part.pose;
+    body.visible = true;
+    let n_existing = model.parts.iter().filter(|p| p.name.starts_with(&base_name)).count();
+    child.name = format!("{base_name} {}", n_existing + 1);
+    let tint = |c: u8| c.saturating_add(30);
+    child.color = [tint(part.color[0]), tint(part.color[1]), part.color[2]];
+    child.pivot = hip;
+    child.parent = Some(ti);
+    let child_i = model.parts.len();
+    model.parts[ti] = body;
+    model.parts.push(child);
+    Some(child_i)
+}
+
 pub fn cut_into(model: &mut Model, ti: usize, pt: V3, n: V3, reach: f32) -> Option<usize> {
     cut_into_mode(model, ti, pt, n, reach, false)
 }

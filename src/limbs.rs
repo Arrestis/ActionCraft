@@ -211,21 +211,21 @@ pub const CARDS: &[Card] = &[
     Card { id: "lib_hip_hub", spot: Spot::Hip, title: "Silurian Hip — Collared Disc-and-Peg", badge: "Silurian", summary: "Library Silurian hip: collared peg swivels in the pelvis, its disc is pinned in a side clevis in the thigh", fam: Fam::SwivelHinge, default: true, host_child: false, radial: 0.10, lib: Some(crate::anatomy::Region::Hip) },
     Card { id: "lib_knee_block", spot: Spot::Knee, title: "Silurian 3-Stage Knee Block", badge: "Silurian", summary: "Library: separate block, two pins, folds past 140°", fam: Fam::Knee3, default: true, host_child: true, radial: 0.10, lib: Some(crate::anatomy::Region::Knee) },
     Card { id: "lib_ankle_peg", spot: Spot::Ankle, title: "Silurian Flanged Ankle Peg", badge: "Silurian", summary: "Library: flanged swivel peg between shin and foot", fam: Fam::Swivel { collar: false }, default: true, host_child: true, radial: 0.10, lib: Some(crate::anatomy::Region::Ankle) },
-    Card { id: "neck_collar", spot: Spot::Neck, title: "Trapped Collar Swivel", badge: "Default", summary: "Collared neck peg on the head, socket in the collar: turns 360°", fam: Fam::Swivel { collar: true }, default: false, host_child: true, radial: 0.15, lib: None },
+    Card { id: "neck_collar", spot: Spot::Neck, title: "Trapped Collar Swivel", badge: "Classic", summary: "Collared neck peg on the head, socket in the collar: turns 360°", fam: Fam::Swivel { collar: true }, default: false, host_child: true, radial: 0.15, lib: None },
     Card { id: "neck_ball", spot: Spot::Neck, title: "Internal Ball-and-Socket", badge: "Ball-Slot", summary: "Ball on the neck stem, captured inside the collar", fam: Fam::Ball { slot: false, mini: false }, default: false, host_child: true, radial: 0.15, lib: None },
-    Card { id: "waist_swivel", spot: Spot::Waist, title: "Collared Waist Swivel + Pelvis T-Bar", badge: "Default", summary: "Collared swivel peg from the pelvis up into the torso", fam: Fam::Swivel { collar: true }, default: false, host_child: true, radial: 0.15, lib: None },
+    Card { id: "waist_swivel", spot: Spot::Waist, title: "Collared Waist Swivel + Pelvis T-Bar", badge: "Classic", summary: "Collared swivel peg from the pelvis up into the torso", fam: Fam::Swivel { collar: true }, default: false, host_child: true, radial: 0.15, lib: None },
     Card { id: "sh_slotted_ball", spot: Spot::Shoulder, title: "Silurian Integrated Shoulder Ball", badge: "Silurian", summary: "Slotted ball + centre pin fused onto the arm; its socket is cut into the torso", fam: Fam::Ball { slot: true, mini: false }, default: true, host_child: true, radial: 0.15, lib: None },
     Card { id: "sh_disc_hub", spot: Spot::Shoulder, title: "Standalone Disc-and-Peg Hub", badge: "Silurian", summary: "Separate hub: swivel peg in the torso, pinned disc in the arm", fam: Fam::SwivelHinge, default: false, host_child: false, radial: 0.10, lib: None },
     Card { id: "sh_double_peg", spot: Spot::Shoulder, title: "Double-Peg Ball Joint", badge: "Ball-Slot", summary: "Separate peg-and-ball: peg in the torso, ball in the arm", fam: Fam::DoubleBall, default: false, host_child: false, radial: 0.15, lib: None },
-    Card { id: "bicep_swivel", spot: Spot::Bicep, title: "Cut Swivel Peg", badge: "Default", summary: "Cut Swivel Peg with a snap rib: the arm twists 360°", fam: Fam::Swivel { collar: false }, default: false, host_child: false, radial: 0.10, lib: None },
+    Card { id: "bicep_swivel", spot: Spot::Bicep, title: "Cut Swivel Peg", badge: "Classic", summary: "Cut Swivel Peg with a snap rib: the arm twists 360°", fam: Fam::Swivel { collar: false }, default: false, host_child: false, radial: 0.10, lib: None },
     Card { id: "elbow_silurian", spot: Spot::Elbow, title: "Silurian-Style Swivel-Hinge", badge: "Silurian", summary: "Clevis in the upper arm; pinned disc + swivel peg the forearm seats on", fam: Fam::SwivelHinge, default: false, host_child: true, radial: 0.10, lib: None },
-    Card { id: "elbow_single", spot: Spot::Elbow, title: "Basic Single-Hinge Elbow", badge: "Default", summary: "Forearm tongue in a U-clevis, one 1.5 mm pin", fam: Fam::Hinge, default: false, host_child: true, radial: 0.10, lib: None },
-    Card { id: "wrist_swivel", spot: Spot::Wrist, title: "Cut Swivel", badge: "Default", summary: "Cut Swivel Peg on the hand into the forearm", fam: Fam::Swivel { collar: false }, default: false, host_child: true, radial: 0.10, lib: None },
+    Card { id: "elbow_single", spot: Spot::Elbow, title: "Basic Single-Hinge Elbow", badge: "Classic", summary: "Forearm tongue in a U-clevis, one 1.5 mm pin", fam: Fam::Hinge, default: false, host_child: true, radial: 0.10, lib: None },
+    Card { id: "wrist_swivel", spot: Spot::Wrist, title: "Cut Swivel", badge: "Classic", summary: "Cut Swivel Peg on the hand into the forearm", fam: Fam::Swivel { collar: false }, default: false, host_child: true, radial: 0.10, lib: None },
     Card { id: "wrist_ball", spot: Spot::Wrist, title: "Mini Ball Joint", badge: "Ball-Slot", summary: "Small ball on the hand, captured in the forearm", fam: Fam::Ball { slot: false, mini: true }, default: false, host_child: true, radial: 0.15, lib: None },
     Card { id: "wrist_hinge_swivel", spot: Spot::Wrist, title: "Hinge-and-Swivel Wrist", badge: "Silurian", summary: "Swivel peg in the hand + pinned clevis in the forearm", fam: Fam::SwivelHinge, default: false, host_child: true, radial: 0.10, lib: None },
-    Card { id: "hip_clevis", spot: Spot::Hip, title: "Side-Slotted Thigh Clevis + Collared Hip Peg", badge: "Default", summary: "Hip peg swivels in the pelvis; its disc is pinned in the thigh slot", fam: Fam::SwivelHinge, default: false, host_child: false, radial: 0.10, lib: None },
-    Card { id: "knee_3stage", spot: Spot::Knee, title: "3-Stage Knee Block", badge: "Silurian", summary: "Separate knee block, two pins (optional pin caps)", fam: Fam::Knee3, default: true, host_child: true, radial: 0.10, lib: None },
-    Card { id: "ankle_swivel", spot: Spot::Ankle, title: "Cut Swivel", badge: "Default", summary: "Cut Swivel Peg on the foot into the shin", fam: Fam::Swivel { collar: false }, default: false, host_child: true, radial: 0.10, lib: None },
+    Card { id: "hip_clevis", spot: Spot::Hip, title: "Side-Slotted Thigh Clevis + Collared Hip Peg", badge: "Classic", summary: "Hip peg swivels in the pelvis; its disc is pinned in the thigh slot", fam: Fam::SwivelHinge, default: false, host_child: false, radial: 0.10, lib: None },
+    Card { id: "knee_3stage", spot: Spot::Knee, title: "3-Stage Knee Block", badge: "Silurian", summary: "Separate knee block, two pins (optional pin caps)", fam: Fam::Knee3, default: false, host_child: true, radial: 0.10, lib: None },
+    Card { id: "ankle_swivel", spot: Spot::Ankle, title: "Cut Swivel", badge: "Classic", summary: "Cut Swivel Peg on the foot into the shin", fam: Fam::Swivel { collar: false }, default: false, host_child: true, radial: 0.10, lib: None },
     Card { id: "ankle_pivot", spot: Spot::Ankle, title: "Ankle Pivot", badge: "Hinge", summary: "Foot tongue pinned in a shin clevis: toes up and down", fam: Fam::Hinge, default: false, host_child: true, radial: 0.10, lib: None },
 ];
 
@@ -999,6 +999,9 @@ pub struct Seam {
     pub asm: Asm,
     pub point: V3,
     pub normal: V3,
+    /// a curved (Silurian-style) hip seam: `point` is the hip joint centre inside the thigh's rounded
+    /// top, where the hip joint goes
+    pub curved: bool,
 }
 
 pub struct Stage1Out {
@@ -1236,7 +1239,7 @@ fn split_take(body: &M, p: V3, n: V3, near: V3) -> Option<(M, M)> {
 /// The crotch height of a one-piece figure: the lowest point where the mid-line plane x = cx still
 /// crosses the body (between the legs nothing does).
 #[cfg_attr(not(feature = "manifold"), allow(dead_code))]
-fn crotch_y(body: &Part, cx: f32, lo: V3, h: f32) -> f32 {
+pub fn crotch_y(body: &Part, cx: f32, lo: V3, h: f32) -> f32 {
     let mut pts = Vec::new();
     for t in &body.tris {
         let v = [body.positions[t[0] as usize], body.positions[t[1] as usize], body.positions[t[2] as usize]];
@@ -1256,6 +1259,71 @@ fn crotch_y(body: &Part, cx: f32, lo: V3, h: f32) -> f32 {
     } else {
         y
     }
+}
+
+/// The hip joint centre on one side of a one-piece figure, and the radius of the curved hip cut
+/// round it. The leg's middle comes from its cross-section a little below the crotch; the height
+/// sits a little above the crotch, held inside the canon's hip-ball band (48–53 % of the height);
+/// the radius reaches from the centre down to the crotch.
+pub fn hip_centre(body: &Part, side: f32, cx: f32, crotch: f32, lo: V3, h: f32) -> (V3, f32) {
+    let probe_y = crotch - 0.04 * h;
+    let mut pts = Vec::new();
+    plane_points(body, [cx + side * 0.05 * h, probe_y, (lo[2] + body.bounds().1[2]) * 0.5], [0.0, 1.0, 0.0], 0.5 * h, &mut pts);
+    // only the leg next to the mid-line (an arm hanging alongside the thigh is further out)
+    let side_pts: Vec<V3> = pts.into_iter().filter(|q| (q[0] - cx) * side > 0.003 * h).collect();
+    let inner = side_pts.iter().map(|q| (q[0] - cx) * side).fold(f32::MAX, f32::min);
+    let mine: Vec<V3> = side_pts.into_iter().filter(|q| (q[0] - cx) * side <= inner + 0.11 * h).collect();
+    let (x, z) = if mine.len() >= 6 {
+        let (mut x0, mut x1, mut z0, mut z1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for q in &mine {
+            x0 = x0.min(q[0]);
+            x1 = x1.max(q[0]);
+            z0 = z0.min(q[2]);
+            z1 = z1.max(q[2]);
+        }
+        ((x0 + x1) * 0.5, (z0 + z1) * 0.5)
+    } else {
+        (cx + side * 0.046 * h, (lo[2] + body.bounds().1[2]) * 0.5)
+    };
+    let y = (crotch + 0.045 * h).clamp(lo[1] + 0.48 * h, lo[1] + 0.53 * h);
+    let centre = [x, y, z];
+    let radius = length(sub(centre, [cx, crotch, z])).clamp(0.045 * h, 0.07 * h);
+    (centre, radius)
+}
+
+/// Cut one leg off along the curved hip: the cutter is a sphere round the hip joint (only on the
+/// leg's own side of the mid-line) joined to everything below the crotch on that side. The piece
+/// nearest `near` (with whatever touches it on that side) is the leg. Returns (rest, leg).
+#[cfg(feature = "manifold")]
+#[allow(clippy::too_many_arguments)]
+fn curved_hip_take(body: &M, side: f32, cx: f32, crotch: f32, hip: V3, radius: f32, lo: V3, hi: V3, near: V3) -> Option<(M, M)> {
+    let big = 2.0 * (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]).max(10.0);
+    let gap = 0.002 * (hi[1] - lo[1]);
+    // the leg's side of the mid-line
+    let x0 = cx + side * gap;
+    let half = if side > 0.0 { cube_c([big, big * 2.0, big * 2.0], [x0 + big * 0.5, crotch, hip[2]]) } else { cube_c([big, big * 2.0, big * 2.0], [x0 - big * 0.5, crotch, hip[2]]) };
+    let ball = M::sphere(radius as f64, ((radius * 6.0) as i32).clamp(32, 64)).translate(hip[0] as f64, hip[1] as f64, hip[2] as f64).intersection(&half);
+    let below = cube_c([big, (crotch - lo[1]) + 10.0, big * 2.0], [x0 + side * big * 0.5, (crotch + lo[1] - 10.0) * 0.5, hip[2]]);
+    let cutter = ball.union(&below);
+    let (inside, outside) = body.split(&cutter);
+    if inside.is_empty() {
+        return None;
+    }
+    let mut pieces = inside.decompose();
+    let best = nearest_piece(&pieces, near)?;
+    let first = pieces.remove(best);
+    // only pieces on the leg's own side may join it
+    let (mine, others): (Vec<M>, Vec<M>) = pieces.into_iter().partition(|p| {
+        let (pos, _) = mesh_of(p);
+        let c = pos.iter().fold(0.0f32, |a, q| a + q[0]) / pos.len().max(1) as f32;
+        (c - cx) * side > 0.0
+    });
+    let (leg, left_over) = gather_touching(first, mine);
+    let mut rest = vec![outside];
+    rest.extend(left_over);
+    rest.extend(others);
+    let rest = M::batch_union(&rest);
+    (!rest.is_empty() && !leg.is_empty()).then_some((rest, leg))
 }
 
 /// Stage 1. A figure already cut into named parts is grouped (and each limb's parts joined into one
@@ -1318,7 +1386,7 @@ pub fn stage1(model: &Model, shoulders: Option<[(V3, V3); 2]>) -> Result<Stage1O
             let normal = if a.is_arm() { normalize([a.side(), -0.18, 0.0]) } else { normalize(sub(c, pivot)) };
             piece.pivot = pivot;
             piece.parent = Some(0);
-            seams.push(Seam { asm: a, point: pivot, normal });
+            seams.push(Seam { asm: a, point: pivot, normal, curved: false });
             assign.insert(piece.name.clone(), a);
             out.parts.push(piece);
         }
@@ -1362,22 +1430,23 @@ pub fn stage1(model: &Model, shoulders: Option<[(V3, V3); 2]>) -> Result<Stage1O
             let near = add(p, scale(n, 3.0 * s));
             let (rest, arm) = split_take(&body, p, n, near).ok_or_else(|| format!("the {} shoulder cut missed the figure", a.label()))?;
             body = rest;
-            seams.push(Seam { asm: a, point: p, normal: n });
+            seams.push(Seam { asm: a, point: p, normal: n, curved: false });
             limbs.push((a, arm));
         }
         let bp = part_of(&body, body_part, "body");
-        let cy = crotch_y(&bp, mid_x, lo, h) - 0.6 * s;
+        let crotch = crotch_y(&bp, mid_x, lo, h);
         for a in [Asm::LeftLeg, Asm::RightLeg] {
-            // the leg's middle just below the crotch
-            let band: Vec<V3> = bp.positions.iter().copied().filter(|q| (q[1] - cy).abs() < 4.0 * s && (q[0] - mid_x) * a.side() > 0.5 * s).collect();
-            let lx = if band.is_empty() { mid_x + a.side() * 6.5 * s } else { band.iter().map(|q| q[0]).sum::<f32>() / band.len() as f32 };
-            let p = [lx, cy, cz];
-            let n = [0.0, -1.0, 0.0];
-            let near = [lx, cy - 3.0 * s, cz];
-            let (rest, leg) = split_take(&body, p, n, near).ok_or_else(|| format!("the {} hip cut missed the figure", a.label()))?;
+            // Silurian-style hips: find the hip joint centre, then the leg comes off along a curve —
+            // a sphere round the hip joint rising from the crotch up and round the hip — plus all of
+            // the leg below the crotch. The thigh gets a rounded top that sits in a matching curved
+            // pocket in the pelvis, with room for the hip joint at the centre.
+            let (hip, radius) = hip_centre(&bp, a.side(), mid_x, crotch, lo, h);
+            let near = [hip[0], crotch - 0.03 * h, hip[2]];
+            let (rest, leg) = curved_hip_take(&body, a.side(), mid_x, crotch, hip, radius, lo, hi, near).ok_or_else(|| format!("the {} hip cut missed the figure", a.label()))?;
             body = rest;
-            seams.push(Seam { asm: a, point: p, normal: n });
+            seams.push(Seam { asm: a, point: hip, normal: [0.0, -1.0, 0.0], curved: true });
             limbs.push((a, leg));
+            notes.push(format!("{}: curved hip cut round the hip joint at {:.1} mm height, radius {:.1} mm", a.label(), hip[1] - lo[1], radius));
         }
         let mut core = part_of(&body, body_part, Asm::Core.piece());
         core.parent = None;
@@ -1812,6 +1881,16 @@ fn shape_changed_vol(a: f64, b: f64) -> bool {
     (a - b).abs() > (1e-3f64).max(a.abs() * 1e-7)
 }
 
+/// The curved Silurian hip cut on one part (see `curved_hip_take`): (body, leg), both closed.
+#[cfg(feature = "manifold")]
+#[allow(clippy::too_many_arguments)]
+pub fn curved_hip_cut(part: &Part, side: f32, cx: f32, crotch: f32, hip: V3, radius: f32, lo: V3, hi: V3) -> Option<(Part, Part)> {
+    let solid = merged(&solid_of(part)?);
+    let near = [hip[0], crotch - 0.03 * (hi[1] - lo[1]), hip[2]];
+    let (rest, leg) = curved_hip_take(&solid, side, cx, crotch, hip, radius, lo, hi, near)?;
+    Some((part_of(&rest, part, &part.name), part_of(&leg, part, &part.name)))
+}
+
 /// Cut `part` exactly along the plane through `p` facing `n`: the piece on the `n` side nearest
 /// `p` (with whatever touches it) comes off; everything else stays. Both closed. (body, piece)
 #[cfg(feature = "manifold")]
@@ -1998,6 +2077,11 @@ pub fn auto_place(model: &Model, assign: &HashMap<String, Asm>, seams: &[Seam], 
         // the joint goes where the limb actually meets the core (an integrated ball must stick out
         // of the arm into the body), when the core's pieces are known
         let core = asm_parts(model, assign, Asm::Core).into_iter().filter(|p| !is_head(&p.name)).collect::<Vec<_>>();
+        // a curved (Silurian) hip: the joint sits at the hip centre inside the thigh's rounded top
+        if s.curved {
+            let r = section(&parts, add(s.point, scale(s.normal, 1.0)), s.normal, 25.0).map(|x| x.1).unwrap_or(4.0);
+            return Some((s.point, s.normal, r));
+        }
         let at = if core.is_empty() { s.point } else { contact_point(&parts, &core, s.point).unwrap_or(s.point) };
         let inside = add(at, scale(s.normal, 0.8));
         let r = section(&parts, inside, s.normal, 25.0).map(|x| x.1).unwrap_or(4.0);
@@ -2151,6 +2235,35 @@ mod tests {
         assert!(la.bounds().0[1] < 56.0, "hand on the arm: {:?}", la.bounds());
         let ll = out.model.parts.iter().find(|p| p.name == "Left_Leg").unwrap();
         assert!(ll.bounds().0[1] < 1.0 && ll.bounds().1[2] > 10.0, "foot on the leg: {:?}", ll.bounds());
+        // Silurian-style hip: the leg's top is a curve rising well above the crotch (64 mm) round the
+        // hip joint, which sits inside it, and the seam is the curved one
+        assert!(ll.bounds().1[1] > 72.0, "rounded thigh top above the crotch: {:?}", ll.bounds());
+        let seam = out.seams.iter().find(|s| s.asm == Asm::LeftLeg).unwrap();
+        assert!(seam.curved && point_in(ll, seam.point), "the hip joint centre is inside the thigh's rounded top: {:?}", seam.point);
+        // nothing of the other leg came with it
+        assert!(ll.positions.iter().all(|q| q[0] > -0.5), "left leg stays left of the mid-line");
+        // and the library's Silurian hip builds there
+        let c = card("lib_hip_hub").unwrap();
+        let (pivot, axis, r) = auto_place(&out.model, &out.assign, &out.seams, Asm::LeftLeg, Spot::Hip).unwrap();
+        assert!(length(sub(pivot, seam.point)) < 1e-3);
+        let job = JointJob { asm: Asm::LeftLeg, card: c.id, pivot, axis, rot: [0.0; 3], r: joint_r(r, 1.0), clear: Clear { radial: c.radial, ..Clear::default() }, cap: (1.1, 0.4), chin_y: 200.0, pair: None, scale: 1.0, orient: crate::gizmo3d::IDENTITY };
+        let j = apply_joint(&out.model, &out.assign, &job).unwrap_or_else(|e| panic!("Silurian hip on the curved seam: {e}"));
+        for p in &j.model.parts {
+            assert!(wt(p), "{} watertight", p.name);
+        }
+    }
+
+    fn point_in(p: &Part, q: V3) -> bool {
+        // count crossings along a slightly skewed ray (never exactly along a row of mesh vertices)
+        let q = add(q, [0.0, 0.0131, 0.0173]);
+        let mut n = 0;
+        for t in &p.tris {
+            let v = [p.positions[t[0] as usize], p.positions[t[1] as usize], p.positions[t[2] as usize]];
+            if ray_tri(q, normalize([1.0, 0.0123, 0.0071]), &v).is_some() {
+                n += 1;
+            }
+        }
+        n % 2 == 1
     }
 
     #[cfg(feature = "manifold")]
