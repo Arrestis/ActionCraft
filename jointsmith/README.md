@@ -1,4 +1,4 @@
-# JointSmith 1.3
+# JointSmith 1.4
 
 Turns one static sculpt (STL or OBJ) into a posable 5.5 inch (140 mm) figure. A fresh companion to ActionCraft: no Blender and nothing to install.
 
@@ -17,11 +17,11 @@ Pick any joint in the list to see its picture, change its type and read its clea
 | Where | Types |
 | --- | --- |
 | Neck, waist | Captive swivel, captive ball, rod swivel |
-| Shoulders | Disc and peg, captive ball, captive swivel |
+| Shoulders | Disc and peg, ball and socket, captive swivel |
 | Biceps, thighs | Captive swivel, rod swivel |
 | Elbows, knees | Rod hinge, captive swivel |
 | Wrists | Rod swivel, captive swivel, rocker hinge, captive ball |
-| Hips | Barbell ball (swings and spreads), T-crotch axle |
+| Hips | Barbell ball, ball and socket (a separate stud for each leg), T-crotch axle |
 | Boot tops | Captive swivel, rocker hinge, captive ball, rod swivel |
 
 Any joint can also be switched off.

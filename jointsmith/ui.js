@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { VERTS, TRIS } from './sample.js';
 import { V, rotAbout, matMul, MATERIALS, plannedGap } from './engine.js';
-import { TYPES, KINDS, JOINT_IDS, kindOf, jointName } from './types.js';
+import { typeInfo, KINDS, JOINT_IDS, kindOf, jointName } from './types.js';
 import { PICTURES } from './pictures.js';
 import { LIBRARY, learn, readPartFile } from './library.js';
 import { zip, stl, readMesh } from './files.js';
@@ -156,17 +156,18 @@ function showJoints() {
   $('joints').replaceChildren(...ids.flatMap(id => {
     const k = KINDS[kindOf(id)], group = both(id), openNow = group.includes(picked), row = el('button', null, 'jr'), res = built?.byId?.[id];
     row.id = 'row-' + id; if (group.length > 1) row.dataset.pair = group[1]; row.setAttribute('aria-expanded', openNow);
-    row.append(el('span', group.length > 1 ? k.name + 's' : jointName(id)), el('span', TYPES[types[id]].name + (res && !built.stale ? res.ok ? (res.state === 'ok' ? '' : ', ' + { binds: 'may bind', tight: 'stiff', loose: 'some wobble' }[res.state]) : types[id] === 'none' ? '' : ', not built' : '')));
+    row.append(el('span', group.length > 1 ? k.name + 's' : jointName(id)), el('span', typeInfo(id, types[id]).name + (res && !built.stale ? res.ok ? (res.state === 'ok' ? '' : ', ' + { binds: 'may bind', tight: 'stiff', loose: 'some wobble' }[res.state]) : types[id] === 'none' ? '' : ', not built' : '')));
     row.onclick = () => pick(openNow ? null : id);
     return openNow ? [row, card(group.includes(picked) ? picked : id, group)] : [row];
   }));
 }
+const picture = (id, t) => PICTURES[`${kindOf(id)}-${t}`] || PICTURES[t];
 function card(id, group) {
-  const c = el('div', null, 'jc'), k = KINDS[kindOf(id)], t = types[id], T = TYPES[t], res = !built?.stale && built?.byId?.[id], keepAt = $('panel').scrollTop;
-  if (PICTURES[t]) { const i = el('img'); i.src = PICTURES[t]; i.width = 720; i.height = 440; i.alt = `${T.name}: in use on the left, taken apart on the right`; c.append(i); }
+  const c = el('div', null, 'jc'), k = KINDS[kindOf(id)], t = types[id], T = typeInfo(id, t), res = !built?.stale && built?.byId?.[id], keepAt = $('panel').scrollTop;
+  if (picture(id, t)) { const i = el('img'); i.src = picture(id, t); i.width = 720; i.height = 440; i.alt = `${T.name}: in use on the left, taken apart on the right`; c.append(i); }
   const lead = el('p'); lead.append(el('strong', `${T.name}. ${T.does}. `), T.how); c.append(lead);
   const grid = el('div', null, 'types'); grid.setAttribute('role', 'group'); grid.setAttribute('aria-label', 'Joint type');
-  for (const n of k.types) { const b = el('button'); b.id = `type-${id}-${n}`; b.setAttribute('aria-pressed', n === t); if (PICTURES[n]) { const i = el('img'); i.src = PICTURES[n]; i.alt = ''; b.append(i); } b.append(TYPES[n].name, el('small', TYPES[n].does)); b.onclick = () => { for (const g of both(id)) { types[g] = n; delete was[g]; } remember(); stale(); showJoints(); $('panel').scrollTop = keepAt; document.getElementById(b.id)?.focus({ preventScroll: true }); draw(); }; grid.append(b); }
+  for (const n of k.types) { const b = el('button'); b.id = `type-${id}-${n}`; b.setAttribute('aria-pressed', n === t); if (picture(id, n)) { const i = el('img'); i.src = picture(id, n); i.alt = ''; b.append(i); } b.append(typeInfo(id, n).name, el('small', typeInfo(id, n).does)); b.onclick = () => { for (const g of both(id)) { types[g] = n; delete was[g]; } remember(); stale(); showJoints(); $('panel').scrollTop = keepAt; document.getElementById(b.id)?.focus({ preventScroll: true }); draw(); }; grid.append(b); }
   c.append(grid);
   if (t !== 'none') {
     const acc = +$('accuracy').value, auto = plannedGap(t, $('material').value, acc), now = gaps[id] || auto, l = el('label', null, 'f'), i = el('input'); i.type = 'number'; i.id = 'gap-' + id; i.min = .03; i.max = 1; i.step = .01; i.value = now.toFixed(2);
@@ -194,7 +195,7 @@ function lookAt(id) {
   const near = new Set([n.id, n.parent, ...built.nodes.filter(x => x.name === n.name).flatMap(x => [x.id, x.parent])]), p = n.dofs[0].p;
   const kid = built.meshes.find(m => m.name === n.id), out = V.norm(kind(id) === 'hip' ? [id.endsWith('L') ? 1 : -1, 0, -.35] : V.sub(kid.c, p));
   // pull the joint apart along the limb, with the collar halves opened to the sides
-  const push = (name, node, c, k) => { const far = k * 42; if (name === n.id) return V.mul(out, far); const part = !built.hardware.some(h => h.name === name); if (part) return /link/.test(name) ? V.mul(out, far * .45) : [0, 0, 0]; if (/collar/.test(name)) { const r = V.sub(c, p), side = V.norm(V.sub(r, V.mul(out, V.dot(r, out)))); return V.add(V.mul(out, far * .5), V.mul(side, far * .28)); } if (/^Hip/.test(name)) return [0, 0, 0]; return /stud/.test(name) ? V.mul(out, far * .25) : V.mul(out, far * .5); };
+  const push = (name, node, c, k) => { const far = k * 42; if (name === n.id) return V.mul(out, far); const part = !built.hardware.some(h => h.name === name); if (part) return /link/.test(name) ? V.mul(out, far * .45) : [0, 0, 0]; if (/collar/.test(name)) { const r = V.sub(c, p), side = V.norm(V.sub(r, V.mul(out, V.dot(r, out)))); return V.add(V.mul(out, far * .5), V.mul(side, far * .28)); } if (/^Hip (barbell|axle)$/.test(name)) return [0, 0, 0]; return /stud/.test(name) ? V.mul(out, far * .25) : V.mul(out, far * .5); };
   closeUp = { id, p, push, shows: (name, node) => name.startsWith(jointName(id) + ' ') || near.has(node) && !built.hardware.some(h => h.name === name) || kindOf(id) === 'hip' && /^Hip (barbell|axle)$/.test(name) };
   $('explode').value = 45; view = 'free'; orbit.enableRotate = true; const q = V.add(p, V.mul(out, 8)); orbit.target.set(...q); cam.position.set(p[0] + 160 * (p[0] < -1 ? -1 : 1), p[1] - 240, p[2] + 110); cam.zoom = height / 74; cam.updateProjectionMatrix(); orbit.update(); hint(`${jointName(id)}, pulled apart. Drag to look around.`); apply();
 }
@@ -205,7 +206,7 @@ function back() { if (!source) return; job('Going back', async () => { const p =
 $('back').onclick = back;
 $('build').onclick = () => job('Cutting the joints', async () => { const at = picked, close = closeUp; showBuild(await ask('build', { points, cfg: config() }), fileName); if (at) { pick(at); if (close) lookAt(at); } });
 $('test').onclick = () => job('Making the test arm', async () => showBuild(await ask('test', { cfg: config() }), 'test-arm'));
-$('testhip').onclick = () => job('Making the test hip', async () => showBuild(await ask('testhip', { type: types.hipL === 'tbar' ? 'tbar' : 'barbell', cfg: config() }), 'test-hip'));
+$('testhip').onclick = () => job('Making the test hip', async () => showBuild(await ask('testhip', { type: { tbar: 'tbar', ball: 'hip-ball' }[types.hipL] || 'barbell', cfg: config() }), 'test-hip'));
 function showBuild(b, name) {
   clear(); closeUp = null; built = b; b.file = name; b.byId = Object.fromEntries(b.joints.map(j => [j.id, j])); pose = {}; b.meshes = [];
   b.parts.forEach((p, i) => add(p, p.name.startsWith('Shoulder link') ? mats.hw : i % 2 ? mats.b : mats.a)); b.hardware.forEach(h => add(h, h.metal ? mats.metal : mats.hw));
@@ -244,6 +245,7 @@ function steps(b) {
   if (b.joints.some(j => j.ok && (j.key === 'collar' || j.key === 'disc'))) l.push('Captive swivels: clip the two collar halves around the thin neck of the peg, behind its wide end. Push peg and collar into the socket together, then glue only the outside of the collar. Keep glue off the peg, so it can turn.');
   if (b.parts.some(p => p.name === 'Torso back')) l.push('Torso: lay the shoulder links, neck peg and waist peg in the back half, then close the front half over them. Check that everything turns, then glue only the flat edges. Keep glue away from the pegs. Fit the arms afterwards.');
   else if (b.parts.some(p => /link/.test(p.name))) l.push('Shoulders: fit the link and its collar to the torso first. Then slide the arm over the flat end and push the rod in from the back.');
+  if (b.hardware.some(h => /^Hip .* stud$/.test(h.name))) l.push('Hips: glue the wide end of each ball stud into its pocket in the crotch and let it set. Clip the collar halves round the stem, push the ball into its thigh, then glue only the outside of the collar. Do one leg at a time. If a ball is floppy, a thin coat of clear varnish on it tightens the hold.');
   if (b.hardware.some(h => h.name === 'Hip barbell')) l.push('Hips: slide the barbell through the crotch and glue its middle there. Clip the collar halves round each stem, behind the ball. Push each ball into its thigh and glue only the outside of the collar. If a ball is floppy, a thin coat of clear varnish on it tightens the hold.');
   if (b.hardware.some(h => h.name === 'Hip axle')) l.push('Hips: slide the axle through the crotch and glue it there. Fit the collar halves on each end, then glue the collars into the thighs.');
   if (b.joints.some(j => j.ok && j.key === 'ball')) l.push('Captive balls: clip the collar halves round the stem, push the ball into its seat, then glue only the outside of the collar.');

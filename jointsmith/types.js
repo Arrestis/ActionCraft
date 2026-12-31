@@ -17,11 +17,17 @@ export const KINDS = {
   elbow: { name: 'Elbow', pair: true, types: ['hinge', 'collar', 'none'] },
   wrist: { name: 'Wrist', pair: true, types: ['rodpin', 'collar', 'rocker', 'ball', 'none'] },
   waist: { name: 'Waist', types: ['collar', 'ball', 'rodpin', 'none'] },
-  hip: { name: 'Hip', pair: true, together: true, types: ['barbell', 'tbar', 'none'] },
+  hip: { name: 'Hip', pair: true, together: true, types: ['barbell', 'ball', 'tbar', 'none'] },
   thigh: { name: 'Thigh', pair: true, types: ['collar', 'rodpin', 'none'] },
   knee: { name: 'Knee', pair: true, types: ['hinge', 'collar', 'none'] },
   ankle: { name: 'Boot top', pair: true, types: ['collar', 'rocker', 'ball', 'rodpin', 'none'] },
 };
+/** Some types look and read differently at the shoulder and hip. */
+const SPECIAL = {
+  'shoulder-ball': { name: 'Ball and socket', does: 'Swings and lifts', how: 'A ball stud is glued into the chest. The ball swivels in a socket inside the arm, held by a split collar.' },
+  'hip-ball': { name: 'Ball and socket', does: 'Swings and spreads', how: 'Each leg has its own ball stud, glued into the body like the shoulder ball. The ball swivels in a socket inside the thigh, held by a split collar.' },
+};
+export const typeInfo = (id, type) => SPECIAL[`${kindOf(id)}-${type}`] || TYPES[type];
 export const JOINT_IDS = Object.entries(KINDS).flatMap(([k, v]) => v.pair ? [k + 'L', k + 'R'] : [k]);
 export const kindOf = id => KINDS[id] ? id : id.slice(0, -1);
 export const jointName = id => { const k = KINDS[kindOf(id)]; return k.name + (k.pair ? (id.endsWith('L') ? ' left' : ' right') : ''); };

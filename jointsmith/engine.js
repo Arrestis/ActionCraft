@@ -1,7 +1,7 @@
 // JointSmith engine: turns one static sculpt into posable parts.
 // Millimetres, Z up, the figure faces -Y, its left hand is on +X. Needs the Manifold geometry kernel.
 
-import { KINDS, TYPES, kindOf } from './types.js';
+import { KINDS, typeInfo, kindOf } from './types.js';
 
 export const V = {
   add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
@@ -457,7 +457,7 @@ export function makeEngine(wasm) {
       const { fits, reach, ...rest } = o, main = fits.find(f => !f.grips) || fits[0], play = reach ? Math.round(10 * Math.atan(2 * main.gap / reach) / RAD) / 10 : 0;
       const worst = fits.find(f => !f.grips && f.state === 'binds') || fits.find(f => !f.grips && f.state === 'tight'), hand = cfg.gaps?.[id] > 0, loose = play > 8;
       const advice = worst ? `${worst.name}: ${worst.state === 'binds' ? 'may bind' : 'could be stiff'}. Use a gap of at least ${(acc + 0.03).toFixed(2)} mm.` : loose ? (hand ? 'It will move, but expect some wobble. Try a smaller gap.' : 'It will move, but expect some wobble at this printer accuracy.') : 'Should move freely.';
-      joints.push({ id, key: type, type: TYPES[type].name, label: jointLabel(id), ok: true, accuracy: acc, byHand: hand, fits, play, advice, state: worst ? worst.state : loose ? 'loose' : 'ok', ...rest });
+      joints.push({ id, key: type, type: typeInfo(id, type).name, label: jointLabel(id), ok: true, accuracy: acc, byHand: hand, fits, play, advice, state: worst ? worst.state : loose ? 'loose' : 'ok', ...rest });
     };
     const node = (id, parent, dofs, name) => nodes.push({ id, parent, dofs, name });
     const attempt = (label, fn, id) => { say?.(label); const mark = { h: hardware.length, r: rods.length, n: nodes.length, w: warn.length }; const keep = { ...parts }; try { fn(); return true; } catch (e) { hardware.length = mark.h; rods.length = mark.r; nodes.length = mark.n; for (const k in parts) delete parts[k]; Object.assign(parts, keep); for (const i of [].concat(id || [])) joints.push({ id: i, key: typeOf(i), label: jointLabel(i), type: 'skipped', ok: false, note: String(e.message || e) }); if (!id) joints.push({ label, type: 'skipped', ok: false, note: String(e.message || e) }); return false; } };
@@ -587,14 +587,18 @@ export function makeEngine(wasm) {
       addJoint(id, 'ball', { size: `ball ${r1(2 * b)} mm`, wall: r1(R - t.OR), fits: [fitOf('Ball in its seat', g)] });
     }
 
-    /** Hips on a barbell: a bar through the crotch with a ball at the centre of each thigh top. */
+    /** Ball hips, with a ball at the centre of each thigh top: on one bar through the crotch, or on a separate stud for each leg. */
     function barbellHips() {
-      setGap('hipL', 'barbell'); const P = parts[trunk], a = G.hipL, b0 = G.hipR, C = V.lerp(a, b0, 0.5), half = 2.2, sx = Math.abs(a[0] - b0[0]) / 2, spread = cfg.spread;
+      const studs = typeOf('hipL') === 'ball'; setGap('hipL', studs ? 'ball' : 'barbell'); let half = 2.2; const P = parts[trunk], a = G.hipL, b0 = G.hipR, C = V.lerp(a, b0, 0.5), sx = Math.abs(a[0] - b0[0]) / 2, spread = cfg.spread;
       if (!inside(P, C)) throw new Error('the hip dots are outside the body');
       let front = 0; for (const x of [a[0], b0[0], C[0]]) for (const d of [FRONT, [0, 1, 0]]) front = Math.max(front, exit(P, [x, C[1], C[2]], d, 40));
       const top = trunk === 'Pelvis' ? parts[trunk].boundingBox().max[2] - C[2] - 1.6 : 99, R = Math.min(front / Math.cos(cfg.kick / 2 * RAD) + 0.1, 14, top);
       const S = [1, -1].map(q => [C[0] + q * sx, C[1], C[2]]), room = Math.min(...S.flatMap(o => [FRONT, [0, 1, 0]].map(d => exit(P, o, d, 40)))), b = ballSize(Math.min(room, R));
-      const T0 = S.map((o, i) => ballTools(b, [i ? 1 : -1, 0, 0], o, spread)), L = sx - half; if (L < T0[0].lc + 0.3) throw new Error('the hips are too close together for a ball. Move the hip dots outwards, or use the T-crotch axle');
+      const T0 = S.map((o, i) => ballTools(b, [i ? 1 : -1, 0, 0], o, spread));
+      // separate studs get a wider crotch, so each one has a deep pocket to be glued into
+      if (studs) half = Math.min(3.6, sx - T0[0].lc - 0.4);
+      const L = sx - half; if (studs && half < 2.4) throw new Error('the hips are too close together for separate studs. Move the hip dots outwards, or use the barbell ball');
+      if (L < T0[0].lc + 0.3) throw new Error('the hips are too close together for a ball. Move the hip dots outwards, or use the T-crotch axle');
       if (R < b + 3) throw new Error('not enough height between the waist and hips. Raise the waist or lower the hips');
       const B = 200, X = (cs, w, x) => ext2(cs, FRONT, UP, [x, C[1], C[2]], w), low = below(cfg.kick / 2, 14), high = T(below(cfg.kick / 2, 14, true).translate([0, g / 2])), ang = T0[0].tilt * RAD;
       const shapes = S.map((o, i) => { const q = i ? -1 : 1, ball = z => T(T(Manifold.sphere(R + z, 128)).translate(o));
@@ -606,14 +610,19 @@ export function makeEngine(wasm) {
       });
       // between the legs only the crotch inside both spheres stays with the body
       let body = largest(minus(P, ...shapes.map(x => x.gone)), rep0, 'Hips');
-      const bar = [rod([1, 0, 0], b, -half + 0.15, half - 0.15, C)];
+      const bar = studs ? [] : [rod([1, 0, 0], b, -half + 0.15, half - 0.15, C)], pockets = [], deep = half - 0.4;
       shapes.forEach(({ leg }, i) => { const k = i ? 'R' : 'L', nm = 'Thigh ' + word(k), t = T0[i], label = `Hip ${word(k)}`, q = i ? -1 : 1;
-        if (!inside(leg, S[i])) throw new Error('the leg is too thin at the hip'); parts[nm] = largest(minus(leg, t.seat), rep0, label); bar.push(t.ball, t.stem(sx - half + 0.5)); collars(t, label, nm, `the seat in the ${nm}`);
+        if (!inside(leg, S[i])) throw new Error('the leg is too thin at the hip'); parts[nm] = largest(minus(leg, t.seat), rep0, label); if (studs) {
+          const mouth = V.add(C, [q * half, 0, 0]);
+          hardware.push({ name: `${label} stud`, m: U(t.ball, t.stem(sx - half + 0.5), rod([-q, 0, 0], b, 0.15, deep - 0.05, mouth)), node: trunk, block: true, glue: `the pocket on the ${word(k)} of the crotch` });
+          pockets.push(rod([-q, 0, 0], b + 0.08, -1, deep, mouth));
+        } else bar.push(t.ball, t.stem(sx - half + 0.5));
+        collars(t, label, nm, `the seat in the ${nm}`);
         node(nm, trunk, [{ id: nm + '.kick', name: 'Swing forward', p: S[i], axis: [-1, 0, 0], min: -28, max: cfg.kick }, { id: nm + '.spread', name: 'Spread sideways', p: S[i], axis: [0, -q, 0], min: 0, max: t.tilt }], label);
-        addJoint('hip' + k, 'barbell', { size: `ball ${r1(2 * b)} mm`, wall: r1(room - t.OR), fits: [fitOf('Ball in its seat', g), fitOf('Between leg and body', g)] });
+        addJoint('hip' + k, studs ? 'ball' : 'barbell', { size: `ball ${r1(2 * b)} mm`, wall: r1(room - t.OR), fits: [fitOf('Ball in its seat', g), fitOf('Between leg and body', g)] });
       });
-      parts[trunk] = minus(body, rod([1, 0, 0], b + 0.08, -half - 1, half + 1, C));
-      hardware.push({ name: 'Hip barbell', m: U(...bar), node: trunk, block: true, glue: 'the hole through the crotch' });
+      parts[trunk] = minus(body, ...(studs ? pockets : [rod([1, 0, 0], b + 0.08, -half - 1, half + 1, C)]));
+      if (!studs) hardware.push({ name: 'Hip barbell', m: U(...bar), node: trunk, block: true, glue: 'the hole through the crotch' });
     }
 
     // ---- shoulders
@@ -703,7 +712,7 @@ export function makeEngine(wasm) {
     // ---- hips: both legs on one hidden axle through a crotch piece
     let hips = false;
     const hipType = typeOf('hipL');
-    if (hipType === 'barbell') hips = attempt('Hips', barbellHips, ['hipL', 'hipR']);
+    if (hipType === 'barbell' || hipType === 'ball') hips = attempt('Hips', barbellHips, ['hipL', 'hipR']);
     if (hipType === 'tbar') hips = attempt('Hips', () => {
       setGap('hipL', 'collar');
       const P = parts[trunk], a = G.hipL, b = G.hipR, C = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], half = 2.5;
@@ -838,8 +847,8 @@ export function makeEngine(wasm) {
   /** One joint of each type on a plain stand-in, used to draw its picture. */
   function demo(type, cfg = {}) {
     const hull = l => T(Manifold.hull(l.map(([p, r]) => T(T(Manifold.sphere(r, 64)).translate(p))))), on = {}; for (const k in DEFAULTS.on) on[k] = false;
-    if (type === 'disc') { const S = [15, 0, 30], E = [18, 0, 6]; on.shoulder = true; const m = Manifold.union([hull([[[-3, 0, 12], 7], [[4, 0, 12], 7], [[-3, 0, 29], 7], [[5, 0, 29], 7]]), hull([[S, 6], [E, 4.8]])]); pool = []; return build(m, { neck: [0, 0, 60], waist: [0, 0, 0], shoulderL: S, elbowL: E, wristL: [20, 0, -10] }, { ...cfg, on, sides: ['L'] }); }
-    if (type === 'barbell' || type === 'tbar') { on.hip = true; const leg = q => hull([[[q * 7, 0, 22], 6.6], [[q * 7.6, 0, 0], 5.6]]), m = Manifold.union([hull([[[-6, 0, 38], 7], [[6, 0, 38], 7], [[-7, 0, 24], 6.8], [[7, 0, 24], 6.8]]), leg(1), leg(-1)]); pool = []; return build(m, { neck: [0, 0, 60], waist: [0, 0, 50], hipL: [7, 0, 22], hipR: [-7, 0, 22], kneeL: [7.6, 0, 0], kneeR: [-7.6, 0, 0], ankleL: [7.6, 0, -30], ankleR: [-7.6, 0, -30], shoulderL: [0, 0, 99], shoulderR: [0, 0, 99] }, { ...cfg, on, torso: 'whole', types: { hipL: type } }); }
+    if (type === 'disc' || type === 'shoulder-ball') { const S = [15, 0, 30], E = [18, 0, 6]; on.shoulder = true; const m = Manifold.union([hull([[[-3, 0, 12], 7], [[4, 0, 12], 7], [[-3, 0, 29], 7], [[5, 0, 29], 7]]), hull([[S, 6], [E, 4.8]])]); pool = []; return build(m, { neck: [0, 0, 60], waist: [0, 0, 0], shoulderL: S, elbowL: E, wristL: [20, 0, -10] }, { ...cfg, on, sides: ['L'], types: { shoulderL: type === 'disc' ? 'disc' : 'ball' } }); }
+    if (type === 'barbell' || type === 'tbar' || type === 'hip-ball') { on.hip = true; const leg = q => hull([[[q * 7, 0, 22], 6.6], [[q * 7.6, 0, 0], 5.6]]), m = Manifold.union([hull([[[-6, 0, 38], 7], [[6, 0, 38], 7], [[-7, 0, 24], 6.8], [[7, 0, 24], 6.8]]), leg(1), leg(-1)]); pool = []; return build(m, { neck: [0, 0, 60], waist: [0, 0, 50], hipL: [7, 0, 22], hipR: [-7, 0, 22], kneeL: [7.6, 0, 0], kneeR: [-7.6, 0, 0], ankleL: [7.6, 0, -30], ankleR: [-7.6, 0, -30], shoulderL: [0, 0, 99], shoulderR: [0, 0, 99] }, { ...cfg, on, torso: 'whole', types: { hipL: type === 'hip-ball' ? 'ball' : type } }); }
     const bend = type === 'hinge'; on[bend ? 'elbow' : 'wrist'] = true; const m = Manifold.union([hull([[[0, 0, -15], 5], [[0, 0, 15], 5]])]); pool = [];
     return build(m, { shoulderL: [0, 0, 20], elbowL: [0, 0, bend ? 0 : 20], wristL: [0, 0, bend ? -20 : 0], neck: [0, 0, 0], waist: [0, 0, 0] }, { on, limb: true, sides: ['L'], types: { wristL: type } });
   }
