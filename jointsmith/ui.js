@@ -6,6 +6,7 @@ import { typeInfo, KINDS, JOINT_IDS, kindOf, jointName, setBody } from './types.
 import { PICTURES } from './pictures.js';
 import { LIBRARY, learn, readPartFile } from './library.js';
 import { zip, stl, readMesh } from './files.js';
+import { buildSteps, makeGuide } from './guide.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
@@ -141,8 +142,8 @@ $('redo').onclick = () => job('Finding the joints', async () => { const r = awai
 
 // ------------------------------------------------------------------ settings, remembered in this browser
 const FIELDS = ['hipSpread', 'height', 'material', 'accuracy', 'rod', 'torso', 'torsoWall', 'elbowBend', 'kneeBend'];
-function keep() { try { localStorage.setItem('jointsmith', JSON.stringify(Object.fromEntries(FIELDS.map(f => [f, $(f).value])))); } catch { } }
-try { const s = JSON.parse(localStorage.getItem('jointsmith') || '{}'); for (const f of FIELDS) if (s[f]) $(f).value = s[f]; } catch { }
+function keep() { try { localStorage.setItem('jointsmith', JSON.stringify({ version: 17, ...Object.fromEntries(FIELDS.map(f => [f, $(f).value])) })); } catch { } }
+try { const s = JSON.parse(localStorage.getItem('jointsmith') || '{}'); if (s.version !== 17) { delete s.hipSpread; delete s.torso; } for (const f of FIELDS) if (s[f]) $(f).value = s[f]; } catch { }
 for (const f of FIELDS) $(f).addEventListener('change', () => { if (f === 'material') $('accuracy').value = MATERIALS[$('material').value].accuracy; const i = $(f); if (i.type === 'number') i.value = Math.min(+i.max, Math.max(+i.min, i.value === '' ? +i.defaultValue : +i.value)); keep(); stale(); showJoints(); });
 const showWall = () => { $('wallRow').hidden = found.kind !== 'person' || $('torso').value !== 'hollow'; }; $('torso').addEventListener('change', showWall); showWall();
 const config = () => ({ kind: found.kind, dirs: found.dirs, tailTip: found.tailTip, fits: $('useLib').checked ? learn(library) : null, material: $('material').value, accuracy: +$('accuracy').value, types: { ...types }, gaps: { ...gaps }, rod: +$('rod').value, torso: $('torso').value, torsoWall: +$('torsoWall').value, elbowBend: +$('elbowBend').value, kneeBend: +$('kneeBend').value, spread: +$('hipSpread').value });
@@ -214,8 +215,8 @@ function lookAt(id) {
   if (!n) { closeUp = null; $('explode').value = 0; look('free'); apply(); return; }
   const near = new Set([n.id, n.parent, ...built.nodes.filter(x => x.name === n.name).flatMap(x => [x.id, x.parent])]), p = n.dofs[0].p;
   const kid = built.meshes.find(m => m.name === n.id), out = V.norm(kind(id) === 'hip' || types[id] === 'swing' ? [id.endsWith('L') ? 1 : -1, 0, types[id] === 'swing' ? 0 : -.35] : V.sub(kid.c, p));
-  // pull the joint apart along the limb, with the collar halves opened to the sides
-  const push = (name, node, c, k) => { const far = k * 42; if (name === n.id) return V.mul(out, far); const part = !built.hardware.some(h => h.name === name); if (part) return /link/.test(name) ? V.mul(out, far * .45) : [0, 0, 0]; if (/collar/.test(name)) { const r = V.sub(c, p), side = V.norm(V.sub(r, V.mul(out, V.dot(r, out)))); return V.add(V.mul(out, far * .5), V.mul(side, far * .28)); } if (/^Hip (barbell|axle)$/.test(name)) return [0, 0, 0]; return /stud/.test(name) ? V.mul(out, far * .25) : V.mul(out, far * .5); };
+  // pull the joint apart along the limb, with the ring halves opened to the sides
+  const push = (name, node, c, k) => { const far = k * 42; if (name === n.id) return V.mul(out, far); const part = !built.hardware.some(h => h.name === name); if (part) return /link/.test(name) ? V.mul(out, far * .45) : [0, 0, 0]; if (/ ring /.test(name)) { const r = V.sub(c, p), side = V.norm(V.sub(r, V.mul(out, V.dot(r, out)))); return V.add(V.mul(out, far * .5), V.mul(side, far * .28)); } if (/^Hip (barbell|axle)$/.test(name)) return [0, 0, 0]; return /stud/.test(name) ? V.mul(out, far * .25) : V.mul(out, far * .5); };
   closeUp = { id, p, push, shows: (name, node) => name.startsWith(jointName(id) + ' ') || near.has(node) && !built.hardware.some(h => h.name === name) || kindOf(id) === 'hip' && /^Hip (barbell|axle)$/.test(name) };
   $('explode').value = 45; view = 'free'; orbit.enableRotate = true; const q = V.add(p, V.mul(out, 8)); orbit.target.set(...q); cam.position.set(p[0] + 160 * (p[0] < -1 ? -1 : 1), p[1] - 240, p[2] + 110); cam.zoom = height / 74; cam.updateProjectionMatrix(); orbit.update(); hint(`${jointName(id)}, pulled apart. Drag to look around.`); apply();
 }
@@ -224,10 +225,11 @@ function lookAt(id) {
 function stale() { if (built) { $('sum').textContent = 'Settings changed. Build again to update.'; built.stale = true; } }
 function back() { if (!source) return; job('Going back', async () => { const p = points, mine = [...own]; showWhole({ ...(await ask('turn', { by: [0, 0, 0], height })) }); mine.forEach(k => own.add(k)); points = p; makeDots(); showJoints(); draw(); }); }
 $('back').onclick = back;
-$('build').onclick = () => job('Cutting the joints', async () => { const at = picked, close = closeUp; showBuild(await ask('build', { points, cfg: config() }), fileName); if (at) { pick(at); if (close) lookAt(at); } });
-$('test').onclick = () => job('Making the test arm', async () => showBuild(await ask('test', { cfg: config() }), 'test-arm'));
+$('build').onclick = () => job('Cutting the joints', async () => { const at = picked, close = closeUp; const cfg = config(); showBuild(await ask('build', { points, cfg }), fileName, cfg); if (at) { pick(at); if (close) lookAt(at); } });
+$('test').onclick = () => job('Making the test arm', async () => { const cfg = config(); showBuild(await ask('test', { cfg }), 'test-arm', cfg); });
 $('testhip').onclick = () => job('Making the test hip', async () => showBuild(await ask('testhip', { type: { tbar: 'tbar', ball: 'hip-ball', barbell: 'barbell' }[types.hipL] || 'tdisc', cfg: config() }), 'test-hip'));
-function showBuild(b, name) {
+function showBuild(b, name, cfg = config()) {
+  b.cfg = cfg;
   clear(); closeUp = null; built = b; b.file = name; b.byId = Object.fromEntries(b.joints.map(j => [j.id, j])); pose = {}; b.meshes = [];
   b.parts.forEach((p, i) => add(p, / link /.test(p.name) ? mats.hw : i % 2 ? mats.b : mats.a)); b.hardware.forEach(h => add(h, h.metal ? mats.metal : mats.hw));
   function add(p, m) { const g = geo(p), o = new THREE.Mesh(g, m), c = g.boundingBox.getCenter(new THREE.Vector3()); o.matrixAutoUpdate = false; world.add(o); b.meshes.push({ o, name: p.name, node: p.node, half: p.name === 'Torso front' ? -1 : p.name === 'Torso back' ? 1 : 0, c: [c.x, c.y, c.z] }); }
@@ -241,6 +243,7 @@ function showBuild(b, name) {
   $('rods').replaceChildren(...b.rods.map(r => { const t = el('tr'); t.append(el('td', r.joint), el('td', r.mm.toFixed(1) + ' mm')); return t; }));
   $('clearNote').textContent = `Your printer can be off by ±${(b.joints.find(j => j.ok)?.accuracy ?? 0).toFixed(2)} mm, so each gap can end up that much smaller or bigger.`;
   $('clear').tBodies[0].replaceChildren(...b.joints.filter(j => j.ok).map(j => { const f = j.fits.filter(f => !f.grips).sort((a, b) => a.least - b.least)[0], t = el('tr'); t.append(el('td', j.label), el('td', f.gap.toFixed(2) + ' mm'), el('td', `${Math.max(0, f.least).toFixed(2)} to ${f.most.toFixed(2)} mm`), el('td', j.advice, j.state === 'binds' ? 'bad' : '')); ['', 'Gap each side', 'After printing', ''].forEach((l, i) => { t.cells[i].dataset.l = l; }); return t; }));
+  { let lo = 1e9, hi = -1e9; for (const m of b.meshes) { lo = Math.min(lo, m.o.geometry.boundingBox.min.z); hi = Math.max(hi, m.o.geometry.boundingBox.max.z); } b.tall = hi - lo; }
   showJoints();
   $('how').replaceChildren(...steps(b).map(t => el('li', t))); $('s4').hidden = false; $('saved').textContent = ''; $('explode').value = 0; const f = $('explode'); f.value = 0; look('free'); hint('Dark parts are printed connectors. Yellow parts are metal rod.');
   if (name === 'test-hip') { orbit.target.set(0, 0, 18); cam.position.set(120, -260, 100); cam.zoom = 2; cam.updateProjectionMatrix(); orbit.update(); }
@@ -251,6 +254,7 @@ function apply() {
   if (!built) return; const mat = {}, k = +$('explode').value / 100 * .9, mid = closeUp ? closeUp.p : built.file.startsWith('test-') ? [0, 0, 22] : [0, 0, height * .6];
   const get = n => { if (mat[n.id]) return mat[n.id]; const up = built.nodes.find(x => x.id === n.parent); let m = up ? get(up) : rotAbout([0, 0, 0], [0, 0, 1], 0); for (const d of n.dofs) if (pose[d.id]) m = matMul(m, rotAbout(d.p, d.axis, pose[d.id])); return mat[n.id] = m; };
   for (const n of built.nodes) get(n);
+  mats.b.color.setHex(k || closeUp ? grey[1] : grey[0]); // together, the figure is one colour, as it will be printed
   for (const { o, name, node, c, half } of built.meshes) { o.visible = !closeUp || closeUp.shows(name, node); const s = closeUp ? closeUp.push(name, node, c, k) : V.mul(V.sub(c, mid), k), t = rotAbout([0, 0, 0], [0, 0, 1], 0); if (closeUp) { t[12] = s[0]; t[13] = s[1]; t[14] = s[2]; } else { t[12] = s[0] * 1.2; t[13] = s[1] * 1.5 + half * k * 26; t[14] = s[2] * .6; } o.matrix.fromArray(matMul(t, mat[node] || rotAbout([0, 0, 0], [0, 0, 1], 0))); o.matrixWorldNeedsUpdate = true; }
   if (!built.file.startsWith('test-') && !closeUp) { cam.zoom = 1 / (1 + k * .55); cam.updateProjectionMatrix(); }
   draw();
@@ -262,33 +266,84 @@ $('act').onclick = () => { if (closeUp) lookAt(null); $('explode').value = 0; co
 
 function steps(b) {
   const l = ['Wash, cure and clean the parts. Test every fit dry before using glue.'];
-  if (b.joints.some(j => j.ok && (j.key === 'collar' || j.key === 'disc' || j.key === 'swing') && b.hardware.some(h => / collar /.test(h.name)))) l.push('Captive swivels: clip the two collar halves around the thin neck of the peg, behind its wide end. Push peg and collar into the socket together, then glue only the outside of the collar. Keep glue off the peg, so it can turn.');
-  if (b.parts.some(p => p.name === 'Torso back')) l.push('Torso: lay the shoulder links, neck peg and waist peg in the back half, then close the front half over them. Check that everything turns, then glue only the flat edges. Keep glue away from the pegs. Fit the arms afterwards.');
-  else if (b.parts.some(p => /Shoulder link/.test(p.name))) l.push('Shoulders: fit the link and its collar to the torso first. Then slide the arm over the flat end and push the rod in from the back.');
-  if (b.parts.some(p => /Hip link/.test(p.name))) l.push('Hips: clip the collar halves round the peg of each hip link, push one into each side of the hole through the crotch, and glue only the outside of the collars. Both pegs should spin. Then slide each thigh over its link and push the rod in from the back.');
-  if (b.hardware.some(h => /^Hip .* stud$/.test(h.name))) l.push('Hips: glue the wide end of each ball stud into its pocket in the crotch and let it set. Clip the collar halves round the stem, push the ball into its thigh, then glue only the outside of the collar. Do one leg at a time. If a ball is floppy, a thin coat of clear varnish on it tightens the hold.');
-  if (b.hardware.some(h => h.name === 'Hip barbell')) l.push('Hips: slide the barbell through the crotch and glue its middle there. Clip the collar halves round each stem, behind the ball. Push each ball into its thigh and glue only the outside of the collar. If a ball is floppy, a thin coat of clear varnish on it tightens the hold.');
-  if (b.hardware.some(h => h.name === 'Hip axle')) l.push('Hips: slide the axle through the crotch and glue it there. Fit the collar halves on each end, then glue the collars into the thighs.');
-  if (b.joints.some(j => j.ok && j.key === 'tucked')) l.push('Head: clip the two small collar halves round the peg under the neck, then push peg and halves down into the socket inside the shirt collar. Check that the head turns. Then take it out, put glue on the outside of the halves only, and push it back in.');
+  if (b.joints.some(j => j.ok && (j.key === 'collar' || j.key === 'disc' || j.key === 'swing') && b.hardware.some(h => / ring /.test(h.name)))) l.push('Captive swivels: clip the two ring halves around the thin neck of the peg, behind its wide end. Push peg and ring into the socket together, then glue only the outside of the ring. Keep glue off the peg, so it can turn.');
+  if (b.parts.some(p => p.name === 'Torso back')) l.push('Torso: lay the shoulder links, neck peg and waist peg in the back half, then close the front half over them so its pins drop into place. Check that everything turns, then glue only the flat edges and pins. Keep glue away from the pegs. Fit the arms afterwards.');
+  else if (b.parts.some(p => /Shoulder link/.test(p.name))) l.push('Shoulders: fit the link and its ring to the torso first. Then slide the arm over the flat end and push the rod in from the back.');
+  if (b.parts.some(p => /Hip link/.test(p.name))) l.push('Hips: clip the ring halves round the peg of each hip link, push one into each side of the hole through the crotch, and glue only the outside of the rings. Both pegs should spin. Then slide each thigh over its link and push the rod in from the back.');
+  if (b.hardware.some(h => /^Hip .* stud$/.test(h.name))) l.push('Hips: glue the wide end of each ball stud into its pocket in the crotch and let it set. Clip the ring halves round the stem, push the ball into its thigh, then glue only the outside of the ring. Do one leg at a time. If a ball is floppy, a thin coat of clear varnish on it tightens the hold.');
+  if (b.hardware.some(h => h.name === 'Hip barbell')) l.push('Hips: slide the barbell through the crotch and glue its middle there. Clip the ring halves round each stem, behind the ball. Push each ball into its thigh and glue only the outside of the ring. If a ball is floppy, a thin coat of clear varnish on it tightens the hold.');
+  if (b.hardware.some(h => h.name === 'Hip axle')) l.push('Hips: slide the axle through the crotch and glue it there. Fit the ring halves on each end, then glue the rings into the thighs.');
+  if (b.joints.some(j => j.ok && j.key === 'tucked') && b.hardware.some(h => /^Neck ring/.test(h.name))) l.push('Head: clip the two small ring halves round the peg under the neck, then push peg and halves down into the socket inside the shirt collar. Check that the head turns. Then take it out, put glue on the outside of the halves only, and push it back in.');
   if (b.joints.some(j => j.ok && j.key === 'swing')) l.push('Legs: fit the top of each leg to the side of the body and check that it swings before you glue anything.' + (b.hardware.some(h => /axle rod$/.test(h.name)) ? ' Where one rod goes right through the body, glue it into one leg only and press the other leg on tight, so each leg can still turn by itself.' : ''));
-  if (b.joints.some(j => j.ok && j.key === 'ball')) l.push('Captive balls: clip the collar halves round the stem, push the ball into its seat, then glue only the outside of the collar.');
+  if (b.joints.some(j => j.ok && j.key === 'ball')) l.push('Captive balls: clip the ring halves round the stem, push the ball into its seat, then glue only the outside of the ring.');
   l.push('Elbows and knees: line up the holes and push the rod in from the inner side. If it is stiff, clear the lower part with a drill bit held in your fingers.', 'Wrists and other rod swivels: glue the rod into the outer part only. The other side turns on it.', 'Resin is brittle. Mix in some flexible resin, or use a tough one, for the dark connector parts.');
   return l;
 }
 
+// ------------------------------------------------------------------ the build guide
+/** Photographs the built figure for the guide, then puts the view back as it was. */
+async function takeShots(b, steps) {
+  const keep = { pose: { ...pose }, explode: $('explode').value, view, closeUp, target: orbit.target.clone(), at: cam.position.clone(), zoom: cam.zoom, hint: $('hint').textContent, rot: orbit.enableRotate, bg: scene.background };
+  const ratio = gl.getPixelRatio(), out = { parts: new Map(), steps: [] }, v = new THREE.Vector3(), shown = () => b.meshes.filter(m => m.o.visible), C = document.createElement('canvas'), pause = () => new Promise(r => setTimeout(r));
+  const corners = m => { const q = m.o.geometry.boundingBox, l = []; for (const x of [q.min.x, q.max.x]) for (const y of [q.min.y, q.max.y]) for (const z of [q.min.z, q.max.z]) l.push(new THREE.Vector3(x, y, z).applyMatrix4(m.o.matrix)); return l; };
+  /** Frames what is visible, or a window of `half` mm round the target, and returns a JPEG. */
+  const snap = (w, h, dir, half, about) => {
+    gl.setPixelRatio(1); gl.setSize(w, h, false); const mid = about || new THREE.Vector3(), pts = half ? null : shown().flatMap(corners); if (pts) { const box = new THREE.Box3().setFromPoints(pts); box.getCenter(mid); }
+    cam.zoom = 1; cam.position.copy(mid).add(v.set(...dir).normalize().multiplyScalar(500)); cam.up.set(0, 0, 1); cam.lookAt(mid); cam.updateMatrixWorld(); let X = half * w / h, Y = half, cx = 0, cy = 0;
+    if (pts) { let a = 1e9, c = -1e9, d = 1e9, e = -1e9; for (const p of pts) { p.applyMatrix4(cam.matrixWorldInverse); a = Math.min(a, p.x); c = Math.max(c, p.x); d = Math.min(d, p.y); e = Math.max(e, p.y); } Y = Math.max((e - d) / 2, (c - a) / 2 * h / w) * 1.05; X = Y * w / h; cx = (a + c) / 2; cy = (d + e) / 2; }
+    cam.left = cx - X; cam.right = cx + X; cam.top = cy + Y; cam.bottom = cy - Y; cam.updateProjectionMatrix(); key.position.copy(cam.position).add(v.set(-60, 0, 160)); key.target.position.set(0, 0, 0); key.target.updateMatrixWorld(); world.updateMatrixWorld(true); gl.render(scene, cam);
+    C.width = w; C.height = h; const g = C.getContext('2d'); g.fillStyle = '#f6ece7'; g.fillRect(0, 0, w, h); g.drawImage(gl.domElement, 0, 0, w, h); const s = atob(C.toDataURL('image/jpeg', .86).split(',')[1]), data = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) data[i] = s.charCodeAt(i); return { w, h, data };
+  };
+  const spot = p => { v.copy(p).project(cam); return { x: (v.x + 1) / 2, y: (1 - v.y) / 2 }; }, middle = m => { const q = m.o.geometry.boundingBox.getCenter(new THREE.Vector3()); return q.applyMatrix4(m.o.matrix); };
+  /** Can the camera see any of this piece, or is it behind another? Tries a spread of its own points. */
+  const eye = new THREE.Raycaster(), clearView = m => { const g = m.o.geometry.attributes.position, list = shown().map(q => q.o); let seen = 0; for (let i = 0; i < 9; i++) { v.fromBufferAttribute(g, Math.floor(g.count * (i + .5) / 9)).applyMatrix4(m.o.matrix); eye.setFromCamera(new THREE.Vector2(...v.project(cam).toArray()), cam); if (eye.intersectObjects(list, false)[0]?.object === m.o) seen++; } return seen > 1; };
+  try {
+    closeUp = null; pose = {}; $('explode').value = 0; apply(); out.cover = snap(1100, 1180, [.5, -.85, .16]);
+    $('explode').value = 55; apply(); const apart = snap(1240, 1180, [.42, -.9, .12]); out.apart = { img: apart, tags: b.meshes.filter(m => !b.hardware.some(h => h.name === m.name)).map(m => ({ name: m.name, ...spot(middle(m)) })) }; await pause();
+    $('explode').value = 0; apply(); for (const m of b.meshes) { if (b.hardware.some(h => h.name === m.name && h.metal)) continue; for (const q of b.meshes) q.o.visible = q === m; out.parts.set(m.name, snap(300, 260, /back$/.test(m.name) ? [-.5, .85, .25] : [.5, -.85, .25])); if (out.parts.size % 8 === 0) await pause(); }
+    for (const s of steps) {
+      const n = s.id && b.nodes.filter(n => n.name === b.byId[s.id].label).at(-1), hs = b.meshes.filter(m => m.half);
+      if (!n && hs.length === 2) { closeUp = null; $('explode').value = 35; apply(); for (const m of b.meshes) m.o.visible = !!m.half; const img = snap(720, 560, [.8, -.42, .3]); out.steps.push({ img, tags: hs.map(m => ({ name: m.name, ...spot(middle(m)) })) }); continue; }
+      if (!n) { out.steps.push(null); continue; }
+      lookAt(s.id); if (!closeUp) { out.steps.push(null); continue; } apply();
+      const p = closeUp.p, kid = b.meshes.find(m => m.name === n.id), k = .45 * .9, moved = closeUp.push(kid.name, n.id, kid.c, k), away = V.norm(V.len(moved) > .1 ? moved : V.sub(kid.c, p)), at = V.add(p, V.mul(moved, .45)), up = Math.abs(away[2]) > .7, half = Math.min(Math.max(height * .15, 13), 24);
+      // look from where a rod is seen side-on, not as a dot
+      const rod = n.dofs[0].axis, dirs = up ? [[.62, -.8, .22], [-.62, -.8, .22], [.15, -.97, .2]] : [[away[0] < -.3 ? -.45 : .45, -.85, .35]], dir = b.byId[s.id].key.match(/hinge|rocker/) ? dirs.sort((x, y) => Math.abs(V.dot(V.norm(x), rod)) - Math.abs(V.dot(V.norm(y), rod)))[0] : dirs[0];
+      const img = snap(720, 560, dir, half, new THREE.Vector3(...at)), tags = [], put = (name, q) => tags.push({ name, ...spot(new THREE.Vector3(...q)) });
+      put(kid.name, V.add(V.add(p, moved), V.mul(away, half * .42))); { const top = b.nodes.find(x => x.name === n.name); const par = b.meshes.find(m => m.name === top.parent) || b.meshes.find(m => m.node === top.parent); if (par) put(par.name, V.sub(p, V.mul(away, half * .5))); }
+      for (const m of b.meshes) if (m.o.visible && m !== kid && (/ link /.test(m.name) || b.hardware.some(h => h.name === m.name && !h.metal)) && clearView(m)) tags.push({ name: m.name, ...spot(middle(m)) });
+      out.steps.push({ img, tags }); await pause();
+    }
+  } finally {
+    pose = keep.pose; closeUp = keep.closeUp; view = keep.view; $('explode').value = keep.explode; gl.setPixelRatio(ratio); size(); orbit.enableRotate = keep.rot; orbit.target.copy(keep.target); cam.position.copy(keep.at); cam.zoom = keep.zoom; cam.updateProjectionMatrix(); orbit.update(); hint(keep.hint); apply(); cam.zoom = keep.zoom; cam.updateProjectionMatrix(); draw();
+  }
+  return out;
+}
+const niceName = n => { const t = n.replace(/[-_]+/g, ' ').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
+async function guide(b) {
+  const c = b.cfg, steps = buildSteps({ ...b, nameOf: k => KINDS[k].name }), shots = await takeShots(b, steps);
+  return makeGuide({ title: niceName(b.file), height: Math.round(b.tall), material: MATERIALS[c.material].label.toLowerCase(), rod: c.rod, accuracy: c.accuracy, b, steps, shots });
+}
+
 // ------------------------------------------------------------------ save
-$('save').onclick = async () => {
-  const b = built, say = t => { $('saved').textContent = t; }, dl = await window.claude?.use?.('downloads').catch(() => null), files = [];
-  for (const p of [...b.parts, ...b.hardware.filter(h => !h.metal)]) files.push([`${b.file}/${p.name.replace(/ /g, '-')}.stl`, stl(p, p.name)]);
-  const c = config(), text = [`${b.file}: parts from JointSmith`, '', `Printing in ${MATERIALS[c.material].label.toLowerCase()}, printer accuracy ±${c.accuracy} mm, ${c.rod} mm metal rod.`, 'All files are in millimetres. Print at 100%.', '', 'RODS TO CUT', ...b.rods.map(r => `${r.joint}: ${r.mm.toFixed(1)} mm (glue ${r.glue})`), '', 'CLEARANCES (each side, and the range after printing)', ...b.joints.filter(j => j.ok).flatMap(j => [`${j.label}: ${j.type}, ${j.size}`, ...j.fits.map(f => `   ${f.name}: ${f.gap.toFixed(2)} mm (${f.least.toFixed(2)} to ${f.most.toFixed(2)})`), `   ${j.advice}`]), '', 'CONNECTORS', ...b.hardware.filter(h => !h.metal).map(h => `${h.name}: glue into ${h.glue}`), '', 'PUTTING IT TOGETHER', ...steps(b).map((s, i) => `${i + 1}. ${s}`), ''].join('\r\n');
-  files.push([`${b.file}/Assembly.txt`, new TextEncoder().encode(text)]);
-  const blob = zip(files); if (new URLSearchParams(location.search).has('selftest')) { window.lastZip = blob; }
+async function give(blob, name, done, ask) {
+  const say = t => { $('saved').textContent = t; }, dl = await window.claude?.use?.('downloads').catch(() => null);
   if (!dl && !window.claude) { // running from a file on your own computer
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = b.file + '-parts.zip'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    return say((/JointSmithApp/.test(navigator.userAgent) ? 'Choose where to save the zip.' : 'Saved to your downloads folder.') + ' Unzip it and open the STL files in your slicer.');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return say((/JointSmithApp/.test(navigator.userAgent) ? ask : 'Saved to your downloads folder.') + done);
   }
   if (!dl) return say('Saving is not available in this view. Open the page on claude.ai in a browser.');
-  try { await dl.save({ filename: b.file + '-parts.zip', data: blob }); say('Saved. Unzip it and open the STL files in your slicer.'); } catch (e) { say(e.code === 'declined' ? 'Not saved.' : 'Could not save: ' + (e.message || e.code)); }
-};
+  try { await dl.save({ filename: name, data: blob }); say('Saved.' + done); } catch (e) { say(e.code === 'declined' ? 'Not saved.' : 'Could not save: ' + (e.message || e.code)); }
+}
+$('guide').onclick = () => job('Drawing the build guide', async () => { const b = built; await give(new Blob([await guide(b)], { type: 'application/pdf' }), b.file + '-build-guide.pdf', ' Print it at 100% so the rods are the right size.', 'Choose where to save the guide.'); });
+$('save').onclick = () => job('Drawing the build guide', async () => {
+  const b = built, files = []; let pdf = null; try { pdf = await guide(b); } catch (e) { console.error('guide', e); }
+  busy('Packing the parts');
+  for (const p of [...b.parts, ...b.hardware.filter(h => !h.metal)]) files.push([`${b.file}/${p.name.replace(/ /g, '-')}.stl`, stl(p, p.name)]);
+  if (pdf) files.push([`${b.file}/Build-guide.pdf`, pdf]);
+  const c = b.cfg, text = [`${b.file}: parts from JointSmith`, '', `Printing in ${MATERIALS[c.material].label.toLowerCase()}, printer accuracy ±${c.accuracy} mm, ${c.rod} mm metal rod.`, 'All files are in millimetres. Print at 100%.', '', 'RODS TO CUT', ...b.rods.map(r => `${r.joint}: ${r.mm.toFixed(1)} mm (glue ${r.glue})`), '', 'CLEARANCES (each side, and the range after printing)', ...b.joints.filter(j => j.ok).flatMap(j => [`${j.label}: ${j.type}, ${j.size}`, ...j.fits.map(f => `   ${f.name}: ${f.gap.toFixed(2)} mm (${f.least.toFixed(2)} to ${f.most.toFixed(2)})`), `   ${j.advice}`]), '', 'CONNECTORS', ...b.hardware.filter(h => !h.metal).map(h => `${h.name}: glue into ${h.glue}`), '', 'PUTTING IT TOGETHER', ...steps(b).map((s, i) => `${i + 1}. ${s}`), ''].join('\r\n');
+  files.push([`${b.file}/Assembly.txt`, new TextEncoder().encode(text)]);
+  const blob = zip(files); if (new URLSearchParams(location.search).has('selftest')) { window.lastZip = blob; }
+  await give(blob, b.file + '-parts.zip', pdf ? ' Unzip it, start with Build-guide.pdf, and open the STL files in your slicer.' : ' Unzip it and open the STL files in your slicer. The picture guide could not be drawn, so follow Assembly.txt.', 'Choose where to save the zip.');
+});
 
 look('front'); job('Loading the sample figure', () => load(sample(), 'Sample figure'));

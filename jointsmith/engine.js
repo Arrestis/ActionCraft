@@ -45,7 +45,7 @@ export const MATERIALS = {
 export const DEFAULTS = {
   material: 'resin', gap: 0.2, rod: 1.5, shoulder: 'universal',
   on: { neck: true, waist: true, shoulder: true, bicep: true, elbow: true, wrist: true, hip: true, thigh: true, knee: true, boot: true },
-  elbowBend: 90, kneeBend: 90, raise: 55, kick: 80, spread: 20, swivelPin: 'auto', torso: 'whole', torsoWall: 0,
+  elbowBend: 90, kneeBend: 90, raise: 55, kick: 80, spread: 12, swivelPin: 'auto', torso: 'whole', torsoWall: 0,
 };
 
 /** The gap each side that suits a joint: the printer's accuracy, room to move, and a little more on bigger joints. Balls are kept closer, so they hold a pose. */
@@ -704,8 +704,8 @@ export function makeEngine(wasm) {
         const t = swivelTools(s, g, dir, p, 1.8);
         const clam = host === 'parent' && parent === 'Torso' && onSeam(p[1]);
         if (host === 'child') { kid = minus(kid, t.socket); dad = U(dad, t.peg); } else { dad = minus(dad, clam ? t.clam : t.socket); kid = U(kid, t.peg); }
-        if (!clam) t.halves.forEach((h, i) => hardware.push({ name: `${label} collar ${i + 1}`, m: h, node: host === 'child' ? child : parent, glue: `the socket in the ${host === 'child' ? child : parent}` }));
-        addJoint(id, 'collar', { wall: r1(s.wall), size: `peg ${r1(2 * s.neck)} mm`, reach: s.lc + s.lf, fits: [fitOf('Peg in its collar', g)] });
+        if (!clam) t.halves.forEach((h, i) => hardware.push({ name: `${label} ring ${i + 1}`, m: h, node: host === 'child' ? child : parent, glue: `the socket in the ${host === 'child' ? child : parent}` }));
+        addJoint(id, 'collar', { wall: r1(s.wall), size: `peg ${r1(2 * s.neck)} mm`, reach: s.lc + s.lf, fits: [fitOf('Peg in its ring', g)] });
       } else {
         const room = Math.min(roomAround(kid, V.add(p, V.mul(n, 0.2)), n, 3), roomAround(dad, V.sub(p, V.mul(n, 0.2)), V.mul(n, -1), 3));
         if (room < snug + 0.7) throw new Error(`the limb is only ${r1(2 * room)} mm thick here, too thin for a ${cfg.rod} mm rod`);
@@ -742,8 +742,12 @@ export function makeEngine(wasm) {
       const go = Math.max(10, bend - (already > 14 ? already : 0)), B = 400;
       const lowGap = T(below(go / 2, rear / 2).translate([0, -g / 2])), high = T(below(go / 2, rear / 2, true).translate([0, g / 2])), disc = circle(R), discG = circle(R + g);
       const X = (cs, w) => ext2(cs, F, Z, O, w);
-      const kidShape = U(X(T(lowGap.subtract(discG)), B), X(T(below(go / 2, rear / 2).add(disc)), thick));
-      const dadCut = U(X(T(high.subtract(disc)), B), X(T(high.add(discG)), thick + 2 * g));
+      // the tongue stops short of the skin, so from outside there is one curved seam and the elbow or kneecap stays whole; its slot opens only downwards and into the fold
+      let near = R; for (const q of [-0.5, 0, 0.5]) for (let a = -50; a <= 74; a += 6) { const d = V.add(V.mul(F, -Math.cos(a * RAD)), V.mul(Z, -Math.sin(a * RAD))), e = exit(P, V.add(O, V.mul(A, q * (thick + 2 * g))), d, 40); if (e > 0.5 && (a <= 0 || e < R + 0.3)) near = Math.min(near, a > 0 ? e * Math.cos(a * RAD) + 0.25 : e); }
+      const rt = Math.max(free + ringMin + 0.1, Math.min(R - 0.95 - g, near - 0.85 - g, 0.8 * R)), tab = z => T(circle(rt + z).add(T(poly([[-rt - z, 0], [rt + z, 0], [rt + z, -B], [-rt - z, -B]])))), fan = [];
+      for (let a = -rear - 1; a < go + 1; a += 4) fan.push(T(tab(g).rotate(a))); fan.push(T(tab(g).rotate(go + 1)));
+      const kidShape = U(X(T(lowGap.subtract(discG)), B), X(T(T(tab(0)).subtract(T(high.subtract(T(below(go / 2, rear / 2).add(discG)))))), thick));
+      const dadCut = U(X(T(high.subtract(disc)), B), X(T(CrossSection.union(fan)), thick + 2 * g));
       let kid = largest(and(P, kidShape), rep0, label), dad = largest(minus(P, dadCut), rep0, label);
       // rod from the hidden side, stopping short of the outer skin
       const sgn = inner, wi = span(P, O, A, 40), outE = sgn > 0 ? -wi.a : wi.b, inE = sgn > 0 ? wi.b : -wi.a, dir = V.mul(A, sgn);
@@ -752,6 +756,7 @@ export function makeEngine(wasm) {
       const mm = r1(inE - start - 0.5);
       rods.push({ joint: label, mm, glue: 'with one drop at the open end only' });
       hardware.push({ name: `${label} rod`, m: rod(dir, cfg.rod / 2, start + 0.05, start + mm, O), node: parent, metal: true });
+      rounds.push({ part: parent, O, axis: A, R, back: V.mul(F, -1), up: Z, wide: wide / 2 });
       parts[parent] = dad; parts[child] = kid;
       node(child, parent, [{ id: child + '.bend', name: rear ? 'Tip' : 'Bend', p: O, axis: V.cross(V.mul(Z, -1), F), min: -rear, max: go }], label);
       addJoint(id, rear ? 'rocker' : 'hinge', { wall: r1(cheek), size: `tongue ${r1(thick)} mm`, reach: thick, fits: [fitOf('Rod, turning side', free - cfg.rod / 2), fitOf('Each side of the tongue', g), fitOf('Rod, gripped side', snug - cfg.rod / 2, true)] });
@@ -766,7 +771,7 @@ export function makeEngine(wasm) {
       return { seat, halves: [1, -1].map(q => along(T(collar.trimByPlane([q, 0, 0], 0.04)), d, o)), ball: T(ball(0).translate(o)), stem: len => rod(d, n, 0, len, o), n, b, OR, lc, tilt: Math.floor(Math.atan(slope) / RAD) };
     }
     const ballSize = room => { const skin = cfg.wall - 0.3, extra = skin + (cfg.material === 'filament' ? 1.2 : 0.9) + g + 0.06, b = Math.min(3.2, room - extra); if (b < 1.9) throw new Error(`a ball needs ${(Math.ceil(20 * (1.9 + extra)) / 10).toFixed(1)} mm of thickness and there is ${(Math.floor(20 * room) / 10).toFixed(1)} mm. Try a swivel here`); return b; };
-    const collars = (t, label, node, where) => t.halves.forEach((h, i) => hardware.push({ name: `${label} collar ${i + 1}`, m: h, node, glue: where }));
+    const collars = (t, label, node, where) => t.halves.forEach((h, i) => hardware.push({ name: `${label} ring ${i + 1}`, m: h, node, glue: where }));
 
     /** Neck, waist, wrist and boot: the seam is part of a sphere round the ball, so the parts slide over each other as they tilt. */
     function ballCut({ id, parent, child, p, n, label, seed }) {
@@ -819,7 +824,7 @@ export function makeEngine(wasm) {
     function tuckedNeck() {
       setGap('neck', 'collar'); const P = parts.Torso, H = cfg.tall || solid.boundingBox().max[2], C0 = findCollar(solid, G.neck[0], H, G.neck[2]) || { x: G.neck[0], y: G.neck[1], z: G.neck[2] };
       say?.('Following the collar round the neck'); const path = collarPath(solid, C0, H); if (!path) throw new Error('no gap between a neck and a collar was found. Use a captive swivel, or drag the neck dot to the middle of the bare neck');
-      const { C, dirs, z, r, rs, far, split } = path, bare = Math.max(...r.filter((q, i) => z[i] > C.z), 0), n = dirs.length, lowZ = [...z].sort((a, b) => a - b), core = Math.min(3.9, 0.86 * Math.min(...r)), flat = Math.min(lowZ[n >> 1], C.z - 0.018 * H);
+      const { C, dirs, z, r, rs, far, split } = path, trap = shell && Math.abs(C.y - seam) < 2.2, py = trap ? seam : C.y, bare = Math.max(...r.filter((q, i) => z[i] > C.z), 0), n = dirs.length, lowZ = [...z].sort((a, b) => a - b), core = Math.min(3.9, 0.86 * Math.min(...r)), flat = Math.min(lowZ[n >> 1], C.z - 0.018 * H);
       // the space above that line, as one closed shape
       const above = (() => { const v = [], t = [], put = (x, y, q) => { v.push(x, y, q); return v.length / 3 - 1; }, rows = [];
         const c0 = put(C.x, C.y, flat); rows.push(dirs.map(d => put(C.x + d[0] * core, C.y + d[1] * core, flat))); rows.push(dirs.map((d, i) => put(C.x + d[0] * r[i], C.y + d[1] * r[i], z[i])));
@@ -831,23 +836,23 @@ export function makeEngine(wasm) {
       let kid = top, dad = minus(P, above); if (stray.length) dad = U(dad, ...stray); dad = largest(dad, rep0, 'Neck');
       if (kid.volume() < 0.01 * P.volume()) throw new Error('the head could not be lifted out of the collar');
       // give both room to turn: hair that rests on the collar is lifted clear of it, then the hidden part of the neck gets its space inside the shirt
-      say?.('Making room for the neck to turn'); const range = 25, near = T(T(Manifold.cylinder(0.3 * H, far, far, 64)).translate([C.x, C.y, C.z - 0.15 * H])), about = a => rotAbout([C.x, C.y, 0], [0, 0, 1], a);
-      const grown = (m, dz) => { const q = T(m.simplify(0.05)), s = 1 + (g + 0.04) / 5, w = T(T(T(q.translate([-C.x, -C.y, 0])).scale([s, s, 1])).translate([C.x, C.y, 0])); return U(q, w, T(q.translate([0, 0, dz])), T(w.translate([0, 0, dz]))); };
+      say?.('Making room for the neck to turn'); const range = 25, near = T(T(Manifold.cylinder(0.3 * H, far, far, 64)).translate([C.x, C.y, C.z - 0.15 * H])), about = a => rotAbout([C.x, py, 0], [0, 0, 1], a);
+      const grown = (m, dz) => { const q = T(m.simplify(0.05)), s = 1 + (g + 0.04) / 5, w = T(T(T(q.translate([-C.x, -py, 0])).scale([s, s, 1])).translate([C.x, py, 0])); return U(q, w, T(q.translate([0, 0, dz])), T(w.translate([0, 0, dz]))); };
       const spin = m => { const l = [], by = m.numTri() > 60000 ? 5 : 2.5; for (let a = -range; a <= range + 0.01; a += by) l.push(m.transform(about(a))); const u = U(...l); l.forEach(x => x.delete()); return u; };
       const inner = Math.max(...r), throat = T(T(Manifold.cylinder(2 * H, inner + 0.3, inner + 0.3, 96)).translate([C.x, C.y, 0])); // the neck itself and the jaw are never trimmed
       const collarTop = T(T(and(dad, near).trimByPlane([0, 0, 1], Math.min(...split.flat()) - 1.5)).simplify(0.03)); kid = largest(minus(kid, T(minus(spin(grown(collarTop, g)), T(throat.trimByPlane([0, 0, -1], -(C.z + 0.02 * H)))).trimByPlane([0, 1, 0], C.y - 1))), rep0, 'Neck'); kid = largest(minus(kid, grown(collarTop, g)), rep0, 'Neck');
       // higher up only the slim part of the neck counts, so the points of the collar are left as they are
       const slim = bare || Math.min(...r), stem = T(T(Manifold.cylinder(2 * H, slim + 0.1, slim + 0.1, 96)).translate([C.x, C.y, 0])), lower = U(T(and(kid, throat).trimByPlane([0, 0, -1], -(C.z + 0.02 * H))), T(and(kid, stem).trimByPlane([0, 0, -1], -(C.z + 0.05 * H)))); { const fat = grown(lower, -g), h = 0.7 * g, around = [[g, 0, 0], [-g, 0, 0], [0, g, 0], [0, -g, 0], [0, 0, -g], [h, h, 0], [-h, h, 0], [h, -h, 0], [-h, -h, 0], [h, 0, -h], [-h, 0, -h], [0, h, -h], [0, -h, -h]].map(v => T(lower.translate(v))); dad = largest(T(minus(dad, spin(fat), ...around).simplify(0.006)), rep0, 'Neck'); }
       // the peg comes down from the neck and is caught inside the torso
-      const at = [C.x, C.y, flat], DOWN = [0, 0, -1], s0 = V.add(at, [0, 0, -g - 0.25]), deep = exit(dad, s0, DOWN, 60) ?? 0, held = roomAround(kid, V.add(at, [0, 0, 0.15]), UP, 2), room = inside(dad, s0) ? roomAround(dad, s0, DOWN, 3.8) : 0;
+      const at = [C.x, py, flat], DOWN = [0, 0, -1], s0 = V.add(at, [0, 0, -g - 0.25]), deep = exit(dad, s0, DOWN, 60) ?? 0, held = roomAround(kid, V.add(at, [0, 0, 0.15]), UP, 2), room = inside(dad, s0) ? roomAround(dad, s0, DOWN, 3.8) : 0;
       // the shoulder sockets can sit close by, so the peg is made to fit between them
       const least = cfg.material === 'filament' ? 0.8 : 0.6, ring = cfg.material === 'filament' ? 1.2 : 0.9, z0 = swivelSize(Math.min(room, 7), { ...cfg, gap: g, neck: clamp(room - ring - g - least - 0.02, 1.25, Math.min(2.3, held - 0.5)) }), s = { ...z0, ok: room - z0.bore >= least, z0: z0.z0 + g, depth: z0.depth + g };
-      if (s.ok && deep > s.depth + 1 && held > s.neck + 0.4) { const t = swivelTools(s, g, DOWN, at, 1.8); dad = minus(dad, t.socket); kid = U(kid, t.peg); t.halves.forEach((h, i) => hardware.push({ name: `Neck collar ${i + 1}`, m: h, node: 'Torso', glue: 'the socket in the Torso' })); addJoint('neck', 'tucked', { wall: r1(room - s.bore), size: `peg ${r1(2 * s.neck)} mm`, reach: s.lc + s.lf, fits: [fitOf('Peg in the torso', g), fitOf('Neck in the collar', g)] }); }
+      if (s.ok && deep > s.depth + 1 && held > s.neck + 0.4) { const t = swivelTools(s, g, DOWN, at, 1.8); dad = minus(dad, trap ? t.clam : t.socket); kid = U(kid, t.peg); if (!trap) t.halves.forEach((h, i) => hardware.push({ name: `Neck ring ${i + 1}`, m: h, node: 'Torso', glue: 'the socket in the Torso' })); addJoint('neck', 'tucked', { wall: r1(room - s.bore), size: `peg ${r1(2 * s.neck)} mm`, reach: s.lc + s.lf, fits: [fitOf('Peg in the torso', g), fitOf('Neck in the collar', g)] }); }
       else { const rise = exit(kid, V.add(at, [0, 0, 0.15]), UP, 60) ?? 0, L = Math.min(5, rise - 0.8, deep - 0.8), wall = Math.min(room, held); if (wall < snug + 0.7 || L < 1.5) throw new Error('the neck is too thin for a joint'); kid = minus(kid, rod(UP, snug, -1, L, at)); dad = minus(dad, rod(UP, free, -L - 1, 2, at)); rods.push({ joint: 'Neck', mm: r1(2 * L - 0.4), glue: 'into the Head only' }); hardware.push({ name: 'Neck rod', m: rod(UP, cfg.rod / 2, -L + 0.2, L - 0.2, at), node: 'Head', metal: true }); addJoint('neck', 'tucked', { wall: r1(wall - snug), size: `rod ${cfg.rod} mm`, reach: L, fits: [fitOf('Rod, turning side', free - cfg.rod / 2), fitOf('Rod, glued side', snug - cfg.rod / 2, true)], swapped: 'There is not enough room for a captive peg, so a metal rod was used.' }); }
       parts.Torso = dad; parts.Head = kid; node('Head', 'Torso', [{ id: 'Head.turn', name: 'Turn', p: at, axis: UP, min: -range, max: range }], 'Neck');
     }
 
-    const axles = {};
+    const axles = {}, rounds = []; // the round faces that show when a joint moves
     /** An animal's leg: a round disc at the top turns against the side of the body, on a peg that points at the midline. */
     function legSwing({ id, k, trunk, child, next, foot, label, dof, back, fwd }) {
       const s = side(k), P = parts[trunk], o = G[id], other = G[id.slice(0, -1) + (k === 'L' ? 'R' : 'L')], OUT = [s, 0, 0], IN = [-s, 0, 0], mid = other ? (o[0] + other[0]) / 2 : 0;
@@ -865,13 +870,15 @@ export function makeEngine(wasm) {
       // the body gives way to the disc, and to the rest of the leg through its whole swing
       const e = 1 + (g + 0.12) / Math.max(R, 6), raw = T(T(minus(and(kid, T(T(Manifold.cube([400, 400, 400], true)).translate([o[0], o[1], foot[2] + 200]))), side3(circle(Math.max(R - 0.6, 1)))).simplify(0.12)).translate(V.mul(o, -1)));
       const fat = T(T(U(raw, T(raw.scale([1, e, e])), T(raw.scale([1, 2 - e, 2 - e])))).translate(o)); const away = [T(side3(circle(R + g)).translate(V.mul(IN, g))), T(fat.translate(V.mul(IN, g))), T(fat.translate(V.mul(OUT, g)))];
-      const arc = (back + fwd + 2) / Math.ceil((back + fwd + 2) / 4); for (let a = -back - 1; a <= fwd + 1.01; a += arc) away.push(T(T(fat.transform(rotAbout(o, [-1, 0, 0], a))).translate(V.mul(IN, g))));
-      let dad = largest(minus(P, kid, ...away), rep0, label);
+      const arc = (back + fwd + 2) / Math.ceil((back + fwd + 2) / 4); for (let a = -back - 1; a <= fwd + 1.01; a += arc) { const w = fat.transform(rotAbout(o, [-1, 0, 0], a)); away.push(w.translate(V.mul(IN, g))); w.delete(); }
+      // one at a time, letting each step go: joining all these near-copies first can use up the memory
+      let left = Manifold.difference([P, kid]); for (const m of away) { const was = left; left = Manifold.difference([was, m]); left.numTri(); was.delete(); }
+      let dad = largest(T(left), rep0, label);
       const seat = V.add(plane, V.mul(IN, g + 0.05)), deep = Math.min(exit(dad, seat, IN, 60), X0 - (other ? 0.5 : 0)), skin = exit(kid, V.add(plane, V.mul(OUT, 0.1)), OUT, 60);
       const room = roomAround(dad, seat, IN, Math.min(deep, 4)), z0 = swivelSize(Math.min(5, room, 0.8 * R), { ...cfg, gap: g }), z = { ...z0, z0: z0.z0 + g, depth: z0.depth + g };
       if (z.ok && deep > z.depth + 0.5) {
         const t = swivelTools(z, g, IN, plane, Math.min(1.8, skin - 1)); dad = minus(dad, t.socket); kid = U(kid, t.peg);
-        t.halves.forEach((h, i) => hardware.push({ name: `${label} collar ${i + 1}`, m: h, node: trunk, glue: `the socket in the ${trunk}` }));
+        t.halves.forEach((h, i) => hardware.push({ name: `${label} ring ${i + 1}`, m: h, node: trunk, glue: `the socket in the ${trunk}` }));
         addJoint(id, 'swing', { wall: r1(room - z.bore), size: `disc ${r1(2 * R)} mm, peg ${r1(2 * z.neck)} mm`, reach: z.lc + z.lf, fits: [fitOf('Peg in the body', g)] });
       } else {
         const a = Math.min(4.5, deep - 0.6), b = Math.min(4.5, skin - 0.9); if (b < 1.2) throw new Error('the leg is too thin here for a peg or a rod');
@@ -902,7 +909,7 @@ export function makeEngine(wasm) {
       node(nl, trunk, [{ id: nm + '.kick', name: 'Swing forward', p: o, axis: [-1, 0, 0], min: -28, max: cfg.kick }], label);
       node(nm, nl, [{ id: nm + '.spread', name: 'Spread sideways', p: o, axis: [0, -q, 0], min: 0, max: spread }], label);
       hardware.push({ name: `${label} rod`, m: rod([0, 1, 0], cfg.rod / 2, st + 0.05, st + mm, o), node: nm, metal: true });
-      t.halves.forEach((h, i) => hardware.push({ name: `${label} collar ${i + 1}`, m: h, node: trunk, glue: `the hole through the crotch, on the ${word(k)}` }));
+      t.halves.forEach((h, i) => hardware.push({ name: `${label} ring ${i + 1}`, m: h, node: trunk, glue: `the hole through the crotch, on the ${word(k)}` }));
       addJoint('hip' + k, 'tdisc', { size: `disc ${r1(2 * eye)} mm, peg ${r1(2 * sw.neck)} mm`, wall: r1(Math.min(fr, bk) - eye - g), reach: sw.lc + sw.lf, fits: [fitOf('Peg in the body', g), fitOf('Each side of the disc', g), fitOf('Rod, turning side', free - cfg.rod / 2), fitOf('Rod, gripped side', snug - cfg.rod / 2, true)] });
     }
 
@@ -936,7 +943,7 @@ export function makeEngine(wasm) {
       { const bb = body.boundingBox(), hull3 = T(T(Manifold.cube(V.sub(bb.max, bb.min).map(x => x + 4))).translate(bb.min.map(x => x - 2))), specks = minus(hull3, body).decompose().map(T).filter(m => m.volume() < 1).filter(m => { const x = m.boundingBox(); return x.min.every((v, i) => v > bb.min[i] - 1.9); }).map(m => m.boundingBox()); if (specks.length) body = U(body, ...specks.map(x => T(T(Manifold.cube(V.sub(x.max, x.min).map(d => d + 0.04))).translate(x.min.map(d => d - 0.02))))); }
       const bar = studs ? [] : [rod([1, 0, 0], b, -half + 0.15, half - 0.15, C)], pockets = [], deep = half - 0.4;
       shapes.forEach(({ leg }, i) => { const k = i ? 'R' : 'L', nm = 'Thigh ' + word(k), t = T0[i], label = `Hip ${word(k)}`, q = i ? -1 : 1;
-        if (!inside(leg, S[i])) throw new Error('the leg is too thin at the hip');
+        if (!inside(leg, S[i])) throw new Error('the leg is too thin at the hip'); rounds.push({ part: nm, O: S[i], R }, { part: trunk, O: S[i], R: R + g, hollow: true });
         if (pinned) { pinnedHip({ k, q, nm, label, leg, o: S[i], L, half, sw, eye, spread, pockets, C }); return; }
         parts[nm] = largest(minus(leg, t.seat), rep0, label); if (studs) {
           const mouth = V.add(C, [q * half, 0, 0]);
@@ -998,7 +1005,7 @@ export function makeEngine(wasm) {
       if (universal) {
         const ball = z => T(T(Manifold.sphere(R + z, 96)).translate(S));
         const lump = and(P, ball(0));
-        kid = U(kid, lump); cut.push(ball(g)); if (half && !slit) cut.push(nearest(claim(P, g), V.lerp(S, E, 0.6)));
+        kid = U(kid, lump); rounds.push({ part: 'Upper arm ' + word(k), O: S, R }, { part: 'Torso', O: S, R: R + g, hollow: true }); cut.push(ball(g)); if (half && !slit) cut.push(nearest(claim(P, g), V.lerp(S, E, 0.6)));
         if (half) cut.push(turned(g, 0.85 * V.len(V.sub(E, S))));
         if (want === 'ball') { shoulderBall({ id, k, s, S, H, R, P, kid, cut, label }); return; }
         const thick = cfg.material === 'filament' ? 2.8 : 2.4, eye = Math.min(free + 1.5, 0.5 * R), hw = sw.neck, V2 = UP;
@@ -1022,7 +1029,7 @@ export function makeEngine(wasm) {
         node(nm, 'Torso', [{ id: nm + '.swing', name: 'Swing forward', p: S, axis: [-1, 0, 0], min: -50, max: 170 }], label);
         node('Upper arm ' + word(k), nm, [{ id: 'arm' + k + '.raise', name: 'Lift sideways', p: S, axis: [0, -s, 0], min: -drop, max: lift }], label);
         hardware.push({ name: `${label} rod`, m: rod([0, 1, 0], cfg.rod / 2, st + 0.05, st + mm, S), node: 'Upper arm ' + word(k), metal: true });
-        if (!onSeam(S[1])) t.halves.forEach((h, i) => hardware.push({ name: `${label} collar ${i + 1}`, m: h, node: 'Torso', glue: 'the shoulder socket in the Torso' }));
+        if (!onSeam(S[1])) t.halves.forEach((h, i) => hardware.push({ name: `${label} ring ${i + 1}`, m: h, node: 'Torso', glue: 'the shoulder socket in the Torso' }));
         addJoint(id, 'disc', { size: `disc ${r1(2 * eye)} mm, peg ${r1(2 * sw.neck)} mm`, reach: sw.lc + sw.lf, fits: [fitOf('Peg in the body', g), fitOf('Each side of the disc', g), fitOf('Rod, turning side', free - cfg.rod / 2), fitOf('Rod, gripped side', snug - cfg.rod / 2, true)] });
       } else {
         let dad = largest(minus(P, ...cut), rep0, label); kid = largest(T(kid.trimByPlane([s, 0, 0], s * plane[0] + 0.1)), rep0, label);
@@ -1030,7 +1037,7 @@ export function makeEngine(wasm) {
         if ((exit(dad, V.add(plane, V.mul(H, 0.2)), H, 60) ?? 0) < z.depth + 1) throw new Error('not enough chest for the socket');
         parts.Torso = minus(dad, onSeam(plane[1]) ? t.clam : t.socket); parts['Upper arm ' + word(k)] = U(kid, t.peg);
         node('Upper arm ' + word(k), 'Torso', [{ id: 'arm' + k + '.swing', name: 'Swing forward', p: plane, axis: [-1, 0, 0], min: -180, max: 180 }], label);
-        if (!onSeam(S[1])) t.halves.forEach((h, i) => hardware.push({ name: `${label} collar ${i + 1}`, m: h, node: 'Torso', glue: 'the shoulder socket in the Torso' }));
+        if (!onSeam(S[1])) t.halves.forEach((h, i) => hardware.push({ name: `${label} ring ${i + 1}`, m: h, node: 'Torso', glue: 'the shoulder socket in the Torso' }));
         addJoint(id, 'collar', { size: `peg ${r1(2 * z.neck)} mm`, reach: z.lc + z.lf, fits: [fitOf('Peg in the body', g)] });
       }
     }, 'shoulder' + k);
@@ -1070,9 +1077,9 @@ export function makeEngine(wasm) {
         const q = i ? -1 : 1, k = i ? 'R' : 'L', o = [C[0] + q * half, C[1], C[2]], t = swivelTools(s, g, [q, 0, 0], o, half), nm = 'Thigh ' + word(k);
         if (!inside(leg, V.add(o, [q * (s.depth / 2), 0, 0]))) throw new Error('the leg is too thin at the hip');
         parts[nm] = largest(minus(leg, t.socket), rep0, `Hip ${word(k)}`); axle.push(t.peg); names.push(nm);
-        t.halves.forEach((h, j) => hardware.push({ name: `Hip ${word(k)} collar ${j + 1}`, m: h, node: nm, glue: `the socket in the ${nm}` }));
+        t.halves.forEach((h, j) => hardware.push({ name: `Hip ${word(k)} ring ${j + 1}`, m: h, node: nm, glue: `the socket in the ${nm}` }));
         node(nm, trunk, [{ id: nm + '.kick', name: 'Swing forward', p: C, axis: [-1, 0, 0], min: -28, max: cfg.kick }], `Hip ${word(k)}`);
-        addJoint('hip' + k, 'tbar', { size: `axle ${r1(2 * s.neck)} mm`, reach: s.lc + s.lf, fits: [fitOf('Axle in its collar', g)] });
+        addJoint('hip' + k, 'tbar', { size: `axle ${r1(2 * s.neck)} mm`, reach: s.lc + s.lf, fits: [fitOf('Axle in its ring', g)] });
       });
       const core = rod([1, 0, 0], s.flange, -half + 0.2, half - 0.2, C);
       parts[trunk] = minus(body, rod([1, 0, 0], s.flange + 0.08, -half - 2, half + 2, C));
@@ -1127,11 +1134,12 @@ export function makeEngine(wasm) {
     say?.('Measuring the gaps');
     for (const j of joints) { if (!j.ok) continue; const n = nodes.filter(n => n.name === j.label).at(-1); if (n && parts[n.id] && parts[n.parent]) j.measured = r2(parts[n.id].minGap(parts[n.parent], 1.5)); }
     for (const n of Object.keys(parts)) if (parts[n].decompose().map(T).length > 1) parts[n] = largest(parts[n], rep0, n);
+    if (cfg.soft !== 0) { say?.('Carrying the texture into the joints'); for (const f of cfg.plain ? [] : rounds) if (parts[f.part]) parts[f.part] = carry(parts[f.part], f); say?.('Softening the seams'); for (const n in parts) parts[n] = soften(parts[n], cfg.soft ?? 0.16); }
     const nodeOf = {}; let hollow = null;
     if (shell) { say?.('Splitting the torso'); splitTorso(); }
     say?.('Checking every part is sealed');
     const flat = { 'Torso front': m => T(m.trimByPlane(FRONT, -seam)) };
-    for (const n in parts) parts[n] = tidy(parts[n], flat[n]);
+    for (const n in parts) { parts[n] = tidy(parts[n], flat[n]); if (parts[n].decompose().map(T).length > 1) parts[n] = largest(parts[n], { warn: [] }, n); }
     for (const h of hardware) h.m = tidy(h.m);
     for (const n in parts) if (pinches(parts[n]).length) warn.push(`${n}: two surfaces touch along an edge. Let your slicer repair it if it asks.`);
     if (four) { // name the pieces after an animal's own parts
@@ -1142,6 +1150,76 @@ export function makeEngine(wasm) {
     const out = { parts: { ...parts }, nodeOf, hollow, hardware, nodes, rods, joints, warn, points: G };
     flush([solid, ...Object.values(parts), ...hardware.map(h => h.m)]);
     return out;
+
+    /** Splits the edges that `long` picks, always for both faces of an edge, so the surface stays closed. X points, F corners, O a tag for each face. */
+    function splitEdges(X, F, O, long, passes) {
+      const gap2 = (a, b) => (X[3 * a] - X[3 * b]) ** 2 + (X[3 * a + 1] - X[3 * b + 1]) ** 2 + (X[3 * a + 2] - X[3 * b + 2]) ** 2, key = (a, b) => a < b ? a * 4194304 + b : b * 4194304 + a;
+      for (let pass = 0; pass < passes; pass++) {
+        const pick = long(X, F, O), cut = new Map(); for (let i = 0; i < F.length; i += 3) for (let k = 0; k < 3; k++) { const a = F[i + k], b = F[i + (k + 1) % 3]; if (cut.has(key(a, b)) || !pick(a, b, i / 3, gap2(a, b))) continue; cut.set(key(a, b), X.length / 3); X.push((X[3 * a] + X[3 * b]) / 2, (X[3 * a + 1] + X[3 * b + 1]) / 2, (X[3 * a + 2] + X[3 * b + 2]) / 2); }
+        if (!cut.size || X.length / 3 > 3e6) break; const F2 = [], O2 = [];
+        for (let i = 0; i < F.length; i += 3) { const v = [F[i], F[i + 1], F[i + 2]], e = [0, 1, 2].map(k => cut.get(key(v[k], v[(k + 1) % 3]))), c = e.filter(x => x !== undefined).length, put = (...t) => { F2.push(...t); for (let k = 0; k < t.length / 3; k++) O2.push(O[i / 3]); };
+          if (!c) put(...v); else if (c === 3) put(v[0], e[0], e[2], e[0], v[1], e[1], e[2], e[1], v[2], e[0], e[1], e[2]);
+          else if (c === 1) { const k = e.findIndex(x => x !== undefined); put(v[k], e[k], v[(k + 2) % 3], e[k], v[(k + 1) % 3], v[(k + 2) % 3]); }
+          else { const k = e.findIndex(x => x === undefined), a = v[k], b = v[(k + 1) % 3], t = v[(k + 2) % 3], p1 = e[(k + 1) % 3], p2 = e[(k + 2) % 3]; put(p1, t, p2); gap2(a, p1) < gap2(b, p2) ? put(a, b, p1, a, p1, p2) : put(a, b, p2, b, p1, p2); } }
+        F = F2; O = O2;
+      }
+      return [F, O];
+    }
+    /** Points and faces of a part, with doubled points joined. */
+    function openMesh(m) { const q = m.getMesh(), np = q.numProp, src = q.vertProperties, n0 = src.length / np, to = Uint32Array.from({ length: n0 }, (_, i) => i); if (q.mergeFromVert) for (let i = 0; i < q.mergeFromVert.length; i++) to[q.mergeFromVert[i]] = q.mergeToVert[i]; const X = []; for (let i = 0; i < n0; i++) X.push(src[np * i], src[np * i + 1], src[np * i + 2]); return { X, F: Array.from(q.triVerts, v => to[v]) }; }
+    function closeMesh(P2, F, old) { const used = new Map(), vs = [], ts = new Uint32Array(F.length); F.forEach((v, i) => { let u = used.get(v); if (u === undefined) { u = vs.length / 3; used.set(v, u); vs.push(P2[3 * v], P2[3 * v + 1], P2[3 * v + 2]); } ts[i] = u; }); const out = tryManifold(new Float32Array(vs), ts); return out && Math.abs(out.volume() - old.volume()) < 0.04 * old.volume() + 3 ? T(out) : (out?.delete(), old); }
+
+    /** Carries the sculpt's folds and texture onto the round faces a joint uncovers when it moves.
+        On a ball or its socket, the skin that lay over each point is copied down onto it. On a knuckle, the cloth just above the seam is carried on round the curve like a reflection, so folds meet at the seam.
+        Only the valleys are pressed in, on whichever side has material to spare, so the part still turns freely. */
+    function carry(m, { O: c, axis, R, back, up, hollow, wide }) {
+      let { X, F } = openMesh(m); const flatOut = p => { const d = V.sub(p, c); return axis ? V.sub(d, V.mul(axis, V.dot(d, axis))) : d; }, at = v => [X[3 * v], X[3 * v + 1], X[3 * v + 2]], face = new Array(F.length / 3).fill(0); let any = 0;
+      for (let i = 0; i < F.length; i += 3) { const p = [at(F[i]), at(F[i + 1]), at(F[i + 2])]; if (p.some(q => Math.abs(V.len(flatOut(q)) - R) > 0.03)) continue; const n = V.norm(V.cross(V.sub(p[1], p[0]), V.sub(p[2], p[0]))), mid = V.norm(flatOut(V.mul(V.add(V.add(p[0], p[1]), p[2]), 1 / 3))); if (V.dot(n, mid) * (hollow ? -1 : 1) > 0.93) { face[i / 3] = 1; any++; } }
+      if (!any) return m; let tag; [F, tag] = splitEdges(X, F, face, (X, F, O) => (a, b, t, g2) => O[t] === 1 && g2 > 0.11, 9);
+      const nv = X.length / 3, mine = new Uint8Array(nv).fill(1), seen = new Uint8Array(nv); for (let i = 0; i < F.length; i++) { seen[F[i]] = 1; if (!tag[i / 3 | 0]) mine[F[i]] = 0; }
+      let D = new Float32Array(nv); const list = []; for (let v = 0; v < nv; v++) if (seen[v] && mine[v]) list.push(v); if (!list.length || list.length > 80000) return m;
+      // how far the skin stands above its surroundings
+      const relief = (look, u, w) => { const e0 = look(u, w); if (e0 === null) return 0; let sum = 0, n = 0; for (const [far, k] of [[1.5, 7], [3, 11]]) for (let i = 0; i < k; i++) { const a = 2 * Math.PI * (i + 0.5) / k, e = look(u + far * Math.cos(a), w + far * Math.sin(a)); if (e !== null && Math.abs(e - e0) < 1.7) { sum += e; n++; } } return n > 10 ? e0 - sum / n : 0; };
+      for (const v of list) { const p = at(v), d = V.norm(flatOut(p));
+        if (axis) { const x = V.dot(V.sub(p, c), axis), turn = Math.atan2(-V.dot(d, up), V.dot(d, back)), arc = R * Math.max(0, turn), look = (a, b) => { const o = V.add(V.add(c, V.mul(axis, a)), V.mul(up, b)); if (!inside(solid, o)) return null; return exit(solid, o, back, 40); }; if (turn < -0.3 || turn > 2.2) continue; D[v] = relief(look, x, arc + 0.3) * clamp(2.6 * (0.82 - Math.abs(x) / wide), 0, 1); }
+        else { let sum = 0, all = 0; for (const eye of [FRONT, [0, 1, 0], UP]) { const see = Math.max(0, V.dot(d, eye)) ** 3; if (see < 0.03) continue; const u = V.norm(V.cross([1, 0.01, 0.02], eye)), w = V.cross(eye, u), q = V.mul(V.add(p, V.mul(d, -0.3)), 1); if (exit(solid, q, eye, 16) >= 15) continue; sum += see * relief((a, b) => { const o = V.add(q, V.add(V.mul(u, a), V.mul(w, b))); if (!inside(solid, o)) return null; const e = exit(solid, o, eye, 16); return e < 15 ? e : null; }, 0, 0); all += see; } D[v] = all ? sum / all : 0; } } // as seen from in front, behind and above
+      for (let pass = 0; pass < (axis ? 14 : 6); pass++) { const E = D.slice(), n = new Uint8Array(nv).fill(1); for (let i = 0; i < F.length; i += 3) if (tag[i / 3]) for (let k = 0; k < 3; k++) { const a = F[i + k], b = F[i + (k + 1) % 3]; if (n[a] < 250) { E[a] += D[b]; n[a]++; } } for (const v of list) D[v] = E[v] / n[v]; }
+      // the texture grows in over the first millimetre or so from the seam, so the joint line itself stays clean
+      const from = new Float32Array(nv).fill(9); for (let v = 0; v < nv; v++) if (!mine[v]) from[v] = 0; for (let k = 0; k < 9; k++) for (let i = 0; i < F.length; i += 3) if (tag[i / 3]) for (let q = 0; q < 3; q++) { const a = F[i + q], b = F[i + (q + 1) % 3], l = V.len(V.sub(at(a), at(b))); if (from[a] > from[b] + l) from[a] = from[b] + l; if (from[b] > from[a] + l) from[b] = from[a] + l; }
+      const order = list.map(v => D[v]).sort((a, b) => a - b), top = clamp(1.4 * (order[Math.floor(order.length * 0.92)] || 0), 0, 0.3);
+      for (const v of list) { const p = at(v), d = V.norm(flatOut(p)), t = clamp((from[v] - 0.25) / 1.6, 0, 1), sink = clamp(1.4 * D[v] - top, -0.65, 0) * t * t * (3 - 2 * t), l = R - V.len(flatOut(p)) + (hollow ? -sink : sink); for (let k = 0; k < 3; k++) X[3 * v + k] += d[k] * l; }
+      return closeMesh(X, F, m);
+    }
+
+    /** Rolls the sharp edge where a cut meets the sculpt's own skin, so a seam reads as a moulded joint line. A face belongs to the skin if it lies on the sculpt as it was loaded. */
+    function soften(m, by) {
+      const q = m.getMesh(), np = q.numProp, src = q.vertProperties, n0 = src.length / np, to = Uint32Array.from({ length: n0 }, (_, i) => i); if (q.mergeFromVert) for (let i = 0; i < q.mergeFromVert.length; i++) to[q.mergeFromVert[i]] = q.mergeToVert[i];
+      const X = []; for (let i = 0; i < n0; i++) X.push(src[np * i], src[np * i + 1], src[np * i + 2]); let F = Array.from(q.triVerts, v => to[v]), O = new Array(F.length / 3).fill(2); // 1 skin, 0 cut, 2 not near a sharp edge
+      { const nt = F.length / 3, N = new Float32Array(3 * nt), edge = new Map(), sharp = new Uint8Array(nt); for (let t = 0; t < nt; t++) { const [a, b, c] = [3 * F[3 * t], 3 * F[3 * t + 1], 3 * F[3 * t + 2]]; N.set(V.norm(V.cross([X[b] - X[a], X[b + 1] - X[a + 1], X[b + 2] - X[a + 2]], [X[c] - X[a], X[c + 1] - X[a + 1], X[c + 2] - X[a + 2]])), 3 * t); }
+        for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) { const a = F[3 * t + k], b = F[3 * t + (k + 1) % 3], key = a < b ? a * 4194304 + b : b * 4194304 + a, o = edge.get(key); if (o === undefined) { edge.set(key, t); continue; } if (N[3 * t] * N[3 * o] + N[3 * t + 1] * N[3 * o + 1] + N[3 * t + 2] * N[3 * o + 2] < 0.87) sharp[t] = sharp[o] = 1; }
+        for (let t = 0; t < nt; t++) if (sharp[t]) { const c = [0, 1, 2].map(j => (X[3 * F[3 * t] + j] + X[3 * F[3 * t + 1] + j] + X[3 * F[3 * t + 2] + j]) / 3), n = [N[3 * t], N[3 * t + 1], N[3 * t + 2]]; O[t] = hits(solid, V.add(c, V.mul(n, 0.03)), V.mul(n, -1), 0.06).length ? 1 : 0; } }
+      const gap2 = (a, b) => (X[3 * a] - X[3 * b]) ** 2 + (X[3 * a + 1] - X[3 * b + 1]) ** 2 + (X[3 * a + 2] - X[3 * b + 2]) ** 2, onSeam2 = () => { const h = new Uint8Array(X.length / 3); for (let i = 0; i < F.length; i++) { const o = O[i / 3 | 0]; if (o < 2) h[F[i]] |= o ? 1 : 2; } return h; };
+      // small triangles along the seam first, or the rolled edge comes out ragged; an edge is always split for both of its faces
+      for (let pass = 0; pass < 7; pass++) {
+        const h = onSeam2(), cut = new Map(), key = (a, b) => a < b ? a * 4194304 + b : b * 4194304 + a; for (let i = 0; i < F.length; i += 3) for (let k = 0; k < 3; k++) { const a = F[i + k], b = F[i + (k + 1) % 3]; if (a < b && (h[a] === 3 || h[b] === 3) && gap2(a, b) > 0.1) { cut.set(key(a, b), X.length / 3); X.push((X[3 * a] + X[3 * b]) / 2, (X[3 * a + 1] + X[3 * b + 1]) / 2, (X[3 * a + 2] + X[3 * b + 2]) / 2); } }
+        if (!cut.size || X.length / 3 > 4e6) break; const F2 = [], O2 = [];
+        for (let i = 0; i < F.length; i += 3) { const v = [F[i], F[i + 1], F[i + 2]], e = [0, 1, 2].map(k => cut.get(key(v[k], v[(k + 1) % 3]))), c = e.filter(x => x !== undefined).length, put = (...t) => { F2.push(...t); for (let k = 0; k < t.length / 3; k++) O2.push(O[i / 3]); };
+          if (!c) put(...v); else if (c === 3) put(v[0], e[0], e[2], e[0], v[1], e[1], e[2], e[1], v[2], e[0], e[1], e[2]);
+          else if (c === 1) { const k = e.findIndex(x => x !== undefined); put(v[k], e[k], v[(k + 2) % 3], e[k], v[(k + 1) % 3], v[(k + 2) % 3]); }
+          else { const k = e.findIndex(x => x === undefined), a = v[k], b = v[(k + 1) % 3], t = v[(k + 2) % 3], p1 = e[(k + 1) % 3], p2 = e[(k + 2) % 3]; put(p1, t, p2); gap2(a, p1) < gap2(b, p2) ? put(a, b, p1, a, p1, p2) : put(a, b, p2, b, p1, p2); } }
+        F = F2; O = O2;
+      }
+      const nv = X.length / 3, h = onSeam2(), S = [new Float64Array(3 * nv), new Float64Array(3 * nv)], lean = [new Float64Array(nv), new Float64Array(nv)], wt = new Float64Array(nv);
+      for (let i = 0; i < F.length; i += 3) { const [a, b, c] = [3 * F[i], 3 * F[i + 1], 3 * F[i + 2]], u = [0, 1, 2].map(k => X[b + k] - X[a + k]), w = [0, 1, 2].map(k => X[c + k] - X[a + k]), n = V.norm(V.cross(u, w)); for (let k = 0; k < 3; k++) { const v = F[i + k]; if (h[v] !== 3 || O[i / 3] > 1) continue; const e1 = [0, 1, 2].map(j => X[3 * F[i + (k + 1) % 3] + j] - X[3 * v + j]), e2 = [0, 1, 2].map(j => X[3 * F[i + (k + 2) % 3] + j] - X[3 * v + j]), ang = Math.acos(clamp(V.dot(V.norm(e1), V.norm(e2)), -1, 1)); for (let j = 0; j < 3; j++) S[O[i / 3] ? 0 : 1][3 * v + j] += n[j] * ang; } }
+      const unit = (k, v) => V.norm([S[k][3 * v], S[k][3 * v + 1], S[k][3 * v + 2]]);
+      for (let i = 0; i < F.length; i += 3) for (let k = 0; k < 3; k++) { const v = F[i + k]; if (h[v] !== 3 || O[i / 3] > 1) continue; const o = O[i / 3] ? 1 : 0, n = unit(o, v), mid = [0, 1, 2].map(j => (X[3 * F[i + (k + 1) % 3] + j] + X[3 * F[i + (k + 2) % 3] + j]) / 2 - X[3 * v + j]), l = V.len(mid); if (l > 1e-5) { lean[o][v] += V.dot(mid, n) / l; wt[v]++; } }
+      const P2 = new Float32Array(X); let D = new Float64Array(3 * nv); const on = new Uint8Array(nv); for (let v = 0; v < nv; v++) { if (h[v] !== 3) continue; const a = unit(0, v), c = unit(1, v), d = V.dot(a, c); if (d > 0.9 || d < -0.85 || (lean[0][v] + lean[1][v]) / wt[v] > 0.05) continue; const n = V.norm(V.add(a, c)), far = by / Math.max(0.6, Math.sqrt((1 + d) / 2)); on[v] = 1; for (let k = 0; k < 3; k++) D[3 * v + k] = -n[k] * far; }
+      // even the roll out along the seam, so small facets do not make it bumpy
+      for (let turn = 0; turn < 6; turn++) { const E = D.slice(), c = new Float64Array(nv).fill(1); for (let i = 0; i < F.length; i += 3) for (let k = 0; k < 3; k++) { const a = F[i + k], b = F[i + (k + 1) % 3]; if (h[a] === 3 && h[b] === 3 && on[b] && on[a]) { c[a]++; c[b]++; for (let j = 0; j < 3; j++) { E[3 * a + j] += D[3 * b + j]; E[3 * b + j] += D[3 * a + j]; } } } for (let v = 0; v < nv; v++) if (on[v]) for (let j = 0; j < 3; j++) E[3 * v + j] /= c[v]; D = E; }
+      for (let i = 0; i < 3 * nv; i++) P2[i] += D[i];
+      const used = new Int32Array(nv).fill(-1), vs = [], ts = new Uint32Array(F.length); F.forEach((v, i) => { if (used[v] < 0) { used[v] = vs.length / 3; vs.push(P2[3 * v], P2[3 * v + 1], P2[3 * v + 2]); } ts[i] = used[v]; });
+      const out = tryManifold(new Float32Array(vs), ts); return out && Math.abs(out.volume() - m.volume()) < 0.03 * m.volume() + 2 ? T(out) : (out?.delete(), m);
+    }
 
     /** Front and back halves, with pegs that line them up for gluing. */
     function splitTorso() {
@@ -1209,7 +1287,7 @@ export function makeEngine(wasm) {
     for (const k in DEFAULTS.on) on[k] = k === (peg ? 'wrist' : 'elbow');
     const points = { shoulderL: [0, 0, L], elbowL: [0, 0, peg ? L / 2 : 0], wristL: [0, 0, peg ? 0 : -L], neck: [0, 0, 0], waist: [0, 0, 0] };
     const keepSolid = Manifold.union([solid]); // build() clears the working set
-    const b = build(keepSolid, points, { ...base, on, limb: true, exactGap: base.gap, sides: ['L'], ...(peg ? { neck: j.d / 2, types: { wristL: 'collar' } } : { rod: Math.max(j.pin, 0.5), bore, elbowBend: 90 }) });
+    const b = build(keepSolid, points, { ...base, on, limb: true, exactGap: base.gap, sides: ['L'], soft: 0, ...(peg ? { neck: j.d / 2, types: { wristL: 'collar' } } : { rod: Math.max(j.pin, 0.5), bore, elbowBend: 90 }) });
     const bad = b.joints.find(x => !x.ok), out = { ok: false, note: '' };
     if (bad || !b.joints.length) out.note = bad?.note || 'no joint was built';
     else {

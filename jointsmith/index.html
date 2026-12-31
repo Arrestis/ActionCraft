@@ -73,8 +73,8 @@ th{text-align:start;font-weight:600;padding:5px 8px 5px 0;border-bottom:1.5px so
     <label class="f" for="material"><span>Printing in</span><select id="material"><option value="resin">Resin</option><option value="filament">Filament</option></select></label>
     <label class="f" for="accuracy"><span>Printer accuracy (± mm)</span><input type="number" id="accuracy" min="0.01" max="0.4" step="0.01" value="0.05"></label>
     <label class="f" for="rod"><span>Metal rod (mm)</span><input type="number" id="rod" min="0.8" max="3" step="0.1" value="1.5"></label>
-    <label class="f" for="hipSpread" id="spreadRow"><span>Hip spread (degrees). Less spread, smaller gap at the groin</span><input type="number" id="hipSpread" min="8" max="40" step="1" value="20"></label>
-    <label class="f" for="torso" id="torsoRow"><span>Torso</span><select id="torso"><option value="whole">One piece</option><option value="halves">Two halves, solid</option><option value="hollow">Two halves, hollow</option></select></label>
+    <label class="f" for="hipSpread" id="spreadRow"><span>Hip spread (degrees). Less spread, smaller gap at the groin</span><input type="number" id="hipSpread" min="8" max="40" step="1" value="12"></label>
+    <label class="f" for="torso" id="torsoRow"><span>Torso</span><select id="torso"><option value="hollow">Two pinned halves, hollow</option><option value="halves">Two pinned halves, solid</option><option value="whole">One piece</option></select></label>
     <label class="f" for="torsoWall" id="wallRow"><span>Torso wall (mm, 0 = automatic)</span><input type="number" id="torsoWall" min="0" max="4" step="0.1" value="0"></label>
     <label class="f" for="elbowBend"><span>Elbow bend (degrees)</span><input type="number" id="elbowBend" min="30" max="120" step="5" value="90"></label>
     <label class="f" for="kneeBend"><span>Knee bend (degrees)</span><input type="number" id="kneeBend" min="30" max="120" step="5" value="90"></label>
@@ -90,7 +90,7 @@ th{text-align:start;font-weight:600;padding:5px 8px 5px 0;border-bottom:1.5px so
   </section>
   <section id="s4" hidden><h2 id="sum"></h2>
     <ul id="report"></ul>
-    <div class="row" style="margin-bottom:10px"><button class="go" id="save">Save all parts (.zip)</button><button id="back">Back to the dots</button></div>
+    <div class="row" style="margin-bottom:10px"><button class="go" id="save">Save all parts (.zip)</button><button id="guide">Build guide only (PDF)</button><button id="back">Back to the dots</button></div>
     <p id="saved" class="soft" role="status"></p>
     <label for="explode">Pull the parts apart</label><input type="range" id="explode" min="0" max="100" value="0">
     <div class="row"><button id="rest">Reset the pose</button><button id="act">Action pose</button></div>

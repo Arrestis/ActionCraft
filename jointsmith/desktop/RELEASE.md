@@ -4,12 +4,12 @@ JointSmith turns a static sculpt (STL or OBJ) of a person, gorilla or four-legge
 
 | Computer | File |
 | --- | --- |
-| Windows 10 or 11 | `JointSmith-1.6.0-Windows-Setup.exe` |
-| Windows, nothing to install | `JointSmith-1.6.0-Windows-Portable.exe` |
-| Mac with an M-series chip | `JointSmith-1.6.0-Mac-arm64.dmg` |
-| Mac with an Intel chip | `JointSmith-1.6.0-Mac-x64.dmg` |
-| Ubuntu, Debian, Mint | `JointSmith-1.6.0-Linux.deb` |
-| Other Linux | `JointSmith-1.6.0-Linux.AppImage` |
+| Windows 10 or 11 | `JointSmith-1.7.0-Windows-Setup.exe` |
+| Windows, nothing to install | `JointSmith-1.7.0-Windows-Portable.exe` |
+| Mac with an M-series chip | `JointSmith-1.7.0-Mac-arm64.dmg` |
+| Mac with an Intel chip | `JointSmith-1.7.0-Mac-x64.dmg` |
+| Ubuntu, Debian, Mint | `JointSmith-1.7.0-Linux.deb` |
+| Other Linux | `JointSmith-1.7.0-Linux.AppImage` |
 | Any computer, in a browser | `JointSmith.html` |
 
 ## The first time you open it
@@ -20,13 +20,12 @@ The apps aren't signed with a paid certificate, so your computer will warn you.
 - **Mac:** drag JointSmith to Applications and try to open it. Then go to **System Settings > Privacy & Security** and choose **Open Anyway**.
 - **Linux AppImage:** allow it to run as a program in the file's properties first.
 
-## New in 1.6
+## New in 1.7
 
-- **Collars:** the head and neck come out as one piece with a peg that drops into the torso. The collar, shirt and hair stay whole.
-- **Animals:** gorillas, dogs, horses and other four-legged animals get their own joints.
-- **Very detailed sculpts:** a 5 million triangle file now opens in under half a minute and builds, where it used to run out of memory.
-- **Waist:** placed between the hips and neck, so hats, coats and unusual proportions don't move it.
-- **Bent arms:** hands are no longer trimmed when the arms bend back in.
+- **Build guide:** every figure's zip now has an illustrated PDF with a parts checklist, rods drawn at actual size and step-by-step assembly.
+- **Pinned torso halves:** the torso splits front and back with interlocking pins. The neck, shoulders and waist are held between the halves, so they need no locking rings.
+- **Joints that look moulded:** elbows and kneecaps stay whole, seam edges are softly rolled, and the sculpt's folds carry on round the faces a joint uncovers.
+- **Smaller gaps at the groin.**
 
 ## What it does
 
