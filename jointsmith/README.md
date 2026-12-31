@@ -1,4 +1,4 @@
-# JointSmith 1.7
+# JointSmith 1.8
 
 Turns one static sculpt (STL or OBJ) of a person, gorilla or four-legged animal into a posable figure. A fresh companion to ActionCraft that needs no Blender.
 
@@ -17,26 +17,33 @@ Pick any joint in the list to see its picture, change its type and read its clea
 
 | Where | Types |
 | --- | --- |
-| Neck | Drop into the collar (head and neck in one piece), captive swivel, captive ball, rod swivel |
-| Waist | Captive swivel, captive ball, rod swivel |
-| Shoulders | Disc and peg, ball and socket, captive swivel |
-| Biceps, thighs | Captive swivel, rod swivel |
-| Elbows, knees | Rod hinge, captive swivel |
-| Wrists | Rod swivel, captive swivel, rocker hinge, captive ball |
+| Neck | Drop into the collar (head and neck in one piece), snap swivel, snap ball, rod swivel |
+| Waist | Snap swivel, snap ball, rod swivel |
+| Shoulders | Slotted ball and disc, ball and socket, snap swivel |
+| Biceps, thighs | Snap swivel, twist lock, rod swivel |
+| Elbows, knees | Snap pin hinge, snap swivel |
+| Wrists | Twist lock, snap swivel, rod swivel, rocker hinge, snap ball |
 | Hips | T-joint (swings and spreads, like later Character Options figures), T-bar (swings only, like the standard ones), ball and socket, barbell ball |
-| Boot tops | Captive swivel, rocker hinge, captive ball, rod swivel |
+| Boot tops | Twist lock, snap swivel, rocker hinge, snap ball, rod swivel |
 
 Any joint can also be switched off.
+
+**Printed snaps.** Joints lock without metal rods or glue wherever the limb is thick enough. Each snap is sized so the plastic stretches no more than a set limit: 8% for a hard and flexible resin mix, 3.5% for hard resin, 4% for filament. These limits are estimates, so print a test arm first. Where a limb is too thin, a metal rod is used and the report says so. You can also switch the whole figure to metal rods and glued rings.
+
+**Hands and feet.** A twist lock has a solid peg and two lugs. It goes in facing backwards and locks when it is turned to the front. If a hand comes out of a cuff, it is parted at the edge of the sleeve and a solid block joins it to the peg.
+
+**Soft clothing.** Add a kilt, belt, sporran, coat or bag as its own STL, or have a kilt made to measure. The pieces can be joined into one. The body is cleared out of them, and they save as `Soft-` files for flexible resin or TPU.
 
 **Animals.** Gorillas and four-legged animals are recognised when you load them, or pick the body yourself. Shoulders and hips use a side swivel that swings forward and back. Four-legged animals also get hocks and a tail joint.
 
 **Clearance.** Each joint's gap is calculated from its type, the material and your printer's accuracy, and you can set your own. The build then reports the range after printing, the measured gap, the thinnest wall and any wobble. Rod holes use the fits measured in ActionCraft's 97 imported part files.
 
-**Torso.** Two pinned halves, hollow or solid, that hold the neck, shoulders and waist between them, or one piece.
+**Torso.** Two halves, hollow or solid, that snap together and hold the shoulders and waist between them, or one piece.
 
 ## Known limits
 
-- A captive ball needs a limb about 8 mm thick, so most 5.5 inch wrists are too thin for one.
+- Filament needs thicker limbs than resin, so wrists and ankles on a 5.5 inch figure usually get a metal rod.
+- A snap ball needs a limb about 8 mm thick, so most 5.5 inch wrists are too thin for one.
 - Leg joints switch off when a robe or coat joins the legs.
 - Animal legs swing forward and back only, not sideways. Legs thinner than about 4 mm stay solid.
 - An animal in a running pose, or with a tail touching its legs, may need its dots placed by hand or stay solid there.

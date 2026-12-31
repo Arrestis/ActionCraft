@@ -36,7 +36,7 @@ input[type=range]{width:100%;height:32px;accent-color:var(--mat)}input[type=file
 .ticks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px;margin:6px 0 10px}.ticks label{display:flex;gap:8px;align-items:center;min-height:44px}.ticks input{width:20px;height:20px;accent-color:var(--mat)}
 ul{margin:0 0 10px;padding-left:18px}li{margin-bottom:4px}.bad{color:var(--bad)}
 .dof{display:grid;grid-template-columns:1fr auto;gap:0 8px;font-size:14px}.dof input{grid-column:1/-1}
-details{margin:8px 0}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+details{margin:8px 0}summary::before{content:'+';display:inline-block;width:18px;font-weight:700;flex:none}details[open]>summary::before{content:'\2013'}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
 table{border-collapse:collapse;width:100%;font-size:14px;margin-bottom:10px}td{padding:5px 0;border-bottom:1px solid var(--line)}td:last-child{text-align:right;font-variant-numeric:tabular-nums}
 th{text-align:start;font-weight:600;padding:5px 8px 5px 0;border-bottom:1.5px solid var(--ink)}#clear td{text-align:start;padding-inline-end:8px;vertical-align:top}
 .jr{display:grid;grid-template-columns:1fr auto;gap:8px;width:100%;text-align:start;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 2px;font-weight:600}.jr span:last-child{font-weight:400;color:var(--soft)}.jr[aria-expanded=true]{background:var(--tint);color:var(--ink)}
@@ -69,12 +69,19 @@ th{text-align:start;font-weight:600;padding:5px 8px 5px 0;border-bottom:1.5px so
     <div id="joints"></div>
     <button id="redo" style="margin-top:10px">Find the joints again</button>
   </section>
+  <section id="s6"><h2>Soft clothing</h2>
+    <p>Add a kilt, belt, sporran, coat or bag as its own STL. It is printed in flexible material and goes on the finished figure.</p>
+    <div class="row"><input type="file" id="wearFiles" accept=".stl,.obj" multiple><label class="file" for="wearFiles">Add clothing (STL or OBJ)</label><button id="kilt">Make a kilt to measure</button></div>
+    <div id="wearList" style="margin-top:8px"></div>
+    <label id="joinRow" style="display:flex;gap:8px;align-items:center;min-height:44px" hidden><input type="checkbox" id="joinWear" checked style="width:20px;height:20px;accent-color:var(--mat);flex:none">Join it all into one piece</label>
+  </section>
   <section id="s3"><h2>Build</h2>
-    <label class="f" for="material"><span>Printing in</span><select id="material"><option value="resin">Resin</option><option value="filament">Filament</option></select></label>
+    <label class="f" for="material"><span>Printing in</span><select id="material"><option value="mix">Hard and flexible resin mix</option><option value="resin">Hard resin only</option><option value="filament">Filament</option></select></label>
     <label class="f" for="accuracy"><span>Printer accuracy (± mm)</span><input type="number" id="accuracy" min="0.01" max="0.4" step="0.01" value="0.05"></label>
+    <label class="f" for="fix"><span>Joints go together with</span><select id="fix"><option value="snap">Printed snaps</option><option value="rods">Rods and glued rings</option></select></label>
     <label class="f" for="rod"><span>Metal rod (mm)</span><input type="number" id="rod" min="0.8" max="3" step="0.1" value="1.5"></label>
     <label class="f" for="hipSpread" id="spreadRow"><span>Hip spread (degrees). Less spread, smaller gap at the groin</span><input type="number" id="hipSpread" min="8" max="40" step="1" value="12"></label>
-    <label class="f" for="torso" id="torsoRow"><span>Torso</span><select id="torso"><option value="hollow">Two pinned halves, hollow</option><option value="halves">Two pinned halves, solid</option><option value="whole">One piece</option></select></label>
+    <label class="f" for="torso" id="torsoRow"><span>Torso</span><select id="torso"><option value="hollow">Hollow halves</option><option value="halves">Solid halves</option><option value="whole">One piece</option></select></label>
     <label class="f" for="torsoWall" id="wallRow"><span>Torso wall (mm, 0 = automatic)</span><input type="number" id="torsoWall" min="0" max="4" step="0.1" value="0"></label>
     <label class="f" for="elbowBend"><span>Elbow bend (degrees)</span><input type="number" id="elbowBend" min="30" max="120" step="5" value="90"></label>
     <label class="f" for="kneeBend"><span>Knee bend (degrees)</span><input type="number" id="kneeBend" min="30" max="120" step="5" value="90"></label>
@@ -92,13 +99,14 @@ th{text-align:start;font-weight:600;padding:5px 8px 5px 0;border-bottom:1.5px so
     <ul id="report"></ul>
     <div class="row" style="margin-bottom:10px"><button class="go" id="save">Save all parts (.zip)</button><button id="guide">Build guide only (PDF)</button><button id="back">Back to the dots</button></div>
     <p id="saved" class="soft" role="status"></p>
+    <label id="wearRow" style="display:flex;gap:8px;align-items:center;min-height:44px" hidden><input type="checkbox" id="showWear" checked style="width:20px;height:20px;accent-color:var(--mat);flex:none">Show the clothing</label>
     <label for="explode">Pull the parts apart</label><input type="range" id="explode" min="0" max="100" value="0">
     <div class="row"><button id="rest">Reset the pose</button><button id="act">Action pose</button></div>
     <h2 style="margin-top:14px">Clearance of every joint</h2>
     <p class="soft" id="clearNote"></p>
     <table class="stack" id="clear"><thead><tr><th>Joint</th><th>Gap each side</th><th>After printing</th><th>Result</th></tr></thead><tbody></tbody></table>
     <details open><summary>Pose each joint</summary><div id="dofs"></div></details>
-    <details><summary>Rods to cut</summary><table id="rods"></table></details>
+    <details id="rodBox"><summary>Rods to cut</summary><table id="rods"></table></details>
     <details><summary>Putting it together</summary><ul id="how"></ul></details>
   </section>
 </div>
