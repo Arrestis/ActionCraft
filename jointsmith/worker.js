@@ -23,6 +23,7 @@ onmessage = async ({ data: { id, op, args } }) => {
     if (op === 'centre') out = args.list.map(p => e.centre(solid, p, args.dir));
     if (op === 'build') out = packBuild(e, e.build(solid, args.points, args.cfg, say), move);
     if (op === 'test') { const t = e.testPiece(args.cfg, say); out = packBuild(e, t, move); t.solid.delete(); }
+    if (op === 'testhip') out = packBuild(e, e.demo(args.type, args.cfg), move);
     if (op === 'sample') out = e.testSample(args.kind, args.joint, args.cfg);
     postMessage({ id, out }, move);
   } catch (err) { postMessage({ id, error: String(err?.message || err) }); }

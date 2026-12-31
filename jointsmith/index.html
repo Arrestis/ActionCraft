@@ -38,6 +38,12 @@ ul{margin:0 0 10px;padding-left:18px}li{margin-bottom:4px}.bad{color:var(--bad)}
 .dof{display:grid;grid-template-columns:1fr auto;gap:0 8px;font-size:14px}.dof input{grid-column:1/-1}
 details{margin:8px 0}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
 table{border-collapse:collapse;width:100%;font-size:14px;margin-bottom:10px}td{padding:5px 0;border-bottom:1px solid var(--line)}td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+th{text-align:start;font-weight:600;padding:5px 8px 5px 0;border-bottom:1.5px solid var(--ink)}#clear td{text-align:start;padding-inline-end:8px;vertical-align:top}
+.jr{display:grid;grid-template-columns:1fr auto;gap:8px;width:100%;text-align:start;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 2px;font-weight:600}.jr span:last-child{font-weight:400;color:var(--soft)}.jr[aria-expanded=true]{background:var(--tint);color:var(--ink)}
+.jc{background:var(--tint);padding:4px 12px 14px;margin-bottom:8px}.jc>img{display:block;width:100%;height:auto;border-radius:8px;margin:8px 0}
+.types{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}.types button{padding:6px;text-align:start;font-size:14px;line-height:1.25;background:var(--bg);border-color:var(--line);color:var(--ink)}.types button[aria-pressed=true]{border-color:var(--mat);box-shadow:0 0 0 2px var(--mat);background:var(--bg);color:var(--ink)}.types img{display:block;width:100%;height:auto;border-radius:4px;margin-bottom:5px}.types small{display:block;font-size:13px;font-weight:400;color:var(--soft)}
+.dot.off::before{background:#bba9a2}
+@media(max-width:480px){.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}#clear td{border:0;padding:1px 0}#clear td:first-child{font-weight:600}#clear td[data-l]:not([data-l=''])::before{content:attr(data-l) ': ';color:var(--soft)}}
 @media(max-width:800px){main{display:block;height:auto}#stage{position:sticky;top:0;height:54vh;height:54dvh;z-index:4}#panel{border:0;padding:16px}h1{font-size:28px}}
 </style>
 <main>
@@ -55,23 +61,22 @@ table{border-collapse:collapse;width:100%;font-size:14px;margin-bottom:10px}td{p
     <button id="rebuild" style="margin-top:8px">Rebuild a messy mesh</button>
     <ul id="notes" class="soft" style="margin-top:10px"></ul>
   </section>
-  <section id="s2"><h2>Place the joints</h2>
-    <p>Drag each dot to the middle of its joint. Check the front view, then the side view.</p>
-    <div class="ticks" id="ticks"></div>
-    <label style="display:flex;gap:8px;align-items:center;min-height:44px"><input type="checkbox" id="mirror" checked style="width:20px;height:20px;accent-color:var(--mat)">Move left and right together</label>
-    <button id="redo">Find the joints again</button>
+  <section id="s2"><h2>Joints</h2>
+    <p>Drag each dot to the middle of its joint, in the front view and then the side view. Pick a joint here to see it and change its type.</p>
+    <label style="display:flex;gap:8px;align-items:center;min-height:44px"><input type="checkbox" id="mirror" checked style="width:20px;height:20px;accent-color:var(--mat);flex:none">Change left and right together</label>
+    <div id="joints"></div>
+    <button id="redo" style="margin-top:10px">Find the joints again</button>
   </section>
   <section id="s3"><h2>Build</h2>
     <label class="f" for="material"><span>Printing in</span><select id="material"><option value="resin">Resin</option><option value="filament">Filament</option></select></label>
-    <label class="f" for="gap"><span>Gap between moving parts (mm)</span><input type="number" id="gap" min="0.05" max="0.8" step="0.05" value="0.2"></label>
+    <label class="f" for="accuracy"><span>Printer accuracy (± mm)</span><input type="number" id="accuracy" min="0.01" max="0.4" step="0.01" value="0.05"></label>
     <label class="f" for="rod"><span>Metal rod (mm)</span><input type="number" id="rod" min="0.8" max="3" step="0.1" value="1.5"></label>
-    <label class="f" for="shoulder"><span>Shoulders</span><select id="shoulder"><option value="universal">Swing and lift</option><option value="simple">Swing only</option></select></label>
     <label class="f" for="torso"><span>Torso</span><select id="torso"><option value="whole">One piece</option><option value="halves">Two halves, solid</option><option value="hollow">Two halves, hollow</option></select></label>
     <label class="f" for="torsoWall" id="wallRow"><span>Torso wall (mm, 0 = automatic)</span><input type="number" id="torsoWall" min="0" max="4" step="0.1" value="0"></label>
     <label class="f" for="elbowBend"><span>Elbow bend (degrees)</span><input type="number" id="elbowBend" min="30" max="120" step="5" value="90"></label>
     <label class="f" for="kneeBend"><span>Knee bend (degrees)</span><input type="number" id="kneeBend" min="30" max="120" step="5" value="90"></label>
-    <div class="row"><button class="go" id="build">Build the figure</button><button id="test">Make a test arm</button></div>
-    <p class="soft" style="margin-top:8px">Print the test arm first. It has every joint type at your settings, so you can tune the gap before a full figure.</p>
+    <div class="row"><button class="go" id="build">Build the figure</button><button id="test">Make a test arm</button><button id="testhip">Make a test hip</button></div>
+    <p class="soft" style="margin-top:8px">Print a test arm or hip first. They use your joint types and settings, so you can tune the fit before a full figure.</p>
   </section>
   <section id="s5"><h2>Imported parts</h2>
     <p id="libSum"></p>
@@ -86,6 +91,9 @@ table{border-collapse:collapse;width:100%;font-size:14px;margin-bottom:10px}td{p
     <p id="saved" class="soft" role="status"></p>
     <label for="explode">Pull the parts apart</label><input type="range" id="explode" min="0" max="100" value="0">
     <div class="row"><button id="rest">Reset the pose</button><button id="act">Action pose</button></div>
+    <h2 style="margin-top:14px">Clearance of every joint</h2>
+    <p class="soft" id="clearNote"></p>
+    <table class="stack" id="clear"><thead><tr><th>Joint</th><th>Gap each side</th><th>After printing</th><th>Result</th></tr></thead><tbody></tbody></table>
     <details open><summary>Pose each joint</summary><div id="dofs"></div></details>
     <details><summary>Rods to cut</summary><table id="rods"></table></details>
     <details><summary>Putting it together</summary><ul id="how"></ul></details>

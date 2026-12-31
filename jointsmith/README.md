@@ -1,4 +1,4 @@
-# JointSmith 1.2
+# JointSmith 1.3
 
 Turns one static sculpt (STL or OBJ) into a posable 5.5 inch (140 mm) figure. A fresh companion to ActionCraft: no Blender and nothing to install.
 
@@ -8,23 +8,35 @@ Turns one static sculpt (STL or OBJ) into a posable 5.5 inch (140 mm) figure. A 
 2. Double-click it. It opens in Chrome, Edge or Firefox and works offline.
 3. Choose your sculpt, drag the dots to the joints, build, pose, then save the parts as a zip.
 
-Print the test arm first to tune the gap for your printer.
+Print the test arm and test hip first to tune the fit for your printer.
 
-## What it makes
+## Joints
 
-- Rod hinges at the elbows and knees (1.5 mm rod by default).
-- Captive swivels at the neck, waist, biceps, thighs and boots, and rod swivels where a limb is thin.
-- Shoulders that swing and lift, and hips on one hidden axle.
-- An optional torso in front and back halves, solid or hollow, which close round the neck, waist and shoulder pegs. The hollow wall is 6% of the torso width (1.2 to 2.5 mm) unless you set it.
-- Rod holes sized from the 97 imported part files in ActionCraft's joint library. Add more `*_joint_presets.json` files in the page.
+Pick any joint in the list to see its picture, change its type and read its clearance.
+
+| Where | Types |
+| --- | --- |
+| Neck, waist | Captive swivel, captive ball, rod swivel |
+| Shoulders | Disc and peg, captive ball, captive swivel |
+| Biceps, thighs | Captive swivel, rod swivel |
+| Elbows, knees | Rod hinge, captive swivel |
+| Wrists | Rod swivel, captive swivel, rocker hinge, captive ball |
+| Hips | Barbell ball (swings and spreads), T-crotch axle |
+| Boot tops | Captive swivel, rocker hinge, captive ball, rod swivel |
+
+Any joint can also be switched off.
+
+**Clearance.** Each joint's gap is calculated from its type, the material and your printer's accuracy, and you can set your own. The build then reports the range after printing, the measured gap, the thinnest wall and any wobble. Rod holes use the fits measured in ActionCraft's 97 imported part files.
+
+**Torso.** One piece, two solid halves, or two hollow halves.
 
 ## Known limits
 
-- Hips swing forward and back, not sideways.
+- A captive ball needs a limb about 8 mm thick, so most 5.5 inch wrists are too thin for one.
 - Leg joints switch off when a robe or coat joins the legs.
 - Not yet test-printed. Tested on made-up figures only.
 
 ## For developers
 
-`index.html`, `ui.js`, `engine.js`, `worker.js`, `library.js` and `files.js` are the source. `build-offline.mjs` packs them into `JointSmith.html`.
+`index.html`, `ui.js`, `engine.js`, `worker.js`, `types.js`, `pictures.js`, `library.js` and `files.js` are the source. `build-offline.mjs` packs them into `JointSmith.html`.
 Uses [Manifold](https://github.com/elalish/manifold) (Apache-2.0) and [three.js](https://threejs.org) (MIT).
