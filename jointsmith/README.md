@@ -22,7 +22,7 @@ Pick any joint in the list to see its picture, change its type and read its clea
 | Biceps, thighs | Captive swivel, rod swivel |
 | Elbows, knees | Rod hinge, captive swivel |
 | Wrists | Rod swivel, captive swivel, rocker hinge, captive ball |
-| Hips | Barbell ball, ball and socket (a separate stud for each leg), T-crotch axle |
+| Hips | T-joint (swings and spreads, like later Character Options figures), T-bar (swings only, like the standard ones), ball and socket, barbell ball |
 | Boot tops | Captive swivel, rocker hinge, captive ball, rod swivel |
 
 Any joint can also be switched off.

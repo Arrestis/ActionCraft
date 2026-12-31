@@ -2,7 +2,8 @@ name: JointSmith
 
 # Builds the JointSmith desktop app (jointsmith/desktop) for Windows, macOS and Linux.
 # Every packaged app must open, joint the sample figure and save its parts before anything is released.
-# To release: set the version in jointsmith/desktop/package.json, then push a tag such as jointsmith-v1.5.0.
+# To release: set the version in jointsmith/desktop/package.json, then either push a tag such as jointsmith-v1.5.0,
+# or, once this file is on the main branch, open Actions > JointSmith > Run workflow and tick "Publish a release".
 # ActionCraft's own release.yml only answers to tags that start with "v", so the two never mix.
 on:
   push:
@@ -10,6 +11,11 @@ on:
     tags: ["jointsmith-v*"]
     paths: ["jointsmith/**", ".github/workflows/jointsmith.yml"]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -98,7 +104,7 @@ jobs:
 
   release:
     name: Release
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || inputs.publish
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -112,4 +118,5 @@ jobs:
         run: |
           cp jointsmith/JointSmith.html files/
           cd files && test "$(ls | wc -l)" -eq 7 && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
-          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --latest=false --title "JointSmith ${GITHUB_REF_NAME#jointsmith-v}" --notes-file jointsmith/desktop/RELEASE.md
+          version=$(jq -r .version jointsmith/desktop/package.json)
+          gh release create "jointsmith-v$version" files/* --target "$GITHUB_SHA" --latest=false --title "JointSmith $version" --notes-file jointsmith/desktop/RELEASE.md

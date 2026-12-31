@@ -120,12 +120,12 @@ $('rebuild').onclick = () => job('Rebuilding the skin', () => load(source, $('fn
 $('redo').onclick = () => job('Finding the joints', async () => { const r = await ask('detect'); points = r.found.points; makeDots(); if (built) back(); draw(); });
 
 // ------------------------------------------------------------------ settings, remembered in this browser
-const FIELDS = ['height', 'material', 'accuracy', 'rod', 'torso', 'torsoWall', 'elbowBend', 'kneeBend'];
+const FIELDS = ['hipSpread', 'height', 'material', 'accuracy', 'rod', 'torso', 'torsoWall', 'elbowBend', 'kneeBend'];
 function keep() { try { localStorage.setItem('jointsmith', JSON.stringify(Object.fromEntries(FIELDS.map(f => [f, $(f).value])))); } catch { } }
 try { const s = JSON.parse(localStorage.getItem('jointsmith') || '{}'); for (const f of FIELDS) if (s[f]) $(f).value = s[f]; } catch { }
 for (const f of FIELDS) $(f).addEventListener('change', () => { if (f === 'material') $('accuracy').value = MATERIALS[$('material').value].accuracy; const i = $(f); if (i.type === 'number') i.value = Math.min(+i.max, Math.max(+i.min, i.value === '' ? +i.defaultValue : +i.value)); keep(); stale(); showJoints(); });
 const showWall = () => { $('wallRow').hidden = $('torso').value !== 'hollow'; }; $('torso').addEventListener('change', showWall); showWall();
-const config = () => ({ fits: $('useLib').checked ? learn(library) : null, material: $('material').value, accuracy: +$('accuracy').value, types: { ...types }, gaps: { ...gaps }, rod: +$('rod').value, torso: $('torso').value, torsoWall: +$('torsoWall').value, elbowBend: +$('elbowBend').value, kneeBend: +$('kneeBend').value });
+const config = () => ({ fits: $('useLib').checked ? learn(library) : null, material: $('material').value, accuracy: +$('accuracy').value, types: { ...types }, gaps: { ...gaps }, rod: +$('rod').value, torso: $('torso').value, torsoWall: +$('torsoWall').value, elbowBend: +$('elbowBend').value, kneeBend: +$('kneeBend').value, spread: +$('hipSpread').value });
 
 // ------------------------------------------------------------------ imported part files
 let added = []; try { added = JSON.parse(localStorage.getItem('jointsmith-parts') || '[]'); if (!Array.isArray(added)) added = []; } catch { }
@@ -206,10 +206,10 @@ function back() { if (!source) return; job('Going back', async () => { const p =
 $('back').onclick = back;
 $('build').onclick = () => job('Cutting the joints', async () => { const at = picked, close = closeUp; showBuild(await ask('build', { points, cfg: config() }), fileName); if (at) { pick(at); if (close) lookAt(at); } });
 $('test').onclick = () => job('Making the test arm', async () => showBuild(await ask('test', { cfg: config() }), 'test-arm'));
-$('testhip').onclick = () => job('Making the test hip', async () => showBuild(await ask('testhip', { type: { tbar: 'tbar', ball: 'hip-ball' }[types.hipL] || 'barbell', cfg: config() }), 'test-hip'));
+$('testhip').onclick = () => job('Making the test hip', async () => showBuild(await ask('testhip', { type: { tbar: 'tbar', ball: 'hip-ball', barbell: 'barbell' }[types.hipL] || 'tdisc', cfg: config() }), 'test-hip'));
 function showBuild(b, name) {
   clear(); closeUp = null; built = b; b.file = name; b.byId = Object.fromEntries(b.joints.map(j => [j.id, j])); pose = {}; b.meshes = [];
-  b.parts.forEach((p, i) => add(p, p.name.startsWith('Shoulder link') ? mats.hw : i % 2 ? mats.b : mats.a)); b.hardware.forEach(h => add(h, h.metal ? mats.metal : mats.hw));
+  b.parts.forEach((p, i) => add(p, / link /.test(p.name) ? mats.hw : i % 2 ? mats.b : mats.a)); b.hardware.forEach(h => add(h, h.metal ? mats.metal : mats.hw));
   function add(p, m) { const g = geo(p), o = new THREE.Mesh(g, m), c = g.boundingBox.getCenter(new THREE.Vector3()); o.matrixAutoUpdate = false; world.add(o); b.meshes.push({ o, name: p.name, node: p.node, half: p.name === 'Torso front' ? -1 : p.name === 'Torso back' ? 1 : 0, c: [c.x, c.y, c.z] }); }
   const bad = b.joints.filter(j => !j.ok), good = b.joints.length - bad.length, moves = b.nodes.reduce((s, n) => s + n.dofs.length, 0);
   $('sum').textContent = `${moves} points of movement, ${b.parts.length} parts`;
@@ -244,7 +244,8 @@ function steps(b) {
   const l = ['Wash, cure and clean the parts. Test every fit dry before using glue.'];
   if (b.joints.some(j => j.ok && (j.key === 'collar' || j.key === 'disc'))) l.push('Captive swivels: clip the two collar halves around the thin neck of the peg, behind its wide end. Push peg and collar into the socket together, then glue only the outside of the collar. Keep glue off the peg, so it can turn.');
   if (b.parts.some(p => p.name === 'Torso back')) l.push('Torso: lay the shoulder links, neck peg and waist peg in the back half, then close the front half over them. Check that everything turns, then glue only the flat edges. Keep glue away from the pegs. Fit the arms afterwards.');
-  else if (b.parts.some(p => /link/.test(p.name))) l.push('Shoulders: fit the link and its collar to the torso first. Then slide the arm over the flat end and push the rod in from the back.');
+  else if (b.parts.some(p => /Shoulder link/.test(p.name))) l.push('Shoulders: fit the link and its collar to the torso first. Then slide the arm over the flat end and push the rod in from the back.');
+  if (b.parts.some(p => /Hip link/.test(p.name))) l.push('Hips: clip the collar halves round the peg of each hip link, push one into each side of the hole through the crotch, and glue only the outside of the collars. Both pegs should spin. Then slide each thigh over its link and push the rod in from the back.');
   if (b.hardware.some(h => /^Hip .* stud$/.test(h.name))) l.push('Hips: glue the wide end of each ball stud into its pocket in the crotch and let it set. Clip the collar halves round the stem, push the ball into its thigh, then glue only the outside of the collar. Do one leg at a time. If a ball is floppy, a thin coat of clear varnish on it tightens the hold.');
   if (b.hardware.some(h => h.name === 'Hip barbell')) l.push('Hips: slide the barbell through the crotch and glue its middle there. Clip the collar halves round each stem, behind the ball. Push each ball into its thigh and glue only the outside of the collar. If a ball is floppy, a thin coat of clear varnish on it tightens the hold.');
   if (b.hardware.some(h => h.name === 'Hip axle')) l.push('Hips: slide the axle through the crotch and glue it there. Fit the collar halves on each end, then glue the collars into the thighs.');

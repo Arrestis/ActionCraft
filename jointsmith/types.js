@@ -7,7 +7,8 @@ export const TYPES = {
   rocker: { name: 'Rocker hinge', does: 'Tips both ways', how: 'A rod hinge cut to tip forward and back.' },
   disc: { name: 'Disc and peg', does: 'Swings and lifts', how: 'The arm hinges on a flat link, and the peg on the other end of the link swivels in the body.' },
   barbell: { name: 'Barbell ball', does: 'Swings and spreads', how: 'A bar glued through the crotch has a ball at each end. Each ball swivels inside a thigh, held by a split collar.' },
-  tbar: { name: 'T-crotch axle', does: 'Swings only', how: 'Both legs turn on one hidden axle, like the simpler Character Options figures.' },
+  tdisc: { name: 'T-joint', does: 'Swings and spreads', how: 'Like the later Character Options figures, which also move a little to the side. A peg swivels in the crotch to swing the leg, and a rod hinge inside the thigh lets it out sideways.' },
+  tbar: { name: 'T-bar', does: 'Swings only', how: 'Like the standard Character Options T-bar. Both legs turn on one hidden bar, and the thigh swivel below gives the rotation. The simplest hip, with the smallest gaps.' },
   none: { name: 'No joint', does: 'Stays solid', how: 'The sculpt is not cut here.' },
 };
 export const KINDS = {
@@ -17,7 +18,7 @@ export const KINDS = {
   elbow: { name: 'Elbow', pair: true, types: ['hinge', 'collar', 'none'] },
   wrist: { name: 'Wrist', pair: true, types: ['rodpin', 'collar', 'rocker', 'ball', 'none'] },
   waist: { name: 'Waist', types: ['collar', 'ball', 'rodpin', 'none'] },
-  hip: { name: 'Hip', pair: true, together: true, types: ['barbell', 'ball', 'tbar', 'none'] },
+  hip: { name: 'Hip', pair: true, together: true, types: ['tdisc', 'ball', 'barbell', 'tbar', 'none'] },
   thigh: { name: 'Thigh', pair: true, types: ['collar', 'rodpin', 'none'] },
   knee: { name: 'Knee', pair: true, types: ['hinge', 'collar', 'none'] },
   ankle: { name: 'Boot top', pair: true, types: ['collar', 'rocker', 'ball', 'rodpin', 'none'] },

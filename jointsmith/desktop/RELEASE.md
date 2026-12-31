@@ -22,7 +22,8 @@ The apps aren't signed with a paid certificate, so your computer will warn you.
 
 ## What it does
 
-- A choice of joint for every spot, each with a picture. Hips can be a barbell ball, a ball and socket, or a T-crotch axle.
+- A choice of joint for every spot, each with a picture. Hips can be a T-bar that swings, like standard Character Options figures, a T-joint that also spreads, like the later ones, a ball and socket, or a barbell ball.
+- Hip spread you can set. Less spread leaves a smaller gap at the groin.
 - A gap calculated for each joint from its type, your material and your printer's accuracy.
 - A solid or hollow two-part torso.
 - Test arm and test hip prints, so you can tune the fit first.
