@@ -1,6 +1,6 @@
-# JointSmith 1.5
+# JointSmith 1.6
 
-Turns one static sculpt (STL or OBJ) into a posable 5.5 inch (140 mm) figure. A fresh companion to ActionCraft that needs no Blender.
+Turns one static sculpt (STL or OBJ) of a person, gorilla or four-legged animal into a posable figure. A fresh companion to ActionCraft that needs no Blender.
 
 ## Get it
 
@@ -17,7 +17,8 @@ Pick any joint in the list to see its picture, change its type and read its clea
 
 | Where | Types |
 | --- | --- |
-| Neck, waist | Captive swivel, captive ball, rod swivel |
+| Neck | Drop into the collar (head and neck in one piece), captive swivel, captive ball, rod swivel |
+| Waist | Captive swivel, captive ball, rod swivel |
 | Shoulders | Disc and peg, ball and socket, captive swivel |
 | Biceps, thighs | Captive swivel, rod swivel |
 | Elbows, knees | Rod hinge, captive swivel |
@@ -27,6 +28,8 @@ Pick any joint in the list to see its picture, change its type and read its clea
 
 Any joint can also be switched off.
 
+**Animals.** Gorillas and four-legged animals are recognised when you load them, or pick the body yourself. Shoulders and hips use a side swivel that swings forward and back. Four-legged animals also get hocks and a tail joint.
+
 **Clearance.** Each joint's gap is calculated from its type, the material and your printer's accuracy, and you can set your own. The build then reports the range after printing, the measured gap, the thinnest wall and any wobble. Rod holes use the fits measured in ActionCraft's 97 imported part files.
 
 **Torso.** One piece, two solid halves, or two hollow halves.
@@ -35,7 +38,9 @@ Any joint can also be switched off.
 
 - A captive ball needs a limb about 8 mm thick, so most 5.5 inch wrists are too thin for one.
 - Leg joints switch off when a robe or coat joins the legs.
-- Not yet test-printed. Tested on made-up figures only.
+- Animal legs swing forward and back only, not sideways. Legs thinner than about 4 mm stay solid.
+- An animal in a running pose, or with a tail touching its legs, may need its dots placed by hand or stay solid there.
+- Not yet test-printed.
 
 ## For developers
 

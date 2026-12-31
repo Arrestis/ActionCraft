@@ -9,10 +9,12 @@ export const TYPES = {
   barbell: { name: 'Barbell ball', does: 'Swings and spreads', how: 'A bar glued through the crotch has a ball at each end. Each ball swivels inside a thigh, held by a split collar.' },
   tdisc: { name: 'T-joint', does: 'Swings and spreads', how: 'Like the later Character Options figures, which also move a little to the side. A peg swivels in the crotch to swing the leg, and a rod hinge inside the thigh lets it out sideways.' },
   tbar: { name: 'T-bar', does: 'Swings only', how: 'Like the standard Character Options T-bar. Both legs turn on one hidden bar, and the thigh swivel below gives the rotation. The simplest hip, with the smallest gaps.' },
+  tucked: { name: 'Drop into the collar', does: 'Turns, keeps the collar whole', how: 'Head and neck are one piece. The cut follows the gap inside the collar and under the hair, so no line crosses the skin or the shirt. A peg on the bottom of the neck turns in the torso, held by a split collar hidden down inside.' },
+  swing: { name: 'Side swivel', does: 'Swings forward and back', how: 'The top of the leg is a round disc that turns against the side of the body on a captive peg. Where the body is too narrow for a peg, a metal rod is used.' },
   none: { name: 'No joint', does: 'Stays solid', how: 'The sculpt is not cut here.' },
 };
 export const KINDS = {
-  neck: { name: 'Neck', types: ['collar', 'ball', 'rodpin', 'none'] },
+  neck: { name: 'Neck', types: ['collar', 'tucked', 'ball', 'rodpin', 'none'] },
   shoulder: { name: 'Shoulder', pair: true, types: ['disc', 'ball', 'collar', 'none'] },
   bicep: { name: 'Bicep', pair: true, types: ['collar', 'rodpin', 'none'] },
   elbow: { name: 'Elbow', pair: true, types: ['hinge', 'collar', 'none'] },
@@ -23,6 +25,16 @@ export const KINDS = {
   knee: { name: 'Knee', pair: true, types: ['hinge', 'collar', 'none'] },
   ankle: { name: 'Boot top', pair: true, types: ['collar', 'rocker', 'ball', 'rodpin', 'none'] },
 };
+/** Animals use the same joints with their own names, choices and starting types. 'ape' walks on its knuckles, 'four' stands on four legs. */
+const PERSON = Object.fromEntries(Object.entries(KINDS).map(([k, v]) => [k, { name: v.name, types: v.types }]));
+KINDS.tail = { name: 'Tail', types: ['collar', 'ball', 'rodpin', 'none'] };
+const BODIES = {
+  person: {},
+  ape: { shoulder: { types: ['swing', 'disc', 'ball', 'none'] }, hip: { types: ['swing', 'none'] }, waist: { name: 'Middle' }, ankle: { name: 'Ankle' } },
+  four: { shoulder: { types: ['swing', 'none'] }, hip: { types: ['swing', 'none'] }, bicep: { name: 'Front leg twist', types: ['none', 'collar', 'rodpin'] }, thigh: { name: 'Back leg twist', types: ['none', 'collar', 'rodpin'] }, wrist: { name: 'Front ankle', types: ['rocker', 'rodpin', 'collar', 'none'] }, ankle: { name: 'Hock', types: ['rocker', 'rodpin', 'collar', 'none'] }, waist: { name: 'Middle', types: ['none', 'collar', 'ball', 'rodpin'] } },
+};
+export let bodyKind = 'person';
+export function setBody(kind) { bodyKind = BODIES[kind] ? kind : 'person'; for (const k in PERSON) Object.assign(KINDS[k], PERSON[k], BODIES[bodyKind][k] || {}); KINDS.hip.together = bodyKind === 'person'; }
 /** Some types look and read differently at the shoulder and hip. */
 const SPECIAL = {
   'shoulder-ball': { name: 'Ball and socket', does: 'Swings and lifts', how: 'A ball stud is glued into the chest. The ball swivels in a socket inside the arm, held by a split collar.' },

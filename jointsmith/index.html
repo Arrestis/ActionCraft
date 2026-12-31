@@ -52,11 +52,13 @@ th{text-align:start;font-weight:600;padding:5px 8px 5px 0;border-bottom:1.5px so
   <div id="dots"></div><p id="hint">Loading the 3D view</p><div id="busy" role="status" hidden></div>
 </div>
 <div id="panel">
-  <header><h1>JointSmith</h1><p class="soft" style="margin-top:8px">Turns a static sculpt into a posable figure: rod hinges at the elbows and knees, captive swivels, and a two-way shoulder. Your sculpt stays on this device.</p></header>
+  <header><h1>JointSmith</h1><p class="soft" style="margin-top:8px">Turns a static sculpt of a person, gorilla or four-legged animal into a posable figure. Your sculpt stays on this device.</p></header>
   <section id="s1"><h2>Load a sculpt</h2>
     <div class="row"><input type="file" id="file" accept=".stl,.obj"><label class="file" for="file">Choose STL or OBJ</label><button id="demo">Sample figure</button></div>
     <p class="soft" id="fname" style="margin-top:8px">Showing the sample figure.</p>
-    <label class="f" for="height"><span>Figure height (mm)</span><input type="number" id="height" min="60" max="400" step="1" value="140"></label>
+    <label class="f" for="height"><span>Height (mm)</span><input type="number" id="height" min="30" max="400" step="1" value="140"></label>
+    <label class="f" for="body"><span>Body</span><select id="body"><option value="auto">Find out for me</option><option value="person">Person</option><option value="ape">Gorilla or ape</option><option value="four">Four legs</option></select></label>
+    <p class="soft" id="scale" hidden></p>
     <div class="row"><button id="tFace">Turn around</button><button id="tX">Tip forward</button><button id="tY">Roll sideways</button></div>
     <button id="rebuild" style="margin-top:8px">Rebuild a messy mesh</button>
     <ul id="notes" class="soft" style="margin-top:10px"></ul>
@@ -71,8 +73,8 @@ th{text-align:start;font-weight:600;padding:5px 8px 5px 0;border-bottom:1.5px so
     <label class="f" for="material"><span>Printing in</span><select id="material"><option value="resin">Resin</option><option value="filament">Filament</option></select></label>
     <label class="f" for="accuracy"><span>Printer accuracy (± mm)</span><input type="number" id="accuracy" min="0.01" max="0.4" step="0.01" value="0.05"></label>
     <label class="f" for="rod"><span>Metal rod (mm)</span><input type="number" id="rod" min="0.8" max="3" step="0.1" value="1.5"></label>
-    <label class="f" for="hipSpread"><span>Hip spread (degrees). Less spread, smaller gap at the groin</span><input type="number" id="hipSpread" min="8" max="40" step="1" value="20"></label>
-    <label class="f" for="torso"><span>Torso</span><select id="torso"><option value="whole">One piece</option><option value="halves">Two halves, solid</option><option value="hollow">Two halves, hollow</option></select></label>
+    <label class="f" for="hipSpread" id="spreadRow"><span>Hip spread (degrees). Less spread, smaller gap at the groin</span><input type="number" id="hipSpread" min="8" max="40" step="1" value="20"></label>
+    <label class="f" for="torso" id="torsoRow"><span>Torso</span><select id="torso"><option value="whole">One piece</option><option value="halves">Two halves, solid</option><option value="hollow">Two halves, hollow</option></select></label>
     <label class="f" for="torsoWall" id="wallRow"><span>Torso wall (mm, 0 = automatic)</span><input type="number" id="torsoWall" min="0" max="4" step="0.1" value="0"></label>
     <label class="f" for="elbowBend"><span>Elbow bend (degrees)</span><input type="number" id="elbowBend" min="30" max="120" step="5" value="90"></label>
     <label class="f" for="kneeBend"><span>Knee bend (degrees)</span><input type="number" id="kneeBend" min="30" max="120" step="5" value="90"></label>

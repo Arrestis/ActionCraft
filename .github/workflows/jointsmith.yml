@@ -2,7 +2,7 @@ name: JointSmith
 
 # Builds the JointSmith desktop app (jointsmith/desktop) for Windows, macOS and Linux.
 # Every packaged app must open, joint the sample figure and save its parts before anything is released.
-# To release: set the version in jointsmith/desktop/package.json, then either push a tag such as jointsmith-v1.5.0,
+# To release: set the version in jointsmith/desktop/package.json, then either push a tag such as jointsmith-v1.6.0,
 # or, once this file is on the main branch, open Actions > JointSmith > Run workflow and tick "Publish a release".
 # ActionCraft's own release.yml only answers to tags that start with "v", so the two never mix.
 on:

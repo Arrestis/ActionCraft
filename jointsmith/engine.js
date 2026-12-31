@@ -1,7 +1,7 @@
 // JointSmith engine: turns one static sculpt into posable parts.
 // Millimetres, Z up, the figure faces -Y, its left hand is on +X. Needs the Manifold geometry kernel.
 
-import { KINDS, typeInfo, kindOf } from './types.js';
+import { KINDS, typeInfo, kindOf, setBody } from './types.js';
 
 export const V = {
   add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
@@ -96,17 +96,58 @@ export function makeEngine(wasm) {
     let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
     for (let i = 0; i < pos.length; i++) { const k = i % 3; if (pos[i] < lo[k]) lo[k] = pos[i]; if (pos[i] > hi[k]) hi[k] = pos[i]; }
     const size = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1, q = 2e6 / size;
-    const map = new Map(), verts = [], n = pos.length / 3, idx = new Uint32Array(n);
+    // an open hash table in typed arrays: a sculpt can have millions of triangles, and a Map of strings would need gigabytes
+    const n = pos.length / 3, idx = new Uint32Array(n); let bits = 12; while ((1 << bits) < n / 2 && bits < 26) bits++;
+    let mask = (1 << bits) - 1, table = new Int32Array(mask + 1).fill(-1), verts = new Float32Array(3 * Math.max(1024, Math.ceil(n / 5))), grid = new Int32Array(verts.length), count = 0;
+    const spot = (x, y, z) => { let h = Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791); h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d); h = (h ^ (h >>> 13)) & mask; for (;;) { const v = table[h]; if (v < 0 || grid[3 * v] === x && grid[3 * v + 1] === y && grid[3 * v + 2] === z) return h; h = (h + 1) & mask; } };
     for (let i = 0; i < n; i++) {
-      const x = Math.round((pos[3 * i] - lo[0]) * q), y = Math.round((pos[3 * i + 1] - lo[1]) * q), z = Math.round((pos[3 * i + 2] - lo[2]) * q);
-      const key = (x * 2097152 + y) + ':' + z;
-      let v = map.get(key);
-      if (v === undefined) { v = verts.length / 3; map.set(key, v); verts.push(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]); }
+      const x = Math.round((pos[3 * i] - lo[0]) * q), y = Math.round((pos[3 * i + 1] - lo[1]) * q), z = Math.round((pos[3 * i + 2] - lo[2]) * q); let h = spot(x, y, z), v = table[h];
+      if (v < 0) {
+        if (3 * count + 3 > verts.length) { const a = new Float32Array(verts.length * 2), b = new Int32Array(a.length); a.set(verts); b.set(grid); verts = a; grid = b; }
+        if (count > 0.7 * mask) { mask = mask * 2 + 1; table = new Int32Array(mask + 1).fill(-1); for (let k = 0; k < count; k++) table[spot(grid[3 * k], grid[3 * k + 1], grid[3 * k + 2])] = k; h = spot(x, y, z); }
+        v = table[h] = count++; for (let k = 0; k < 3; k++) verts[3 * v + k] = pos[3 * i + k]; grid[3 * v] = x; grid[3 * v + 1] = y; grid[3 * v + 2] = z;
+      }
       idx[i] = v;
     }
-    const tris = [];
-    for (let i = 0; i < n; i += 3) if (idx[i] !== idx[i + 1] && idx[i + 1] !== idx[i + 2] && idx[i] !== idx[i + 2]) tris.push(idx[i], idx[i + 1], idx[i + 2]);
-    return { verts: new Float32Array(verts), tris: new Uint32Array(tris), lo, hi };
+    let t = 0; for (let i = 0; i < n; i += 3) if (idx[i] !== idx[i + 1] && idx[i + 1] !== idx[i + 2] && idx[i] !== idx[i + 2]) { idx[t++] = idx[i]; idx[t++] = idx[i + 1]; idx[t++] = idx[i + 2]; }
+    return { verts: verts.slice(0, 3 * count), tris: idx.slice(0, t), lo, hi };
+  }
+
+  /** Quick first thinning for sculpts with millions of triangles. A point is folded into a neighbour only if that neighbour lies within `tol` of every
+      face around the point, counting what earlier folds already moved, and only where the surface keeps its shape and stays closed. */
+  function decimate(P, F, goal, tol, say) {
+    const nv = P.length / 3, start = new Uint32Array(nv + 1), err = new Float32Array(nv), busyV = new Uint8Array(nv), mark = new Int32Array(nv).fill(-1); let nt = F.length / 3, stamp = 0; F = F.slice();
+    const ring = new Uint32Array(64), N = new Float64Array(192);
+    for (let pass = 0; pass < 60 && nt > goal; pass++) {
+      const cap = tol * Math.min(1, 0.25 + pass * 0.08); if (pass % 4 === 0) say?.(`Thinning a very detailed mesh, ${(nt / 1e6).toFixed(1)} million triangles`);
+      start.fill(0); for (let i = 0; i < 3 * nt; i++) start[F[i] + 1]++; for (let i = 0; i < nv; i++) start[i + 1] += start[i];
+      const at = start.slice(0, nv), adj = new Uint32Array(3 * nt); for (let i = 0; i < 3 * nt; i++) adj[at[F[i]]++] = i / 3 | 0;
+      busyV.fill(0); let gone = 0;
+      for (let v0 = 0; v0 < nv && nt - gone > goal; v0++) {
+        const v = pass & 1 ? nv - 1 - v0 : v0, a = start[v], b = start[v + 1], deg = b - a; if (busyV[v] || deg < 3 || deg > 20) continue;
+        // neighbours of v, and the planes of its faces
+        stamp++; let nr = 0, ok = true;
+        for (let i = a; i < b && ok; i++) { const t = 3 * adj[i], A = 3 * F[t], B = 3 * F[t + 1], C = 3 * F[t + 2], ux = P[B] - P[A], uy = P[B + 1] - P[A + 1], uz = P[B + 2] - P[A + 2], wx = P[C] - P[A], wy = P[C + 1] - P[A + 1], wz = P[C + 2] - P[A + 2]; let x = uy * wz - uz * wy, y = uz * wx - ux * wz, z = ux * wy - uy * wx; const l = Math.sqrt(x * x + y * y + z * z) || 1e-30, k = 3 * (i - a); N[k] = x / l; N[k + 1] = y / l; N[k + 2] = z / l;
+          for (let j = 0; j < 3; j++) { const q = F[t + j]; if (q === v) continue; if (busyV[q]) { ok = false; break; } if (mark[q] !== stamp) { mark[q] = stamp; ring[nr++] = q; } } }
+        if (!ok || nr !== deg) continue; // busy, or an open or pinched edge
+        const vx = P[3 * v], vy = P[3 * v + 1], vz = P[3 * v + 2]; let best = -1, least = cap - err[v];
+        for (let j = 0; j < nr; j++) { const u = ring[j], x = P[3 * u] - vx, y = P[3 * u + 1] - vy, z = P[3 * u + 2] - vz; let far = 0; for (let i = 0; i < deg && far < least; i++) far = Math.max(far, Math.abs(N[3 * i] * x + N[3 * i + 1] * y + N[3 * i + 2] * z)); if (far >= least) continue;
+          // no face may flip or become a sliver
+          let good = true; for (let i = a; i < b && good; i++) { const t = 3 * adj[i], f0 = F[t], f1 = F[t + 1], f2 = F[t + 2]; if (f0 === u || f1 === u || f2 === u) continue; const A = 3 * (f0 === v ? u : f0), B = 3 * (f1 === v ? u : f1), C = 3 * (f2 === v ? u : f2), ux = P[B] - P[A], uy = P[B + 1] - P[A + 1], uz = P[B + 2] - P[A + 2], wx = P[C] - P[A], wy = P[C + 1] - P[A + 1], wz = P[C + 2] - P[A + 2], X = uy * wz - uz * wy, Y = uz * wx - ux * wz, Z = ux * wy - uy * wx, l = Math.sqrt(X * X + Y * Y + Z * Z), k = 3 * (i - a); const side = Math.max(ux * ux + uy * uy + uz * uz, wx * wx + wy * wy + wz * wz); if (l < 0.04 * side || X * N[k] + Y * N[k + 1] + Z * N[k + 2] < 0.7 * l) good = false; }
+          if (!good) continue;
+          // the two ends may share only the two corners beside their edge, or the skin would pinch
+          let shared = 0; const seen = ++stamp; for (let i = start[u]; i < start[u + 1]; i++) { const t = 3 * adj[i]; for (let q = 0; q < 3; q++) { const o = F[t + q]; if (o !== u && o !== v && mark[o] !== seen) { mark[o] = seen; for (let c = 0; c < nr; c++) if (ring[c] === o) { shared++; break; } } } }
+          if (shared === 2) { best = u; least = far; } }
+        if (best < 0) continue;
+        for (let i = a; i < b; i++) { const t = 3 * adj[i]; for (let q = 0; q < 3; q++) if (F[t + q] === v) F[t + q] = best; if (F[t] === F[t + 1] || F[t + 1] === F[t + 2] || F[t] === F[t + 2]) gone++; }
+        err[best] = Math.max(err[best], err[v] + least); busyV[v] = 1; for (let j = 0; j < nr; j++) busyV[ring[j]] = 1;
+      }
+      if (gone < nt * 0.004 && pass > 10) break;
+      let w = 0; for (let i = 0; i < 3 * nt; i += 3) if (F[i] !== F[i + 1] && F[i + 1] !== F[i + 2] && F[i] !== F[i + 2]) { F[w] = F[i]; F[w + 1] = F[i + 1]; F[w + 2] = F[i + 2]; w += 3; } nt = w / 3;
+    }
+    const map = new Int32Array(nv).fill(-1), out = new Uint32Array(3 * nt), q = []; let n = 0; for (let i = 0; i < 3 * nt; i++) { const v = F[i]; if (map[v] < 0) map[v] = n++; out[i] = map[v]; }
+    const verts = new Float32Array(3 * n); for (let v = 0; v < nv; v++) if (map[v] >= 0) for (let k = 0; k < 3; k++) verts[3 * map[v] + k] = P[3 * v + k];
+    return { verts, tris: out };
   }
 
   function tryManifold(verts, tris) {
@@ -221,6 +262,15 @@ export function makeEngine(wasm) {
   }
 
   /** Triangle soup in, one solid out. */
+  // Cutting joints needs many copies of the sculpt, so more triangles than this can use up the engine's memory. A 0.02 mm change is finer than a resin printer's pixels.
+  const MOST = 260000;
+  const tellThin = (m, notes, from, used) => notes.push(`This sculpt has ${from.toLocaleString('en')} triangles, more than a printer can show. It was thinned to ${m.numTri().toLocaleString('en')}, which moves the surface by about ${used} mm or less almost everywhere.`);
+  function thin(m, notes, from = m.numTri()) {
+    let used = 0;
+    for (const e of [0.004, 0.008, 0.014, 0.022, 0.035, 0.05]) { if (m.numTri() <= MOST) break; const t = m.simplify(e); m.delete(); m = t; used = e; }
+    if (m.numTri() < 0.95 * from) tellThin(m, notes, from, Math.round(1000 * (used + (from > 600000 ? 0.02 : 0))) / 1000);
+    return m;
+  }
   function load(pos, opt = {}, say) {
     say?.('Reading the mesh');
     const w = weld(pos), notes = [];
@@ -234,14 +284,18 @@ export function makeEngine(wasm) {
     for (let i = 0; i < vs.length; i++) { const k = i % 3; lo[k] = Math.min(lo[k], vs[i]); hi[k] = Math.max(hi[k], vs[i]); }
     const s = (opt.height || 140) / (hi[2] - lo[2]), c = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]];
     for (let i = 0; i < vs.length; i++) { const k = i % 3; vs[i] = (vs[i] - c[k]) * s; }
-    let m = opt.rebuild ? null : tryManifold(vs, w.tris), rebuilt = false;
+    const given = w.tris.length / 3; let m = null, rebuilt = false, quick = false;
+    if (!opt.rebuild && given > 600000) { const d = decimate(vs, w.tris, 330000, 0.02, say); m = tryManifold(d.verts, d.tris); quick = !!m; }
+    if (!opt.rebuild && !m) m = tryManifold(vs, w.tris);
     if (m && m.volume() < 0) { m.delete(); m = null; notes.push('The surface was inside out, so it was rebuilt.'); }
+    if (m && m.numTri() > MOST) { say?.('Thinning a very detailed mesh'); m = thin(m, notes, given); } else if (quick) tellThin(m, notes, given, 0.02);
     if (m) {
       const shells = m.decompose();
       if (shells.length > 1) {
         const solid = shells.filter(x => x.volume() > 0.5), hollow = shells.some(x => x.volume() < -5);
         if (hollow) notes.push('This sculpt is hollow. The hollow was filled, because joints need solid material.');
         if (solid.length > 60) m = null;
+        else if (solid.length === 1) m = solid[0]; // the rest were specks
         else { say?.('Joining overlapping pieces'); m = Manifold.union(solid); notes.push(`${solid.length} overlapping pieces were joined into one solid.`); }
       }
     }
@@ -251,7 +305,7 @@ export function makeEngine(wasm) {
       if (c.length) m = c.length > 1 ? Manifold.union(c) : c[0];
       notes.push('The mesh had holes or bad edges, so a clean skin was rebuilt from it. Detail finer than about 0.4 mm is softened.');
     }
-    if (m.numTri() > 700000) { m = m.simplify(0.01); }
+    if (m.numTri() > MOST) m = thin(m, notes);
     const loose = m.decompose();
     if (loose.length > 1) notes.push(`${loose.length} separate pieces don't touch each other. Joints are cut in the piece they sit in.`);
     return { solid: m, notes, rebuilt, up };
@@ -274,7 +328,145 @@ export function makeEngine(wasm) {
   }
 
   /** Joint positions read from the shape itself; only what cannot be seen falls back to proportions. */
-  function detect(m) {
+  /** Animals are often longer than they are tall, so the longest side is the wrong height. Look for the way up that puts four feet on the ground. Turns to face front too. */
+  function settle(m, height, kind) {
+    let d = detect(m, kind); const put = by => { const t = m.rotate(by), b = t.boundingBox(), k = height / (b.max[2] - b.min[2]), o = t.translate([-(b.min[0] + b.max[0]) / 2, -(b.min[1] + b.max[1]) / 2, -b.min[2]]).scale(k); t.delete(); return o; };
+    if (kind !== 'person' && d.kind === 'person' && !d.legs) { // standing properly, an animal has only its legs in the bottom quarter
+      let best = null; for (const by of [[90, 0, 0], [-90, 0, 0], [0, 90, 0], [0, -90, 0]]) { const t = put(by), f = detectFour(t, kind); let low = 0; if (f) for (let i = 1; i <= 6; i++) low += slices(t, 0.04 * i * height).reduce((a, c) => a + c.a, 0) / t.volume(); if (f && (!best || low < best.low)) { best?.t.delete(); best = { t, f, low }; } else t.delete(); }
+      if (best) { m.delete(); m = best.t; d = best.f; } }
+    for (let i = 0; i < 2 && d.turn; i++) { const t = put([0, 0, d.turn]); m.delete(); m = t; d = detect(m, kind); }
+    if (d.kind !== 'person' && !d.points.neck) d = detectPerson(m);
+    return { solid: m, found: d };
+  }
+
+  /** Is there a collar? Looking outward from inside a neck, there is skin, then a sliver of air, then collar. Gives the middle of the bare neck. */
+  function findCollar(m, mx, H, z0) {
+    const N = 36, D = Array.from({ length: N }, (_, i) => [Math.sin(2 * Math.PI * i / N), -Math.cos(2 * Math.PI * i / N), 0]), look = (o, d) => { const h = hits(m, o, d, 0.4 * H), i = h.findIndex(q => q.c < 0); return i < 0 ? null : { a: h[i].t, gap: (h.slice(i + 1).find(q => q.c > 0)?.t ?? 1e3) - h[i].t }; };
+    const zs = []; for (let z = z0 ? z0 - 0.08 * H : 0.74 * H; z < (z0 ? z0 + 0.08 * H : 0.9 * H); z += 0.006 * H) zs.push(z);
+    const c = zs.map(z => slices(m, z).filter(c => c.x0 < mx && c.x1 > mx).sort((a, b) => b.a - a.a)[0]).filter(Boolean).sort((a, b) => a.a - b.a)[0]; if (!c) return null;
+    // in every direction, the nearest skin with air behind it is the neck; its middle is halfway between opposite sides
+    let x = mx, y = c.y, wall = null, seen = null; const air = v => v && v.a > 0.012 * H && v.a < 0.062 * H && v.gap > 0.04;
+    for (let k = 0; k < 7; k++) {
+      wall = Array(N).fill(null); seen = new Set();
+      for (const z of zs) { if (!inside(m, [x, y, z])) continue; D.forEach((d, i) => { const v = look([x, y, z], d); if (!air(v)) return; if (!wall[i] || v.a < wall[i]) wall[i] = v.a; if (v.gap < 0.045 * H) seen.add(i); }); }
+      const mid = (a, b) => { const p = [-1, 0, 1].map(o => [wall[(a + o + N) % N], wall[(b + o + N) % N]]).filter(q => q[0] && q[1]); return p.length ? p.reduce((t, q) => t + (q[0] - q[1]) / 2, 0) / p.length : 0; };
+      const dx = mid(9, 27), dy = mid(18, 0); x += 0.8 * dx; y += 0.8 * dy; if (Math.hypot(dx, dy) < 0.05) break;
+    }
+    const left = [...seen].filter(i => i > 0 && i < 18).length, right = [...seen].filter(i => i > 18).length; if (left < 6 || right < 6) return null;
+    // the slimmest height, judged from the front, where no collar hides the neck
+    let best = null; for (const z of zs) { if (!inside(m, [x, y, z])) continue; let t = 0, k = 0; for (let i = -5; i <= 5; i++) { const v = look([x, y, z], D[(i + N) % N]); if (air(v)) { t += v.a; k++; } } if (k >= 7 && (!best || t / k < best.t)) best = { t: t / k, z }; }
+    return best ? { x, y, z: best.z, around: seen.size / N } : null;
+  }
+
+  /** Follows the gap between neck and collar all the way round, and on under the hair and jaw. Returns a floor height for every direction and distance: above it is head, below it is torso. */
+  function collarPath(m, C, H) {
+    const turns = 144, far = 0.32 * H, rs = [], th = [], up = [0, 0, 1], dirs = Array.from({ length: turns }, (_, i) => { const a = 2 * Math.PI * i / turns; return [Math.sin(a), -Math.cos(a), 0]; });
+    const out = (d, z) => { const h = hits(m, [C.x, C.y, z], d, far * 2); let i = h.findIndex(q => q.c < 0); return i < 0 ? null : { a: h[i].t, b: h.slice(i + 1).find(q => q.c > 0)?.t ?? far * 2 }; };
+    const step = 0.0025 * H, cap = 0.08 * H;
+    for (const d of dirs) { const rows = []; for (let z = C.z - 0.12 * H; z < C.z + 0.07 * H; z += step) { const q = out(d, z), ok = q && q.a < cap && q.b - q.a > 0.05, last = rows.at(-1)?.at(-1); if (!ok) { rows.push([]); continue; } if (!last || Math.abs(q.a - last.a) > 0.0042 * H) rows.push([]); rows.at(-1).push({ ...q, z }); }
+      // the stretch of bare neck: the one at the middle of the neck, or the first one above it, up to where the jaw starts to jut out
+      const least = l => Math.min(...l.map(q => q.a)), run = rows.filter(l => l.length > 1 && l[0].z < C.z + 0.05 * H && l.at(-1).z > C.z - 0.03 * H && least(l) < 0.055 * H).sort((a, b) => least(a) - least(b))[0]; if (!run) { th.push(null); continue; }
+      const thin = run.reduce((k, q, i) => q.a < run[k].a ? i : k, 0); let top = thin; while (top + 1 < run.length && run[top + 1].a < run[thin].a + 0.006 * H) top++; const seen = run.slice(0, top + 1), wide = Math.max(...seen.map(q => q.a)), tight = Math.min(...seen.map(q => q.b));
+      th.push({ z: seen[0].z, r: wide + clamp((tight - wide) / 2, 0.03, 0.12), s: run[thin].a, m: run[thin].z }); }
+    // a stray direction that slipped past the collar stands out from its neighbours
+    { const was = th.slice(); was.forEach((q, i) => { if (!q) return; const l = []; for (let j = -10; j <= 10; j++) { const k = was[(i + j + turns) % turns]; if (k) l.push(k.r); } l.sort((a, b) => a - b); if (q.r > l[l.length >> 1] + 0.012 * H) th[i] = null; }); }
+    const found = th.filter(Boolean).length; if (found < 0.6 * turns) return null;
+    // where hair or a fold closes the gap, carry the line across from either side
+    for (let i = 0; i < turns; i++) if (!th[i]) { let a = 1, b = 1; while (!th[(i - a + turns) % turns] || th[(i - a + turns) % turns].made) a++; while (!th[(i + b) % turns]) b++; const p = th[(i - a + turns) % turns], q = th[(i + b) % turns], t = a / (a + b); th[i] = { z: p.z + (q.z - p.z) * t, r: p.r + (q.r - p.r) * t, s: p.s + (q.s - p.s) * t, m: p.m + (q.m - p.m) * t, made: true }; }
+    const near = k => i => { const l = [-2, -1, 0, 1, 2].map(j => th[(i + j + turns) % turns][k]).sort((a, b) => a - b); return l[2]; }, z = th.map((_, i) => near('z')(i)), r = th.map((q, i) => clamp(q.r, near('r')(i) - 0.2, near('r')(i) + 0.6));
+    for (let k = 0; k <= 34; k++) rs.push(k / 34); // distance beyond the neck wall, as a share of the way out
+    const split = dirs.map((d, i) => { const row = []; let h = 0;
+      const column = q => { const o = [C.x + d[0] * q, C.y + d[1] * q, -0.5 * H], gaps = []; let from = -0.5 * H, w = 0; for (const x of hits(m, o, up, 2.5 * H)) { if (w === 0 && x.c > 0) gaps.push([from, x.t - 0.5 * H]); w += x.c; if (w === 0) from = x.t - 0.5 * H; } gaps.push([from, 2 * H]); return gaps; };
+      // start beside the slimmest part of the neck, just under the jaw or hair, then work outwards through the open air
+      h = th[i].m; for (let q = th[i].s + 0.1; q < r[i] + 0.3; q += 0.25) { const g0 = column(q).find(g => g[0] < h + 0.05 && g[1] > h - 0.05); if (!g0) break; h = clamp(Math.max(h, g0[1] - Math.min(0.35, (g0[1] - g0[0]) / 2)), 0, C.z + 0.08 * H); }
+      for (const f of rs) { const gaps = column(r[i] + 0.04 + f * f * (far - r[i]));
+        const g = gaps.filter(g => g[1] - g[0] > 0.02 && g[1] > C.z - 0.2 * H).sort((a, b) => Math.max(a[0] - h, h - a[1], 0) - Math.max(b[0] - h, h - b[1], 0))[0], off = g ? Math.max(g[0] - h, h - g[1], 0) : 99;
+        if (off < 0.05 * H) { const pad = Math.min(0.15, (g[1] - g[0]) / 2); h = clamp(h, g[0] + pad, g[1] - pad); } row.push(h); }
+      return row; });
+    return { C, dirs, z, r, rs, far, split, gap: found / turns };
+  }
+
+  /** Which kind of body is this, and where are its joints? kind can be set by hand: 'person', 'ape' or 'four'. */
+  function detect(m, kind, fixed) {
+    if (kind !== 'person') { const f = detectFour(m, kind, fixed); if (f) return f; if (kind) { const d = detectPerson(m, kind); if (kind === 'four' || !d.legs) d.notes.push('Four separate legs could not be found, so the joints were placed as if it were a person. Drag them into place, or turn the sculpt so it stands on its feet.'); return d; } }
+    const p = detectPerson(m, kind); if (kind === 'person') p.kind = 'person'; return p;
+  }
+
+  /** Sections of m square to dir, from p0 to p1 along it. */
+  function sections(m, dir, p0, p1, count) {
+    const n = V.norm(dir), up = V.norm(V.cross([1, 0, 0], n)), t = m.transform([1, up[0], n[0], 0, 0, up[1], n[1], 0, 0, up[2], n[2], 0, 0, 0, 0, 1]), out = [];
+    for (let i = 0; i <= count; i++) { const h = p0 + (p1 - p0) * i / count; for (const c of slices(t, h)) out.push({ h, a: c.a, c, p: V.add(V.add([c.x, 0, 0], V.mul(up, c.y)), V.mul(n, h)), n, i }); }
+    t.delete(); return out;
+  }
+  /** A neck that leans forward: the smallest cut that takes off a head's worth of sculpt. F is the middle of the shoulders. */
+  function angledNeck(m, mx, F, H, floor) {
+    const bb = m.boundingBox(), vol = m.volume(), cuts = [], rough = m.simplify(0.4); let neck = null;
+    for (const a of [15, 30, 45, 60, 75]) { const n = [0, -Math.cos(a * RAD), Math.sin(a * RAD)], tip = Math.max(V.dot(n, [0, bb.min[1], 0.8 * H]), V.dot(n, [0, F[1] - 0.2 * H, 0.97 * H])), from = V.dot(n, F); cuts.push(...sections(m, n, from + 0.06 * H, tip, 34).filter(q => q.c.x0 < mx && q.c.x1 > mx && q.p[2] > floor * H && q.p[1] < F[1] + 0.12 * H)); }
+    for (const q of cuts.sort((a, b) => a.a - b.a).slice(0, 90)) { const side = rough.trimByPlane(q.n, q.h), cs = side.decompose(), hit = cs.find(x => inside(x, V.add(q.p, V.mul(q.n, 0.6)))), v = hit ? hit.volume() / vol : 0, z0 = hit ? hit.boundingBox().min[2] : 0; cs.forEach(x => x.delete()); side.delete(); if (v > 0.03 && v < 0.2 && z0 > 0.35 * H) { neck = q; break; } }
+    rough.delete(); return neck;
+  }
+
+  /** Animals on four limbs: finds the two pairs of legs and follows each one up into the body. */
+  function detectFour(m, want, fixed) {
+    const bb = m.boundingBox(), H = bb.max[2] - bb.min[2], step = H / 110, rows = [];
+    for (let z = step / 2; z < 0.75 * H; z += step) rows.push({ z, c: slices(m, z) });
+    // four outlines near the ground, in two pairs a good way apart
+    let found = null;
+    for (const r of rows) { if (r.z < 0.03 * H || r.z > 0.36 * H) continue;
+      const c = r.c.filter(c => c.a > 2e-4 * H * H); if (c.length < 4) continue;
+      for (const u of ['y', 'x']) { const v = u === 'y' ? 'x' : 'y', q = [...c].sort((a, b) => a[u] - b[u]); let gap = 0, cut = 0; for (let i = 1; i < q.length; i++) if (q[i][u] - q[i - 1][u] > gap) { gap = q[i][u] - q[i - 1][u]; cut = i; }
+        const pair = l => { if (l.length < 2) return null; const s = [...l].sort((a, b) => b.a - a.a).slice(0, 2).sort((a, b) => a[v] - b[v]); return s[1][v] - s[0][v] > 0.05 * H ? s : null; }, A = pair(q.slice(0, cut)), B = pair(q.slice(cut)); if (!A || !B) continue;
+        const ma = (A[0][v] + A[1][v]) / 2, mb = (B[0][v] + B[1][v]) / 2, apart = (B[0][u] + B[1][u] - A[0][u] - A[1][u]) / 2;
+        if (gap > 0.16 * H && apart > 0.25 * H && Math.min(A[1][v] - A[0][v], B[1][v] - B[0][v]) > 0.17 * apart && Math.abs(ma - mb) < 0.35 * apart && (!found || apart > found.apart * 1.02)) found = { u, A, B, z: r.z, apart, mid: (A[0][u] + A[1][u] + B[0][u] + B[1][u]) / 4 }; } }
+    if (!found) return null;
+    // the head end is the high end; -Y has to be the front
+    let hi = 0, w = 0; for (const f of [0.8, 0.86, 0.92]) for (const c of slices(m, f * H)) { hi += c[found.u] * c.a; w += c.a; } const ahead = w ? Math.sign(hi / w - found.mid) || -1 : -1;
+    const turn = found.u === 'x' ? (ahead > 0 ? -90 : 90) : ahead > 0 ? 180 : 0;
+    if (turn && !(fixed && found.u === 'y')) return { turn, points: {}, notes: [], legs: true, arms: {}, kind: 'four', height: H };
+    const notes = [], L = {}, mids = [...found.A, ...found.B].map(c => c.x).sort((a, b) => a - b), mx = (mids[0] + mids[1] + mids[2] + mids[3]) / 4;
+    const topAt = (x, y) => (m.rayCast([x, y, H + 5], [x, y, 0])[0]?.position[2]) ?? 0.8 * H;
+    const trace = c0 => { const i0 = rows.findIndex(r => r.z === found.z), path = [c0]; let big = Math.max(c0.a, 1e-4 * H * H);
+      for (const dir of [-1, 1]) { let c = c0; for (let i = i0 + dir; i >= 0 && i < rows.length; i += dir) { const n = rows[i].c.map(q => ({ q, d: Math.hypot(q.x - c.x, q.y - c.y) })).sort((a, b) => a.d - b.d)[0]; if (!n || n.d > 0.075 * H) break; const q = n.q;
+          if (dir > 0 && (q.x0 < mx - 0.01 * H && q.x1 > mx + 0.01 * H || q.a > 2.4 * big && q.a > 0.004 * H * H)) break; if (dir > 0) big = Math.max(big, q.a); c = q; dir > 0 ? path.push(q) : path.unshift(q); } }
+      return path; };
+    const legs = {}; for (const [n, P] of [['F', found.A], ['H', found.B]]) { legs[n + 'R'] = trace(P[0]); legs[n + 'L'] = trace(P[1]); }
+    if (Object.values(legs).some(p => p.length < 10)) return null;
+    const on = (path, z) => { let i = 1; while (i < path.length - 1 && path[i].z < z) i++; const a = path[i - 1], b = path[i], t = clamp((z - a.z) / (b.z - a.z || 1), 0, 1); return [a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, z]; };
+    const root = {}; for (const k in legs) { const p = legs[k], t = p.at(-1), top = topAt((t.x + mx) / 2, t.y); root[k] = { t, zb: t.z, top }; }
+    const mean = (a, b, q) => (root[a][q] + root[b][q]) / 2, backF = mean('FL', 'FR', 'top'), backH = mean('HL', 'HR', 'top'), kind = want || (backH < 0.9 * backF && root.FL.zb + root.FR.zb > 1.3 * (root.HL.zb + root.HR.zb) ? 'ape' : 'four'), ape = kind === 'ape';
+    for (const [n, J] of [['F', ['shoulder', 'elbow', 'wrist']], ['H', ['hip', 'knee', 'ankle']]]) for (const [k, s] of [['L', 1], ['R', -1]]) {
+      const path = legs[n + k], { t, zb, top } = root[n + k], low = path[0].z, q = path[Math.max(0, path.length - 8)], d = V.norm([t.x - q.x, t.y - q.y, Math.max(t.z - q.z, step)]);
+      const zo = ape && n === 'F' ? Math.min(zb + 0.3 * (top - zb), top - 0.1 * H) : zb + (n === 'F' ? 0.42 : 0.5) * (top - zb), lift = Math.min((zo - zb) / Math.max(d[2], 0.5), 0.3 * H);
+      const o = [t.x, t.y + clamp(d[1] * lift, -0.09 * H, 0.09 * H), zo]; L[J[0] + k] = o;
+      const len = o[2] - low, deep = t.y1 - t.y0, under = zb - Math.max(0.03 * H, Math.min(0.3 * deep, 0.06 * H)), band = (f0, f1, best) => { let b = null; for (const c of path) { const f = c.z / zb; if (f < f0 || f > f1) continue; const v = best(c); if (!b || v < b.v) b = { v, c }; } return b?.c; };
+      const at = z => on(path, z); let E, W;
+      if (n === 'F') { E = ape ? at(Math.min(low + 0.52 * len, under)) : at(under); const c = band(ape ? 0.1 : 0.3, ape ? 0.36 : 0.56, c => c.a * (1 + (ape ? 1 : 5) * Math.abs(c.z / zb - (ape ? 0.22 : 0.44)))); W = c ? [c.x, c.y, c.z] : at(0.3 * zb); }
+      else { // the knee points forward and the hock points back
+        const c = band(0.45, 0.94, c => c.y), hk = ape ? band(0.1, 0.36, c => c.a) : band(0.3, 0.72, c => { const f = path[0], e = path.at(-1), u = (c.z - f.z) / (e.z - f.z || 1); return -(c.y - (f.y + (e.y - f.y) * u)); }); E = ape && c ? at(Math.min(c.z, under)) : at(under);
+        if (ape) E = at(clamp(E[2], low + 0.4 * len * 0.8, under)); W = hk ? [hk.x, hk.y, hk.z] : at(0.4 * zb); if (E[2] - W[2] < 0.1 * H) W = at(Math.max(0.2 * zb, E[2] - 0.12 * H)); }
+      L[J[1] + k] = E; L[J[2] + k] = W;
+    }
+    // even out small differences between left and right
+    for (const j of ['hip', 'knee', 'ankle', 'shoulder', 'elbow', 'wrist']) { const a = L[j + 'L'], b = L[j + 'R'], q = [2 * mx - b[0], b[1], b[2]]; if (V.len(V.sub(a, q)) < 0.035 * H) { const c = V.lerp(a, q, 0.5); L[j + 'L'] = c; L[j + 'R'] = [2 * mx - c[0], c[1], c[2]]; } }
+    const F = V.lerp(L.shoulderL, L.shoulderR, 0.5), B = V.lerp(L.hipL, L.hipR, 0.5);
+    const across = (dir, p0, p1, count) => sections(m, dir, p0, p1, count);
+    const neck = angledNeck(m, mx, F, H, 0.42);
+    if (!neck) notes.push('No clear neck was found. Check the neck dot before building.');
+    L.neck = neck ? neck.p : V.add(F, [0, -0.2 * H, 0.12 * H]); const neckDir = neck ? neck.n : V.norm([0, -1, 1]);
+    // middle of the body, just ahead of the hind legs
+    const spine = V.norm(V.sub(B, F)), s0 = V.dot(spine, F), s1 = V.dot(spine, B); let mid = null; for (const q of across(spine, s0 + 0.42 * (s1 - s0), s0 + 0.68 * (s1 - s0), 12)) if (q.c.x0 < mx && q.c.x1 > mx && q.p[2] > 0.3 * H && (!mid || q.a < mid.a)) mid = q;
+    L.waist = mid ? mid.p : V.lerp(F, B, 0.55);
+    // tail: a thin run of outlines at the back end that opens out into the rump
+    const back = across([0, -1, 0], -bb.max[1] + 0.012 * H, -B[1], 60), body = mid ? mid.a : Infinity, run = []; let last = null;
+    for (let i = 0; i <= 60; i++) { const c = back.filter(q => q.i === i && q.p[2] > 0.12 * H).sort((a, b) => last ? V.len(V.sub(a.p, last.p)) - V.len(V.sub(b.p, last.p)) : b.a - a.a)[0]; if (!c) { if (run.length) break; continue; } if (last && V.len(V.sub(c.p, last.p)) > 0.16 * H) break; run.push(last = c); if (c.a > 0.6 * body) break; }
+    let base = 0, jump = 1.7; for (let i = Math.max(6, Math.floor(run.length * 0.3)); i < run.length - 3; i++) { const q = run[Math.min(i + 4, run.length - 1)].a / run[i].a; if (q > jump && run[i].a < 0.3 * body) { jump = q; base = i; } }
+    if (base && V.len(V.sub(run[base].p, run[0].p)) > 0.12 * H) { const b = run[base], f = run[Math.max(0, base - 6)]; L.tail = b.p; L.tailTip = V.lerp(run[0].p, run[1].p, 0.5); L.tailDir = V.norm(V.sub(f.p, b.p)); }
+    const dirs = { neck: neckDir, waist: spine, tail: L.tailDir }, tip = L.tailTip; delete L.tailDir; delete L.tailTip;
+    notes.push(ape ? 'This looks like a gorilla or another ape walking on its knuckles, so its arms and legs have their own joints.' : 'This looks like an animal on four legs, so it has front legs, back legs with hocks, and a tail if one was found.');
+    return { points: L, notes, legs: true, arms: { armL: 'free', armR: 'free' }, kind, dirs, tailTip: tip, height: H };
+  }
+
+  function detectPerson(m, kind) {
     const bb = m.boundingBox(), H = bb.max[2] - bb.min[2], step = H / 110, notes = [], rows = [];
     for (let z = step / 2; z < H; z += step) rows.push({ z, c: slices(m, z) });
     const at = f => rows[clamp(Math.round(f * H / step - 0.5), 0, rows.length - 1)];
@@ -296,9 +488,18 @@ export function makeEngine(wasm) {
     const hipZ = crotch + 0.04 * H;
     // narrowest row of the body in a height band
     const narrow = (f0, f1) => { let b = null; for (const r of rows) { if (r.z < f0 * H || r.z > f1 * H) continue; const c = core(r); if (c && (!b || c.a < b.a)) b = c; } return b; };
-    const nk = narrow(0.78, 0.92), neck = nk ? [nk.x, nk.y, nk.z] : [mx, 0, 0.86 * H];
-    const wa = narrow(0.585, 0.635);
-    L.neck = neck; L.waist = wa ? [mx, wa.y, Math.max(wa.z, hipZ + 0.1 * H)] : [mx, 0, 0.62 * H];
+    // the neck is a waisted place with a head's worth of sculpt above it, wherever that falls
+    const heads = rows.map((r, i) => ({ i, c: core(r) })).filter(x => x.c), above = i => heads.filter(h => h.i >= i).reduce((t, h) => t + h.c.a * step, 0), all = above(0);
+    let nk = null; heads.forEach((h, j) => { const z = h.c.z, up = heads.slice(j + 1, j + 9), dn = heads.slice(Math.max(0, j - 8), j); if (z < 0.66 * H || z > 0.92 * H || !up.length || !dn.length) return;
+      const dip = Math.min(Math.max(...up.map(u => u.c.a)), Math.max(...dn.map(u => u.c.a))) / h.c.a, share = above(h.i) / all; if (dip > 1.04 && share > 0.025 && (!nk || h.c.a < nk.a)) nk = h.c; });
+    nk = nk || narrow(0.78, 0.9); const neck = nk ? [nk.x, nk.y, nk.z] : [mx, 0, 0.86 * H];
+    // the waist is measured between the hips and the neck, not from the floor, so hats, hair, boots and odd proportions do not move it.
+    // On a person it is 27% of the way up from the hips. A coat hem hides where the legs start, so on ordinary proportions 70% of the neck's height is the floor for it.
+    // The narrowest place close to that wins, but never so low that the hip joints have no room.
+    const rise = neck[2] - hipZ, like = clamp((hipZ / neck[2] - 0.42) / 0.08, 0, 1), target = Math.max(hipZ + 0.27 * rise, like * 0.705 * neck[2]), lowest = hipZ + 0.075 * H; let wa = null;
+    for (const r of rows) { if (Math.abs(r.z - target) > 0.075 * rise || r.z < lowest) continue; const c = core(r); if (!c) continue; const v = (c.x1 - c.x0) * (1 + 4 * Math.abs(r.z - target) / rise); if (!wa || v < wa.v) wa = { v, c }; }
+    const wz = Math.max(wa ? wa.c.z : target, lowest), wc = wa?.c || core(at(wz / H)); L.neck = neck; L.waist = [mx, wc ? wc.y : 0, wz];
+    const collar = findCollar(m, mx, H); if (collar) { neck[0] = collar.x; neck[1] = collar.y; neck[2] = collar.z; notes.push('Found a collar round the neck, so the head and neck are cut as one piece that drops into it. The collar and shirt stay whole. To change this, pick another neck joint.'); }
     const width = bb.max[0] - bb.min[0];
     for (const [k, s] of [['L', 1], ['R', -1]]) {
       const top = legAt(crotch - 0.04 * H, s), g = at(hipZ / H), body = core(g);
@@ -313,7 +514,7 @@ export function makeEngine(wasm) {
       // arms hanging or held out: outlines outside the body, followed up to the armpit
       let path = [];
       for (const r of rows) {
-        if (r.z < 0.25 * H || r.z > 0.86 * H) continue;
+        if (r.z < 0.12 * H || r.z > 0.86 * H) continue;
         const c = r.c.filter(c => (c.x - mx) * s > 0 && !(c.x0 < mx && c.x1 > mx)).sort((a, b) => Math.abs(b.x - mx) - Math.abs(a.x - mx))[0];
         const lg = legAt(r.z, s);
         if (!c || (r.z < crotch && lg && c.x === lg.x)) continue;
@@ -322,7 +523,7 @@ export function makeEngine(wasm) {
       }
       let S, E, W, how = 'free';
       const horizontal = width > 0.55 * H;
-      if (!horizontal && path.length * step > 0.17 * H) {
+      if (path.length * step > (horizontal ? 0.3 : 0.17) * H) {
         const tip = path[0], pit = path.at(-1), r = Math.sqrt(pit.a / Math.PI), q = path[Math.max(0, path.length - 6)];
         const d = V.norm([pit.x - q.x, pit.y - q.y, pit.z - q.z]);
         // follow the arm's own line up until the skin above is one arm-radius away
@@ -371,10 +572,13 @@ export function makeEngine(wasm) {
       if (V.len(V.sub(a, q)) < 0.035 * H) { const c = V.lerp(a, q, 0.5); L[j + 'L'] = c; L[j + 'R'] = [2 * mx - c[0], c[1], c[2]]; }
     }
     if (sure.armL === 'guess' || sure.armR === 'guess') notes.push("An arm is pressed against the body, so its joints are a guess from proportions. Check and drag them before building.");
+    // arms longer than the legs, hanging free: an ape standing up
+    const tall = ['L', 'R'].every(k => sure['arm' + k] === 'free' && V.len(V.sub(L['shoulder' + k], L['wrist' + k])) > 0.95 * hipZ && L['wrist' + k][2] < hipZ);
+    let lean = null; if (tall && legs) { lean = angledNeck(m, mx, V.lerp(L.shoulderL, L.shoulderR, 0.5), H, 0.6); if (lean) L.neck = lean.p; } if (tall && legs) notes.push('The arms are longer than the legs, so this was treated as a gorilla or another ape standing up.');
     // which way do the toes point?
     const low = at(0.02).c, shin = at(0.1).c, my = l => l.reduce((s, c) => s + c.y * c.a, 0) / (l.reduce((s, c) => s + c.a, 0) || 1);
     const backwards = legs && my(low) - my(shin) > 0.008 * H;
-    return { points: L, notes, legs, arms: sure, backwards, height: H };
+    return { points: L, notes, legs, arms: sure, backwards, turn: backwards ? 180 : 0, collar: !!collar, kind: legs && (tall || kind === 'ape') ? 'ape' : 'person', dirs: lean ? { neck: lean.n, waist: [0, 0, -1] } : undefined, height: H };
   }
 
   // ------------------------------------------------------------------ joint parts
@@ -400,6 +604,11 @@ export function makeEngine(wasm) {
     const lost = c.slice(1).reduce((s, x) => s + x.volume(), 0);
     if (lost > 3) rep.warn.push(`${what}: ${r1(lost)} mm³ of loose scraps were removed.`);
     return c[0];
+  }
+  /** A tail lies close to the body, so its box overlaps bigger pieces: take the small piece at the seed. */
+  function smallest(list, seed, whole) {
+    const near = list.filter(x => { const q = x.boundingBox(); return x.volume() > 5 && x.volume() < 0.12 * whole.volume() && [0, 1, 2].every(k => seed[k] > q.min[k] - 2 && seed[k] < q.max[k] + 2); }).sort((a, b) => b.volume() - a.volume());
+    const hit = near.find(x => inside(x, seed)) || near[0]; if (!hit) throw new Error('the tail could not be separated from the body here'); return hit;
   }
   function nearest(m, seed) {
     const c = m.decompose().map(T); if (c.length <= 1) return c[0];
@@ -438,6 +647,7 @@ export function makeEngine(wasm) {
 
   // ------------------------------------------------------------------ build
   function build(solid, points, cfgIn, say) {
+    setBody(cfgIn.kind); const beast = cfgIn.kind === 'ape' || cfgIn.kind === 'four', four = cfgIn.kind === 'four';
     const mat = MATERIALS[cfgIn.material] || MATERIALS.resin;
     const cfg = { ...DEFAULTS, ...cfgIn, wall: mat.wall, on: { ...DEFAULTS.on, ...(cfgIn.on || {}) } }, G = { ...points }; let g = cfg.gap;
     const parts = {}, nodes = [], hardware = [], rods = [], joints = [], warn = [];
@@ -447,7 +657,7 @@ export function makeEngine(wasm) {
     const snug = cfg.rod / 2 + Math.max(mat.rodSnug / 2, acc * 0.7, lib.snug || 0), free = cfg.bore ? cfg.bore / 2 : cfg.rod / 2 + Math.max(mat.rodFree / 2, acc + 0.03, lib.free || 0);
     // which joint goes where; a joint can be switched off with 'none'
     const typeOf = id => { const k = kindOf(id); if (cfg.on[k === 'ankle' ? 'boot' : k] === false) return 'none'; const t = cfg.types?.[id]; return KINDS[k].types.includes(t) ? t : k === 'shoulder' && cfg.shoulder === 'simple' ? 'collar' : KINDS[k].types[0]; };
-    const uses = id => typeOf(id) !== 'none';
+    const uses = id => (id !== 'tail' || !!G.tail) && typeOf(id) !== 'none';
     /** The gap each side for one joint: printer accuracy, room to move, and a little more on bigger parts. A ball is kept closer so it holds a pose. */
     const autoGap = type => plannedGap(type, cfg.material, acc);
     const setGap = (id, type) => { const hand = cfg.gaps?.[id]; g = cfg.exactGap ?? (hand > 0 ? clamp(hand, 0.03, 1) : autoGap(type)); };
@@ -460,19 +670,19 @@ export function makeEngine(wasm) {
       joints.push({ id, key: type, type: typeInfo(id, type).name, label: jointLabel(id), ok: true, accuracy: acc, byHand: hand, fits, play, advice, state: worst ? worst.state : loose ? 'loose' : 'ok', ...rest });
     };
     const node = (id, parent, dofs, name) => nodes.push({ id, parent, dofs, name });
-    const attempt = (label, fn, id) => { say?.(label); const mark = { h: hardware.length, r: rods.length, n: nodes.length, w: warn.length }; const keep = { ...parts }; try { fn(); return true; } catch (e) { hardware.length = mark.h; rods.length = mark.r; nodes.length = mark.n; for (const k in parts) delete parts[k]; Object.assign(parts, keep); for (const i of [].concat(id || [])) joints.push({ id: i, key: typeOf(i), label: jointLabel(i), type: 'skipped', ok: false, note: String(e.message || e) }); if (!id) joints.push({ label, type: 'skipped', ok: false, note: String(e.message || e) }); return false; } };
+    const attempt = (label, fn, id) => { say?.(label); const mark = { h: hardware.length, r: rods.length, n: nodes.length, w: warn.length }; const keep = { ...parts }; try { fn(); if (pool.length > 25) flush([solid, ...Object.values(parts), ...hardware.map(h => h.m)]); return true; } catch (e) { hardware.length = mark.h; rods.length = mark.r; nodes.length = mark.n; for (const k in parts) delete parts[k]; Object.assign(parts, keep); for (const i of [].concat(id || [])) joints.push({ id: i, key: typeOf(i), label: jointLabel(i), type: 'skipped', ok: false, note: String(e.message || e) }); if (!id) joints.push({ label, type: 'skipped', ok: false, note: String(e.message || e) }); return false; } };
     const side = k => k === 'L' ? 1 : -1, word = k => k === 'L' ? 'left' : 'right';
     const FRONT = [0, -1, 0], UP = [0, 0, 1];
     const root = cfg.limb ? 'Upper arm left' : 'Torso'; parts[root] = solid; node(root, null, []);
     // two-part torso: the seam runs through the shoulder axes, and the neck and waist pegs are moved onto it
-    const shell = cfg.torso === 'halves' || cfg.torso === 'hollow', one = cfg.sides?.length === 1;
+    const shell = !beast && (cfg.torso === 'halves' || cfg.torso === 'hollow'), one = cfg.sides?.length === 1;
     const seam = shell ? (uses('shoulderL') ? (one ? G['shoulder' + cfg.sides[0]][1] : (G.shoulderL[1] + G.shoulderR[1]) / 2) : G.waist[1]) : 0;
     const onSeam = y => shell && Math.abs(y - seam) <= 0.3;
     if (shell) for (const k of ['neck', 'waist']) { const q = [G[k][0], seam, G[k][2]]; if (inside(solid, q)) G[k] = q; }
     const tip = (a, b, n) => V.add(b, V.mul(V.norm(V.sub(b, a)), n));
 
     /** Plane cut and swivel between two parts. n points to the child. host keeps the socket. */
-    function swivel({ id, parent, child, p, n, host, label, range, seed, axisName, clear = 99 }) {
+    function swivel({ id, parent, child, p, n, host, label, range, seed, axisName, clear = 99, small }) {
       const want = typeOf(id); if (want === 'ball') return ballCut({ id, parent, child, p, n, label, seed });
       setGap(id, 'collar');
       n = V.norm(n);
@@ -480,7 +690,7 @@ export function makeEngine(wasm) {
       if (!inside(P, p)) throw new Error('the dot is outside the sculpt');
       let kid = T(P.trimByPlane(n, off)), dad;
       if (seed) {
-        const all = kid.decompose().map(T), pick = nearest(kid, seed), box = m => JSON.stringify(m.boundingBox()), rest = all.filter(m => m.volume() > 0.5 && box(m) !== box(pick));
+        const all = kid.decompose().map(T), pick = small ? smallest(all, seed, P) : nearest(kid, seed), box = m => JSON.stringify(m.boundingBox()), rest = all.filter(m => m.volume() > 0.5 && box(m) !== box(pick));
         kid = pick; dad = T(P.trimByPlane(V.mul(n, -1), -off)); if (rest.length) dad = U(dad, ...rest); dad = largest(dad, rep0, label);
       }
       else { kid = largest(kid, rep0, label); dad = largest(T(P.trimByPlane(V.mul(n, -1), -off)), rep0, label); }
@@ -591,18 +801,93 @@ export function makeEngine(wasm) {
     function keepUnswept(P, body, legs, S, { half, R, C, tilt }) {
       const slack = 0.2, pad = g + slack, box = Manifold.cube([2 * (half + 6), 60, 2 * R + 4], true);
       // only what the cut threw away is tested, plus a thin overlap with the body so the two join cleanly
-      const core = body.simplify(0.05), inner = T(T(T(T(core).translate([0, 0, 0.15])).intersect(T(T(core).translate([0, 0.15, 0])))).intersect(T(T(core).translate([0, -0.15, 0]))));
-      let keep = T(minus(and(P, T(T(box).translate(V.add(C, [0, 0, 1])))), inner).simplify(0.02));
+      const core = T(and(body, T(T(Manifold.cube([2 * (half + 10), 80, 2 * R + 12], true)).translate(V.add(C, [0, 0, 1])))).simplify(0.05)), inner = T(T(T(core.translate(V.mul(C, -1))).scale([0.985, 0.98, 0.985])).translate(C));
+      let keep = minus(and(P, T(T(box).translate(V.add(C, [0, 0, 1])))), inner).simplify(0.02);
       legs.forEach((leg, i) => {
         const q = i ? -1 : 1, o = S[i], grow = 1 + pad / R, reach = T(T(Manifold.cube([2 * (half + 11), 2 * R + 8, 2 * R + 8], true)).translate(C));
         const raw = T(T(and(leg, reach).simplify(0.1)).translate(V.mul(o, -1))), l = T(U(raw, T(raw.scale(grow)), T(raw.scale(2 - grow))).simplify(0.05));
-        const pose = (k, z, dx) => T(T(l.transform(matMul(rotAbout([0, 0, 0], [-1, 0, 0], k), rotAbout([0, 0, 0], [0, -q, 0], z)))).translate([o[0] + dx, o[1], o[2]]));
-        const cut = m => { if (!keep.isEmpty()) keep = minus(keep, m); };
+        const pose = (k, z, dx) => { const a = l.transform(matMul(rotAbout([0, 0, 0], [-1, 0, 0], k), rotAbout([0, 0, 0], [0, -q, 0], z))), b = a.translate([o[0] + dx, o[1], o[2]]); a.delete(); return b; };
+        const cut = m => { if (!keep.isEmpty()) { const was = keep; keep = Manifold.difference([was, m]); keep.isEmpty(); was.delete(); } m.delete(); }; // each step is let go at once, or a big sculpt fills the memory
         cut(pose(0, 0, 0)); cut(pose(0, 0, q * pad));
         for (let x = 1; x <= 2 * half + 8; x += 1) cut(pose(0, 0, q * x));
         for (const k of [cfg.kick + 2, ...Array.from({ length: Math.floor((cfg.kick + 30) / 5) + 1 }, (_, i) => 5 * i - 30)]) for (const z of [0, tilt / 2, tilt]) cut(pose(k, z, -q * pad));
       });
-      return keep.isEmpty() ? [] : keep.decompose().map(T).filter(m => m.volume() > 2);
+      T(keep); return keep.isEmpty() ? [] : keep.decompose().map(T).filter(m => m.volume() > 2);
+    }
+
+    /** Head and neck in one piece, dropped into the collar. The seam runs down inside the collar and under the hair, so no line shows on the skin or the shirt. */
+    function tuckedNeck() {
+      setGap('neck', 'collar'); const P = parts.Torso, H = cfg.tall || solid.boundingBox().max[2], C0 = findCollar(solid, G.neck[0], H, G.neck[2]) || { x: G.neck[0], y: G.neck[1], z: G.neck[2] };
+      say?.('Following the collar round the neck'); const path = collarPath(solid, C0, H); if (!path) throw new Error('no gap between a neck and a collar was found. Use a captive swivel, or drag the neck dot to the middle of the bare neck');
+      const { C, dirs, z, r, rs, far, split } = path, bare = Math.max(...r.filter((q, i) => z[i] > C.z), 0), n = dirs.length, lowZ = [...z].sort((a, b) => a - b), core = Math.min(3.9, 0.86 * Math.min(...r)), flat = Math.min(lowZ[n >> 1], C.z - 0.018 * H);
+      // the space above that line, as one closed shape
+      const above = (() => { const v = [], t = [], put = (x, y, q) => { v.push(x, y, q); return v.length / 3 - 1; }, rows = [];
+        const c0 = put(C.x, C.y, flat); rows.push(dirs.map(d => put(C.x + d[0] * core, C.y + d[1] * core, flat))); rows.push(dirs.map((d, i) => put(C.x + d[0] * r[i], C.y + d[1] * r[i], z[i])));
+        rs.forEach((f, k) => rows.push(dirs.map((d, i) => { const q = r[i] + 0.04 + f * f * (far - r[i]); return put(C.x + d[0] * q, C.y + d[1] * q, Math.max(split[i][k], z[i] + 0.05)); })));
+        rows.push(dirs.map(d => put(C.x + d[0] * (far + 1), C.y + d[1] * (far + 1), 2 * H))); const c1 = put(C.x, C.y, 2 * H);
+        for (let i = 0; i < n; i++) { const j = (i + 1) % n; t.push(c0, rows[0][j], rows[0][i]); for (let k = 0; k + 1 < rows.length; k++) t.push(rows[k][i], rows[k][j], rows[k + 1][j], rows[k][i], rows[k + 1][j], rows[k + 1][i]); t.push(c1, rows.at(-1)[i], rows.at(-1)[j]); }
+        let m = T(new Manifold(new Mesh({ numProp: 3, vertProperties: new Float32Array(v), triVerts: new Uint32Array(t) }))); if (m.volume() < 0) { for (let i = 0; i < t.length; i += 3) [t[i], t[i + 1]] = [t[i + 1], t[i]]; m = T(new Manifold(new Mesh({ numProp: 3, vertProperties: new Float32Array(v), triVerts: new Uint32Array(t) }))); } return m; })();
+      const bits = and(P, above).decompose().map(T), top = nearest(and(P, above), [C.x, C.y, C.z + 0.08 * H]), box = m => JSON.stringify(m.boundingBox()), stray = bits.filter(m => m.volume() > 0.3 && box(m) !== box(top));
+      let kid = top, dad = minus(P, above); if (stray.length) dad = U(dad, ...stray); dad = largest(dad, rep0, 'Neck');
+      if (kid.volume() < 0.01 * P.volume()) throw new Error('the head could not be lifted out of the collar');
+      // give both room to turn: hair that rests on the collar is lifted clear of it, then the hidden part of the neck gets its space inside the shirt
+      say?.('Making room for the neck to turn'); const range = 25, near = T(T(Manifold.cylinder(0.3 * H, far, far, 64)).translate([C.x, C.y, C.z - 0.15 * H])), about = a => rotAbout([C.x, C.y, 0], [0, 0, 1], a);
+      const grown = (m, dz) => { const q = T(m.simplify(0.05)), s = 1 + (g + 0.04) / 5, w = T(T(T(q.translate([-C.x, -C.y, 0])).scale([s, s, 1])).translate([C.x, C.y, 0])); return U(q, w, T(q.translate([0, 0, dz])), T(w.translate([0, 0, dz]))); };
+      const spin = m => { const l = [], by = m.numTri() > 60000 ? 5 : 2.5; for (let a = -range; a <= range + 0.01; a += by) l.push(m.transform(about(a))); const u = U(...l); l.forEach(x => x.delete()); return u; };
+      const inner = Math.max(...r), throat = T(T(Manifold.cylinder(2 * H, inner + 0.3, inner + 0.3, 96)).translate([C.x, C.y, 0])); // the neck itself and the jaw are never trimmed
+      const collarTop = T(T(and(dad, near).trimByPlane([0, 0, 1], Math.min(...split.flat()) - 1.5)).simplify(0.03)); kid = largest(minus(kid, T(minus(spin(grown(collarTop, g)), T(throat.trimByPlane([0, 0, -1], -(C.z + 0.02 * H)))).trimByPlane([0, 1, 0], C.y - 1))), rep0, 'Neck'); kid = largest(minus(kid, grown(collarTop, g)), rep0, 'Neck');
+      // higher up only the slim part of the neck counts, so the points of the collar are left as they are
+      const slim = bare || Math.min(...r), stem = T(T(Manifold.cylinder(2 * H, slim + 0.1, slim + 0.1, 96)).translate([C.x, C.y, 0])), lower = U(T(and(kid, throat).trimByPlane([0, 0, -1], -(C.z + 0.02 * H))), T(and(kid, stem).trimByPlane([0, 0, -1], -(C.z + 0.05 * H)))); { const fat = grown(lower, -g), h = 0.7 * g, around = [[g, 0, 0], [-g, 0, 0], [0, g, 0], [0, -g, 0], [0, 0, -g], [h, h, 0], [-h, h, 0], [h, -h, 0], [-h, -h, 0], [h, 0, -h], [-h, 0, -h], [0, h, -h], [0, -h, -h]].map(v => T(lower.translate(v))); dad = largest(T(minus(dad, spin(fat), ...around).simplify(0.006)), rep0, 'Neck'); }
+      // the peg comes down from the neck and is caught inside the torso
+      const at = [C.x, C.y, flat], DOWN = [0, 0, -1], s0 = V.add(at, [0, 0, -g - 0.25]), deep = exit(dad, s0, DOWN, 60) ?? 0, held = roomAround(kid, V.add(at, [0, 0, 0.15]), UP, 2), room = inside(dad, s0) ? roomAround(dad, s0, DOWN, 3.8) : 0;
+      // the shoulder sockets can sit close by, so the peg is made to fit between them
+      const least = cfg.material === 'filament' ? 0.8 : 0.6, ring = cfg.material === 'filament' ? 1.2 : 0.9, z0 = swivelSize(Math.min(room, 7), { ...cfg, gap: g, neck: clamp(room - ring - g - least - 0.02, 1.25, Math.min(2.3, held - 0.5)) }), s = { ...z0, ok: room - z0.bore >= least, z0: z0.z0 + g, depth: z0.depth + g };
+      if (s.ok && deep > s.depth + 1 && held > s.neck + 0.4) { const t = swivelTools(s, g, DOWN, at, 1.8); dad = minus(dad, t.socket); kid = U(kid, t.peg); t.halves.forEach((h, i) => hardware.push({ name: `Neck collar ${i + 1}`, m: h, node: 'Torso', glue: 'the socket in the Torso' })); addJoint('neck', 'tucked', { wall: r1(room - s.bore), size: `peg ${r1(2 * s.neck)} mm`, reach: s.lc + s.lf, fits: [fitOf('Peg in the torso', g), fitOf('Neck in the collar', g)] }); }
+      else { const rise = exit(kid, V.add(at, [0, 0, 0.15]), UP, 60) ?? 0, L = Math.min(5, rise - 0.8, deep - 0.8), wall = Math.min(room, held); if (wall < snug + 0.7 || L < 1.5) throw new Error('the neck is too thin for a joint'); kid = minus(kid, rod(UP, snug, -1, L, at)); dad = minus(dad, rod(UP, free, -L - 1, 2, at)); rods.push({ joint: 'Neck', mm: r1(2 * L - 0.4), glue: 'into the Head only' }); hardware.push({ name: 'Neck rod', m: rod(UP, cfg.rod / 2, -L + 0.2, L - 0.2, at), node: 'Head', metal: true }); addJoint('neck', 'tucked', { wall: r1(wall - snug), size: `rod ${cfg.rod} mm`, reach: L, fits: [fitOf('Rod, turning side', free - cfg.rod / 2), fitOf('Rod, glued side', snug - cfg.rod / 2, true)], swapped: 'There is not enough room for a captive peg, so a metal rod was used.' }); }
+      parts.Torso = dad; parts.Head = kid; node('Head', 'Torso', [{ id: 'Head.turn', name: 'Turn', p: at, axis: UP, min: -range, max: range }], 'Neck');
+    }
+
+    const axles = {};
+    /** An animal's leg: a round disc at the top turns against the side of the body, on a peg that points at the midline. */
+    function legSwing({ id, k, trunk, child, next, foot, label, dof, back, fwd }) {
+      const s = side(k), P = parts[trunk], o = G[id], other = G[id.slice(0, -1) + (k === 'L' ? 'R' : 'L')], OUT = [s, 0, 0], IN = [-s, 0, 0], mid = other ? (o[0] + other[0]) / 2 : 0;
+      if (!inside(P, o)) throw new Error('the dot is outside the sculpt');
+      const near = V.add(next, [0.031, 0.043, 0.027]), wx = span(P, near, OUT), wy = span(P, near, FRONT); if (!wx || !wy || wx.off > 2) throw new Error('the dot below this one is outside the leg');
+      const halfX = (wx.b - wx.a) / 2, halfY = (wy.b - wy.a) / 2, up = exit(P, o, UP, 60), drop = o[2] - next[2];
+      let R = four ? Math.min(0.95 * drop + 0.35 * halfY, up - 0.8) : Math.max(up, exit(P, o, FRONT, 60), exit(P, o, [0, 1, 0], 60)) + 0.2; R = clamp(R, Math.max(1.1 * halfY, 3), Math.max(1.6 * halfY + 2, 1.05 * drop));
+      const out = exit(P, o, OUT, 60), cx = Math.max(Math.abs(o[0] - mid) - 0.9 * halfX, 1.2), X0 = Math.min(cx, Math.abs(o[0] - mid) + out - 3), plane = [mid + s * X0, o[1], o[2]]; if (out + Math.abs(o[0] - mid) - X0 < 2.6) throw new Error('the leg is too thin here for a peg');
+      const side3 = cs => ext2(cs, FRONT, UP, [plane[0] + s * 100, o[1], o[2]], 200), dy = -(next[1] - o[1]), dz = next[2] - o[2];
+      const limb = z => { const a = [], b = 1.3 * halfY + z; for (let i = 0; i < 40; i++) { const t = i * Math.PI / 20; a.push([dy + b * Math.cos(t), dz + b * Math.sin(t)], [0.9 * (R + z) * Math.cos(t), 0.9 * (R + z) * Math.sin(t)]); } return T(CrossSection.hull(a)); };
+      const lower = nearest(T(P.trimByPlane([0, 0, -1], -next[2])), V.lerp(next, foot, 0.5));
+      let kid = largest(U(and(P, side3(T(CrossSection.union([circle(R), limb(0)])))), lower), rep0, label);
+      // anything the leg's cut leaves hanging loose belongs to the leg
+      { const bits = minus(P, kid).decompose().map(T).filter(m => m.volume() > 0.5).sort((a, b) => b.volume() - a.volume()).slice(1); if (bits.length) kid = largest(U(kid, ...bits), rep0, label); }
+      // the body gives way to the disc, and to the rest of the leg through its whole swing
+      const e = 1 + (g + 0.12) / Math.max(R, 6), raw = T(T(minus(and(kid, T(T(Manifold.cube([400, 400, 400], true)).translate([o[0], o[1], foot[2] + 200]))), side3(circle(Math.max(R - 0.6, 1)))).simplify(0.12)).translate(V.mul(o, -1)));
+      const fat = T(T(U(raw, T(raw.scale([1, e, e])), T(raw.scale([1, 2 - e, 2 - e])))).translate(o)); const away = [T(side3(circle(R + g)).translate(V.mul(IN, g))), T(fat.translate(V.mul(IN, g))), T(fat.translate(V.mul(OUT, g)))];
+      const arc = (back + fwd + 2) / Math.ceil((back + fwd + 2) / 4); for (let a = -back - 1; a <= fwd + 1.01; a += arc) away.push(T(T(fat.transform(rotAbout(o, [-1, 0, 0], a))).translate(V.mul(IN, g))));
+      let dad = largest(minus(P, kid, ...away), rep0, label);
+      const seat = V.add(plane, V.mul(IN, g + 0.05)), deep = Math.min(exit(dad, seat, IN, 60), X0 - (other ? 0.5 : 0)), skin = exit(kid, V.add(plane, V.mul(OUT, 0.1)), OUT, 60);
+      const room = roomAround(dad, seat, IN, Math.min(deep, 4)), z0 = swivelSize(Math.min(5, room, 0.8 * R), { ...cfg, gap: g }), z = { ...z0, z0: z0.z0 + g, depth: z0.depth + g };
+      if (z.ok && deep > z.depth + 0.5) {
+        const t = swivelTools(z, g, IN, plane, Math.min(1.8, skin - 1)); dad = minus(dad, t.socket); kid = U(kid, t.peg);
+        t.halves.forEach((h, i) => hardware.push({ name: `${label} collar ${i + 1}`, m: h, node: trunk, glue: `the socket in the ${trunk}` }));
+        addJoint(id, 'swing', { wall: r1(room - z.bore), size: `disc ${r1(2 * R)} mm, peg ${r1(2 * z.neck)} mm`, reach: z.lc + z.lf, fits: [fitOf('Peg in the body', g)] });
+      } else {
+        const a = Math.min(4.5, deep - 0.6), b = Math.min(4.5, skin - 0.9); if (b < 1.2) throw new Error('the leg is too thin here for a peg or a rod');
+        if (a < 2.5) { // too narrow for a rod each side: one rod goes right through and carries both legs
+          const key = id.slice(0, -1), mate = axles[key]; if (!other || Math.hypot(o[1] - other[1], o[2] - other[2]) > 0.4) throw new Error('the body is too narrow here, and the two legs are not level enough to share one rod');
+          if (roomAround(dad, seat, IN, Math.max(deep, 0.6)) < free + 0.7) throw new Error('the body is too small here for a rod');
+          dad = minus(dad, rod(IN, free, -1, 2 * X0 + 1, plane)); kid = minus(kid, rod(IN, snug, -b, 1, plane)); axles[key] = { b, X0 };
+          if (mate) { const end = X0 + mate.X0 + mate.b - 0.2, mm = r1(end + b - 0.2); rods.push({ joint: `${KINDS[key].name}s`, mm, glue: 'into one leg only, and push the other leg on tight' }); hardware.push({ name: `${KINDS[key].name} axle rod`, m: rod(IN, cfg.rod / 2, -b + 0.2, end, plane), node: trunk, metal: true }); }
+          addJoint(id, 'swing', { wall: r1(room - free), size: `disc ${r1(2 * R)} mm, rod ${cfg.rod} mm`, reach: 2 * X0, fits: [fitOf('Rod, in the body', free - cfg.rod / 2), fitOf('Rod, in the leg', snug - cfg.rod / 2, true)], swapped: 'The body is too narrow here for a peg each side, so one metal rod goes right through and carries both legs.' });
+        } else {
+        if (a < 1.5) throw new Error('the body is too narrow here for a peg or a rod');
+        dad = minus(dad, rod(IN, free, -1, a, plane)); kid = minus(kid, rod(IN, snug, -b, 1, plane)); rods.push({ joint: label, mm: r1(a + b - 0.4), glue: 'into the leg only' });
+        hardware.push({ name: `${label} rod`, m: rod(IN, cfg.rod / 2, -b + 0.2, a - 0.2, plane), node: child, metal: true });
+        addJoint(id, 'swing', { wall: r1(room - free), size: `disc ${r1(2 * R)} mm, rod ${cfg.rod} mm`, reach: a, fits: [fitOf('Rod, turning side', free - cfg.rod / 2), fitOf('Rod, glued side', snug - cfg.rod / 2, true)], swapped: 'The body is too narrow here for a captive peg, so a metal rod was used.' });
+      } }
+      parts[trunk] = dad; parts[child] = kid; node(child, trunk, [{ id: dof, name: 'Swing forward', p: o, axis: [-1, 0, 0], min: -back, max: fwd }], label);
     }
 
     /** T-joint: a flat link hinges on a rod inside the thigh, and its peg swivels in the crotch, held by a split collar. */
@@ -668,7 +953,7 @@ export function makeEngine(wasm) {
 
     // ---- shoulders
     for (const k of cfg.sides || ['L', 'R']) if (uses('shoulder' + k)) attempt(`Shoulder ${word(k)}`, () => {
-      const id = 'shoulder' + k, want = typeOf(id); setGap(id, want);
+      const id = 'shoulder' + k, want = typeOf(id); setGap(id, want); if (want === 'swing') return legSwing({ id, k, trunk: 'Torso', child: 'Upper arm ' + word(k), next: G['elbow' + k], foot: G['wrist' + k], label: `Shoulder ${word(k)}`, dof: 'arm' + k + '.swing', back: four ? 35 : 30, fwd: four ? 45 : 70 });
       const s = side(k), S = G['shoulder' + k], E = G['elbow' + k], W = G['wrist' + k], label = `Shoulder ${word(k)}`, P = parts.Torso, H = [-s, 0, 0];
       if (!inside(P, S)) throw new Error('the dot is outside the sculpt');
       const arm = V.norm(V.sub(E, S)), flat = Math.abs(arm[0]) > 0.75;
@@ -680,13 +965,18 @@ export function makeEngine(wasm) {
       let R = clamp(need + 0.2, 3.6, 9);
       const roomIn = Math.min(inward, Math.abs(S[0] - G.neck[0]) - 0.3);
       if (universal) R = Math.min(R, roomIn - sw.depth - 0.2);
+      // a head that drops into a collar has its peg between the two shoulder sockets, so leave it a little more room
+      if (universal && typeOf('neck') === 'tucked') R = Math.max(R - 0.6, Math.min(R, Math.abs(S[0] - G.neck[0]) - g - sw.depth - 3.4));
       if (universal && R < 3.6) throw new Error('not enough chest beside this shoulder for a two-way joint. Try the simple swivel');
       const plane = universal ? S : V.add(S, V.mul(H, Math.min(0.35 * R, 2)));
       // the arm's own space: outside the shoulder, and below it out to the arm's inner side, so no sliver of arm stays on the body
       const hang = Math.abs(arm[0]) < 0.7 && arm[2] < 0, tilt = hang ? Math.max(0, s * arm[0]) / -arm[2] : 0;
       const half = universal && hang ? Math.min(clamp(exit(P, V.lerp(S, E, 0.6), H, 30), 2.5, exit(P, V.lerp(S, E, 0.6), [s, 0, 0], 30) * 1.25) + 0.15, R * 0.98) : 0, big = 300;
       // how far the arm reaches in past the shoulder centre at a given drop: nothing beside the ball, all of it below the armpit
-      const inset = z => half * clamp((z / R - 0.6) / 0.9, 0, 1) - tilt * z, drops = [0, 0.6, 0.8, 1, 1.25, 1.5].map(q => q * R);
+      // the arm's own line: along the upper arm, then along the forearm, which often bends back towards the leg; a hand is wider than the arm
+      const dE = S[2] - E[2], dW = S[2] - W[2], bent = hang && dE > 1.6 * R && dW > dE + 1, along2 = bent ? Math.min((s * (W[0] - S[0]) - tilt * dE) / (dW - dE), tilt) : tilt;
+      const axis = z => z <= dE || !bent ? tilt * z : tilt * dE + along2 * (z - dE), spare = z => bent ? 1.8 * clamp((z - dE) / (dW - dE), 0, 1) : 0;
+      const inset = z => half * clamp((z / R - 0.6) / 0.9, 0, 1) + spare(z) - axis(z), drops = [0, 0.6, 0.8, 1, 1.25, 1.5].map(q => q * R).concat(bent ? [dE, dW] : []).sort((a, b) => a - b);
       const zone = pad => ext2(poly([[-pad, big], ...drops.map(z => [-inset(z) - pad, -z]), [-inset(big) - pad, -big], [big * 4, -big], [big * 4, big]]), [s, 0, 0], UP, S, big);
       // the chest is cleared by a turned shape round the swing axis, so the arm's inner side never catches it
       const turned = (pad, rho) => { const l = [[0, 60], [0, -pad]]; for (let q = 1; q <= 14; q++) { const r = rho * q / 14, z0 = Math.sqrt(Math.max(r * r - (R + 1) ** 2, 0)); let m = -99; for (let t = 0; t <= 6; t++) m = Math.max(m, inset(z0 + (r - z0) * t / 6)); l.push([r, -m - pad]); } l.push([rho, 60]); return along(T(Manifold.revolve(poly(l), 128)), [s, 0, 0], S); };
@@ -746,15 +1036,20 @@ export function makeEngine(wasm) {
     }, 'shoulder' + k);
 
     // ---- neck and waist
-    if (uses('neck')) attempt('Neck', () => swivel({ id: 'neck', parent: 'Torso', child: 'Head', p: G.neck, n: UP, host: shell ? 'parent' : 'child', label: 'Neck', range: [-90, 90], seed: V.add(G.neck, [0, 0, 9]) }), 'neck');
-    let trunk = 'Torso';
-    if (uses('waist')) if (attempt('Waist', () => swivel({ id: 'waist', parent: 'Torso', child: 'Pelvis', p: G.waist, n: [0, 0, -1], host: 'parent', label: 'Waist', range: [-90, 90], seed: V.sub(G.waist, [0, 0, 9]) }), 'waist')) trunk = 'Pelvis';
+    const headway = cfg.dirs?.neck && beast ? cfg.dirs.neck : UP, rear = cfg.dirs?.waist && beast ? cfg.dirs.waist : [0, 0, -1];
+    if (uses('neck') && typeOf('neck') !== 'tucked') attempt('Neck', () => swivel({ id: 'neck', parent: 'Torso', child: 'Head', p: G.neck, n: headway, host: shell ? 'parent' : 'child', label: 'Neck', range: [-90, 90], seed: V.add(G.neck, V.mul(headway, 9)) }), 'neck');
+    let trunk = 'Torso', hips = false;
+    if (beast) for (const k of ['L', 'R']) if (uses('hip' + k)) hips = attempt(`Hip ${word(k)}`, () => { setGap('hip' + k, 'swing'); legSwing({ id: 'hip' + k, k, trunk, child: 'Thigh ' + word(k), next: G['knee' + k], foot: G['ankle' + k], label: `Hip ${word(k)}`, dof: 'Thigh ' + word(k) + '.kick', back: 35, fwd: four ? 45 : 35 }); }, 'hip' + k) || hips;
+    if (uses('waist')) if (attempt(jointLabel('waist'), () => swivel({ id: 'waist', parent: 'Torso', child: 'Pelvis', p: G.waist, n: rear, host: 'parent', label: jointLabel('waist'), range: beast ? [-40, 40] : [-90, 90], seed: V.add(G.waist, V.mul(rear, 9)) }), 'waist')) trunk = 'Pelvis';
 
+    if (beast && trunk === 'Pelvis') { // the back legs were cut first, so the middle cut could not clip them; now they belong to the rear half
+      for (const n of nodes) if (/^Thigh /.test(n.id)) n.parent = 'Pelvis'; for (const h of hardware) if (/^Hip /.test(h.name) && h.node === 'Torso') { h.node = 'Pelvis'; if (h.glue) h.glue = h.glue.replace('Torso', 'Pelvis'); }
+    }
     // ---- hips: both legs on one hidden axle through a crotch piece
-    let hips = false;
     const hipType = typeOf('hipL');
-    if (hipType !== 'tbar' && hipType !== 'none') hips = attempt('Hips', barbellHips, ['hipL', 'hipR']);
-    if (hipType === 'tbar') hips = attempt('Hips', () => {
+    if (uses('tail')) attempt('Tail', () => { const n = cfg.dirs?.tail || [0, 1, 0], cut = p => swivel({ id: 'tail', parent: trunk, child: 'Tail', p, n, host: 'parent', small: true, label: 'Tail', range: [-180, 180], seed: cfg.tailTip || V.add(G.tail, V.mul(n, 9)) }); try { cut(G.tail); } catch { cut(centreIn(parts[trunk], G.tail, n)); } }, 'tail');
+    if (!beast && hipType !== 'tbar' && hipType !== 'none') hips = attempt('Hips', barbellHips, ['hipL', 'hipR']);
+    if (!beast && hipType === 'tbar') hips = attempt('Hips', () => {
       setGap('hipL', 'collar');
       const P = parts[trunk], a = G.hipL, b = G.hipR, C = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], half = 2.5;
       if (!inside(P, C)) throw new Error('the hip dots are outside the body');
@@ -784,24 +1079,30 @@ export function makeEngine(wasm) {
       hardware.push({ name: 'Hip axle', m: U(core, ...axle), node: trunk, glue: 'the hole through the crotch' });
     }, ['hipL', 'hipR']);
 
+    // where a limb is too thin at the dot, a little further up it often is not
+    const slide = (list, cut) => { let first; for (const q of list) try { return cut(q); } catch (e) { first ??= e; } throw first; };
+
+    // a head that drops into a collar is cut last, so the hips and waist are cut from the sculpt's own surface
+    if (uses('neck') && typeOf('neck') === 'tucked') attempt('Neck', tuckedNeck, 'neck');
+
     // ---- limbs
     for (const k of ['L', 'R']) {
       const w = word(k), s = side(k);
       if (nodes.some(n => n.id === 'Upper arm ' + w)) {
         let at = 'Upper arm ' + w; const S = G['shoulder' + k], E = G['elbow' + k], W = G['wrist' + k];
-        if (uses('bicep' + k) && attempt(`Bicep ${w}`, () => swivel({ id: 'bicep' + k, parent: at, child: 'Lower bicep ' + w, p: centreIn(parts[at], G['bicep' + k] || V.lerp(S, E, 0.56), V.sub(E, S)), n: V.sub(E, S), host: 'parent', label: `Bicep ${w}`, clear: between(S, E, G['bicep' + k], 0.56, 5.5, 5.6), range: [-90, 90] }), 'bicep' + k)) at = 'Lower bicep ' + w;
+        if (uses('bicep' + k) && attempt(`Bicep ${w}`, () => swivel({ id: 'bicep' + k, parent: at, child: 'Lower bicep ' + w, p: centreIn(parts[at], G['bicep' + k] || V.lerp(S, E, 0.56), V.sub(E, S)), n: V.sub(E, S), host: 'parent', label: jointLabel('bicep' + k), clear: between(S, E, G['bicep' + k], 0.56, 5.5, 5.6), range: [-90, 90] }), 'bicep' + k)) at = 'Lower bicep ' + w;
         if (uses('elbow' + k) && attempt(`Elbow ${w}`, () => hinge({ id: 'elbow' + k, parent: at, child: 'Forearm ' + w, p: E, up: V.sub(S, E), down: V.sub(W, E), F: FRONT, label: `Elbow ${w}`, bend: cfg.elbowBend, inner: innerSign(V.sub(S, E), V.sub(W, E), FRONT, [-s, 0, -0.2]) }), 'elbow' + k)) at = 'Forearm ' + w;
         if (uses('wrist' + k)) attempt(`Wrist ${w}`, () => typeOf('wrist' + k) === 'rocker'
-          ? hinge({ id: 'wrist' + k, parent: at, child: 'Hand ' + w, p: W, up: V.sub(E, W), down: V.sub(W, E), F: FRONT, label: `Wrist ${w}`, bend: 40, rear: 40, inner: innerSign(V.sub(E, W), V.sub(W, E), FRONT, [-s, 0, -0.2]) })
-          : swivel({ id: 'wrist' + k, parent: at, child: 'Hand ' + w, p: centreIn(parts[at], W, V.sub(W, E)), n: V.sub(W, E), host: 'parent', label: `Wrist ${w}`, range: [-180, 180] }), 'wrist' + k);
+          ? hinge({ id: 'wrist' + k, parent: at, child: 'Hand ' + w, p: W, up: V.sub(E, W), down: V.sub(W, E), F: four ? [0, 1, 0] : FRONT, label: jointLabel('wrist' + k), bend: four ? 60 : 40, rear: four ? 25 : 40, inner: innerSign(V.sub(E, W), V.sub(W, E), FRONT, [-s, 0, -0.2]) })
+          : slide([0, 1.5, 3, 4.5, 6, 7.5].filter(q => q < 0.45 * V.len(V.sub(W, E))), q => { const at0 = V.add(W, V.mul(V.norm(V.sub(E, W)), q)); swivel({ id: 'wrist' + k, parent: at, child: 'Hand ' + w, p: centreIn(parts[at], at0, V.sub(W, E)), n: V.sub(W, E), host: 'parent', label: jointLabel('wrist' + k), range: [-180, 180] }); }), 'wrist' + k);
       }
       if (hips && nodes.some(n => n.id === 'Thigh ' + w)) {
         let at = 'Thigh ' + w; const H = G['hip' + k], K = G['knee' + k], A = G['ankle' + k];
-        if (uses('thigh' + k) && attempt(`Thigh ${w}`, () => swivel({ id: 'thigh' + k, parent: at, child: 'Lower thigh ' + w, p: centreIn(parts[at], G['thigh' + k] || V.lerp(H, K, 0.45), V.sub(K, H)), n: V.sub(K, H), host: 'child', label: `Thigh ${w}`, clear: between(H, K, G['thigh' + k], 0.45, 6, 6), range: [-60, 60] }), 'thigh' + k)) at = 'Lower thigh ' + w;
+        if (uses('thigh' + k) && attempt(`Thigh ${w}`, () => swivel({ id: 'thigh' + k, parent: at, child: 'Lower thigh ' + w, p: centreIn(parts[at], G['thigh' + k] || V.lerp(H, K, 0.45), V.sub(K, H)), n: V.sub(K, H), host: 'child', label: jointLabel('thigh' + k), clear: between(H, K, G['thigh' + k], 0.45, 6, 6), range: [-60, 60] }), 'thigh' + k)) at = 'Lower thigh ' + w;
         if (uses('knee' + k) && attempt(`Knee ${w}`, () => hinge({ id: 'knee' + k, parent: at, child: 'Shin ' + w, p: K, up: V.sub(H, K), down: V.sub(A, K), F: [0, 1, 0], label: `Knee ${w}`, bend: cfg.kneeBend, inner: innerSign(V.sub(H, K), V.sub(A, K), [0, 1, 0], [-s, 0, 0]) }), 'knee' + k)) at = 'Shin ' + w;
         if (uses('ankle' + k)) attempt(`Boot top ${w}`, () => typeOf('ankle' + k) === 'rocker'
-          ? hinge({ id: 'ankle' + k, parent: at, child: 'Foot ' + w, p: A, up: V.sub(K, A), down: V.sub(A, K), F: FRONT, label: `Boot top ${w}`, bend: 25, rear: 25, inner: innerSign(V.sub(K, A), V.sub(A, K), FRONT, [-s, 0, 0]) })
-          : swivel({ id: 'ankle' + k, parent: at, child: 'Foot ' + w, p: centreIn(parts[at], A, V.sub(A, K)), n: V.sub(A, K), host: 'parent', label: `Boot top ${w}`, range: [-60, 60] }), 'ankle' + k);
+          ? hinge({ id: 'ankle' + k, parent: at, child: 'Foot ' + w, p: A, up: V.sub(K, A), down: V.sub(A, K), F: FRONT, label: jointLabel('ankle' + k), bend: four ? 45 : 25, rear: four ? 30 : 25, inner: innerSign(V.sub(K, A), V.sub(A, K), FRONT, [-s, 0, 0]) })
+          : swivel({ id: 'ankle' + k, parent: at, child: 'Foot ' + w, p: centreIn(parts[at], A, V.sub(A, K)), n: V.sub(A, K), host: 'parent', label: jointLabel('ankle' + k), range: [-60, 60] }), 'ankle' + k);
       }
     }
 
@@ -833,6 +1134,11 @@ export function makeEngine(wasm) {
     for (const n in parts) parts[n] = tidy(parts[n], flat[n]);
     for (const h of hardware) h.m = tidy(h.m);
     for (const n in parts) if (pinches(parts[n]).length) warn.push(`${n}: two surfaces touch along an edge. Let your slicer repair it if it asks.`);
+    if (four) { // name the pieces after an animal's own parts
+      const alias = n => { for (const [a, b] of [['Upper arm', 'Front leg top'], ['Lower bicep', 'Front leg middle'], ['Forearm', 'Front leg'], ['Hand', 'Front paw'], ['Thigh', 'Back leg top'], ['Lower thigh', 'Back leg upper'], ['Shin', 'Back leg'], ['Foot', 'Back paw']]) if (n === a + ' left' || n === a + ' right') return b + n.slice(a.length); return { Torso: 'Body', Pelvis: 'Hindquarters' }[n] || n; }, say = t => t.replace(/(Upper arm|Lower bicep|Forearm|Hand|Lower thigh|Thigh|Shin|Foot) (left|right)|Torso|Pelvis/g, alias);
+      for (const n of Object.keys(parts)) { const m = parts[n]; delete parts[n]; parts[alias(n)] = m; }
+      for (const n of nodes) { n.id = alias(n.id); n.parent = n.parent && alias(n.parent); } for (const h of hardware) { h.node = alias(h.node); if (h.glue) h.glue = say(h.glue); } for (const q of rods) q.glue = say(q.glue); warn.forEach((t, i) => { warn[i] = say(t); });
+    }
     const out = { parts: { ...parts }, nodeOf, hollow, hardware, nodes, rods, joints, warn, points: G };
     flush([solid, ...Object.values(parts), ...hardware.map(h => h.m)]);
     return out;
@@ -888,6 +1194,8 @@ export function makeEngine(wasm) {
   /** One joint of each type on a plain stand-in, used to draw its picture. */
   function demo(type, cfg = {}) {
     const hull = l => T(Manifold.hull(l.map(([p, r]) => T(T(Manifold.sphere(r, 64)).translate(p))))), on = {}; for (const k in DEFAULTS.on) on[k] = false;
+    if (type === 'tucked') { on.neck = true; const ring = (r0, r1, z0, z1, lean) => T(T(Manifold.cylinder(z1 - z0, r0, r1, 96)).translate([0, lean, z0])); const m = Manifold.union([hull([[[-15, 0, 0], 6], [[15, 0, 0], 6], [[-6, 0, 7], 6], [[6, 0, 7], 6]]), ring(4.6, 4.6, 5, 26, 0), hull([[[0, -1, 30], 8], [[0, 0, 37], 8.4]]), minus(ring(8.2, 7, 8, 19, 0), ring(6.4, 5.4, 12, 20, 0))]); pool = []; return build(m, { neck: [0, 0, 20], waist: [0, 0, -20] }, { ...cfg, on, tall: 100, types: { neck: 'tucked' } }); }
+    if (type === 'swing') { const S = [8, 0, 30], E = [10, 0, 6]; on.shoulder = true; const m = Manifold.union([hull([[[0, -18, 33], 10], [[0, 18, 33], 10], [[0, -14, 27], 9], [[0, 14, 27], 9]]), hull([[S, 8], [[9.5, 0, 14], 5]]), hull([[[9.5, 0, 14], 5], [E, 4.4], [[10, 0, -4], 4.2]])]); pool = []; return build(m, { neck: [0, 0, 60], waist: [0, 0, 0], shoulderL: S, elbowL: E, wristL: [10, 0, -2], hipL: S, hipR: S }, { ...cfg, on, kind: 'four', sides: ['L'], types: {} }); }
     if (type === 'disc' || type === 'shoulder-ball') { const S = [15, 0, 30], E = [18, 0, 6]; on.shoulder = true; const m = Manifold.union([hull([[[-3, 0, 12], 7], [[4, 0, 12], 7], [[-3, 0, 29], 7], [[5, 0, 29], 7]]), hull([[S, 6], [E, 4.8]])]); pool = []; return build(m, { neck: [0, 0, 60], waist: [0, 0, 0], shoulderL: S, elbowL: E, wristL: [20, 0, -10] }, { ...cfg, on, sides: ['L'], types: { shoulderL: type === 'disc' ? 'disc' : 'ball' } }); }
     if (type === 'barbell' || type === 'tbar' || type === 'tdisc' || type === 'hip-ball') { on.hip = true; const leg = q => hull([[[q * 7, 0, 22], 6.6], [[q * 7.6, 0, 0], 5.6]]), m = Manifold.union([hull([[[-6, 0, 38], 7], [[6, 0, 38], 7], [[-7, 0, 24], 6.8], [[7, 0, 24], 6.8]]), leg(1), leg(-1)]); pool = []; return build(m, { neck: [0, 0, 60], waist: [0, 0, 50], hipL: [7, 0, 22], hipR: [-7, 0, 22], kneeL: [7.6, 0, 0], kneeR: [-7.6, 0, 0], ankleL: [7.6, 0, -30], ankleR: [-7.6, 0, -30], shoulderL: [0, 0, 99], shoulderR: [0, 0, 99] }, { ...cfg, on, torso: 'whole', types: { hipL: type === 'hip-ball' ? 'ball' : type } }); }
     const bend = type === 'hinge'; on[bend ? 'elbow' : 'wrist'] = true; const m = Manifold.union([hull([[[0, 0, -15], 5], [[0, 0, 15], 5]])]); pool = [];
@@ -919,7 +1227,7 @@ export function makeEngine(wasm) {
     for (let i = 0; i < n; i++) { pos[3 * i] = vp[np * i]; pos[3 * i + 1] = vp[np * i + 1]; pos[3 * i + 2] = vp[np * i + 2]; }
     return { pos, idx: new Uint32Array(q.triVerts) };
   }
-  return { load, detect, build, testPiece, testSample, demo, meshOf, centre, span, inside, exit, turn: (m, x, y, z) => { const t = m.rotate([x, y, z]), b = t.boundingBox(); return t.translate([-(b.min[0] + b.max[0]) / 2, -(b.min[1] + b.max[1]) / 2, -b.min[2]]); } };
+  return { load, detect, settle, build, testPiece, testSample, demo, meshOf, centre, span, inside, exit, turn: (m, x, y, z) => { const t = m.rotate([x, y, z]), b = t.boundingBox(); return t.translate([-(b.min[0] + b.max[0]) / 2, -(b.min[1] + b.max[1]) / 2, -b.min[2]]); } };
 }
 
 function triDist2(px, py, pz, a, b, c) {

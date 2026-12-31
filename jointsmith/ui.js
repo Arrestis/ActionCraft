@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { VERTS, TRIS } from './sample.js';
 import { V, rotAbout, matMul, MATERIALS, plannedGap } from './engine.js';
-import { typeInfo, KINDS, JOINT_IDS, kindOf, jointName } from './types.js';
+import { typeInfo, KINDS, JOINT_IDS, kindOf, jointName, setBody } from './types.js';
 import { PICTURES } from './pictures.js';
 import { LIBRARY, learn, readPartFile } from './library.js';
 import { zip, stl, readMesh } from './files.js';
@@ -11,16 +11,24 @@ const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
 
 // ------------------------------------------------------------------ the geometry worker
-const worker = globalThis.JOINTSMITH_WORKER ? new Worker(URL.createObjectURL(new Blob([globalThis.JOINTSMITH_WORKER], { type: 'text/javascript' }))) : new Worker(new URL('worker.js', import.meta.url), { type: 'module' }), waiting = new Map();
+const spawn = () => globalThis.JOINTSMITH_WORKER ? new Worker(URL.createObjectURL(new Blob([globalThis.JOINTSMITH_WORKER], { type: 'text/javascript' }))) : new Worker(new URL('worker.js', import.meta.url), { type: 'module' }), waiting = new Map(); let worker;
 let calls = 0;
-worker.onmessage = ({ data }) => { const w = waiting.get(data.id); if (!w) return; if (data.say) return busy(data.say); waiting.delete(data.id); data.error ? w.no(new Error(data.error)) : w.yes(data.out); };
-worker.onerror = e => { for (const w of waiting.values()) w.no(new Error(e.message || 'The geometry engine could not start')); waiting.clear(); };
-const ask = (op, args, move = []) => new Promise((yes, no) => { const id = ++calls; waiting.set(id, { yes, no }); worker.postMessage({ id, op, args }, move); });
+function start() { worker = spawn(); worker.onmessage = ({ data }) => { const w = waiting.get(data.id); if (!w) return; if (data.say) return busy(data.say); waiting.delete(data.id); data.error ? w.no(new Error(data.error)) : w.yes(data.out); };
+worker.onerror = e => { for (const w of waiting.values()) w.no(new Error(e.message || 'The geometry engine could not start')); waiting.clear(); }; }
+start();
+const ask = (op, args, move = []) => { if (['load', 'turn', 'detect'].includes(op) && $('body').value !== 'auto') args.kind = $('body').value; return send(op, args, move); };
+const send = (op, args, move) => new Promise((yes, no) => { const id = ++calls; waiting.set(id, { yes, no }); worker.postMessage({ id, op, args }, move); });
 function busy(text) { $('busy').hidden = !text; $('busy').textContent = text ? text + '…' : ''; $('hint').hidden = !!text; }
 let working = false;
 async function job(text, fn) {
   if (working) return; working = true; busy(text); document.querySelectorAll('#panel button, #file').forEach(b => b.disabled = true);
-  try { await fn(); } catch (e) { hint('That did not work: ' + e.message); }
+  try { await fn(); } catch (e) {
+    if (/Aborted|memory|allocation|unreachable|out of bounds/i.test(e.message)) { // a crashed engine cannot be used again, so start a fresh one and put the sculpt back
+      const why = 'The geometry engine could not finish that, so it was restarted and your sculpt is back. Try another type for the joint it stopped at, or press "Rebuild a messy mesh".'; worker.terminate(); waiting.clear(); start();
+      try { if (source) { const p = points, mine = [...own], t = { ...types }; await load(await source(), $('fname').textContent.split(', ')[0], {}, source); points = p; mine.forEach(k => own.add(k)); Object.assign(types, t); makeDots(); showJoints(); } } catch { }
+      hint(why);
+    } else hint('That did not work: ' + e.message);
+  }
   working = false; busy(''); document.querySelectorAll('#panel button, #file').forEach(b => b.disabled = false); draw();
 }
 const hint = t => { $('hint').textContent = t; };
@@ -38,8 +46,8 @@ const grey = [0xe9e4df, 0xcfc8c1], mats = {
   a: new THREE.MeshStandardMaterial({ color: grey[0], roughness: .75, flatShading: true }), b: new THREE.MeshStandardMaterial({ color: grey[1], roughness: .75, flatShading: true }),
   hw: new THREE.MeshStandardMaterial({ color: 0x2b211d, roughness: .6, flatShading: true }), metal: new THREE.MeshStandardMaterial({ color: 0xffd84a, roughness: .35, metalness: .3 }),
 };
-let height = 140, view = 'front';
-function size() { const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return; gl.setSize(w, h, false); const k = Math.max(height * .5 * h / Math.max(h - 124, 80), height * .42 * h / w); cam.top = k; cam.bottom = -k; cam.left = -k * w / h; cam.right = k * w / h; cam.updateProjectionMatrix(); draw(); }
+let height = 140, wide = 0, view = 'front';
+function size() { const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return; gl.setSize(w, h, false); const k = Math.max(height * .5 * h / Math.max(h - 124, 80), Math.max(height * .42, wide * .54) * h / w); cam.top = k; cam.bottom = -k; cam.left = -k * w / h; cam.right = k * w / h; cam.updateProjectionMatrix(); draw(); }
 new ResizeObserver(size).observe(stage);
 function look(v) {
   view = v; for (const [id, n] of [['vFront', 'front'], ['vSide', 'side'], ['vFree', 'free']]) $(id).setAttribute('aria-pressed', n === v);
@@ -95,37 +103,49 @@ function placeDots() {
 }
 
 // ------------------------------------------------------------------ load
+let found = { kind: 'person' }, tucked = false;
+const chosen = {}; // joint types picked for each kind of body
+function useBody(kind) {
+  if (kind !== found.kind) { chosen[found.kind] = { ...types }; const mine = chosen[kind] || {}; setBody(kind); for (const id of JOINT_IDS) { const l = KINDS[kindOf(id)].types; types[id] = l.includes(mine[id]) ? mine[id] : l[0]; } for (const k in was) delete was[k]; }
+  const beast = kind !== 'person'; for (const id of ['spreadRow', 'torsoRow', 'test', 'testhip']) $(id).hidden = beast; $('wallRow').hidden = beast || $('torso').value !== 'hollow';
+  $('scale').hidden = !beast; $('scale').textContent = kind === 'ape' ? 'Beside a 5.5 inch figure, a gorilla on its knuckles is about 110 mm tall, or 135 mm standing up.' : 'Beside a 5.5 inch figure, a large dog is about 60 mm to the top of its head, and a horse about 170 mm. Thin legs below about 4 mm stay solid.';
+}
 function showWhole(r) {
+  useBody(r.found.kind || 'person'); found = r.found; { const b = geo(r.mesh).boundingBox, s = b.getSize(new THREE.Vector3()); wide = Math.max(s.x, s.y); }
   clear(); built = null; $('s4').hidden = true; world.add(new THREE.Mesh(geo(r.mesh), mats.whole));
   own.clear(); points = r.found.points; makeDots();
-  for (const id of JOINT_IDS) if (['hip', 'thigh', 'knee', 'ankle'].includes(kindOf(id))) { if (!r.found.legs) { if (types[id] !== 'none') { was[id] = types[id]; types[id] = 'none'; } } else if (was[id]) { types[id] = was[id]; delete was[id]; } }
+  for (const id of JOINT_IDS) if (found.kind === 'person' && ['hip', 'thigh', 'knee', 'ankle'].includes(kindOf(id))) { if (!r.found.legs) { if (types[id] !== 'none') { was[id] = types[id]; types[id] = 'none'; } } else if (was[id]) { types[id] = was[id]; delete was[id]; } }
+  // a collar gets its own neck cut, unless another was picked by hand
+  if (found.kind === 'person') { if (r.found.collar && types.neck === 'collar') { types.neck = 'tucked'; tucked = true; } else if (!r.found.collar && tucked) { types.neck = 'collar'; tucked = false; } }
   showJoints();
   $('notes').replaceChildren(...[...r.notes, ...r.found.notes].map(t => el('li', t))); size(); look('front');
 }
-async function load(pos, name, opt = {}) {
-  source = pos; fileName = name.replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N}_-]+/gu, '-') || 'figure'; height = clampH();
-  const copy = pos.slice(); showWhole(await ask('load', { pos: copy, height, ...opt }, [copy.buffer])); $('fname').textContent = `${name}, ${(pos.length / 9).toLocaleString()} triangles`;
+async function load(pos, name, opt = {}, again) {
+  source = again || (() => pos); fileName = name.replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N}_-]+/gu, '-') || 'figure'; height = clampH();
+  const count = (pos.length / 9).toLocaleString(), copy = again ? pos : pos.slice(); // a file is read again if it is needed, so a big one is not held twice
+  showWhole(await ask('load', { pos: copy, height, ...opt }, [copy.buffer])); $('fname').textContent = `${name}, ${count} triangles`;
 }
-const clampH = () => Math.min(400, Math.max(60, +$('height').value || 140));
+const clampH = () => Math.min(400, Math.max(30, +$('height').value || 140));
 const bytes = s => { const a = atob(s), u = new Uint8Array(a.length); for (let i = 0; i < u.length; i++) u[i] = a.charCodeAt(i); return new Uint16Array(u.buffer); };
 function sample() { const v = bytes(VERTS), t = bytes(TRIS), p = new Float32Array(t.length * 3), o = [-60, -60, -5]; for (let i = 0; i < t.length; i++) for (let k = 0; k < 3; k++) p[3 * i + k] = v[3 * t[i] + k] / 65535 * 150 + o[k]; return p; }
-const open = f => job('Opening ' + f.name, async () => load(await readMesh(f), f.name));
+const open = f => job('Opening ' + f.name, async () => load(await readMesh(f), f.name, {}, () => readMesh(f)));
 $('file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) open(f); };
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) open(f); });
 $('demo').onclick = () => job('Loading the sample figure', () => load(sample(), 'Sample figure'));
+$('body').onchange = () => job('Finding the joints', async () => showWhole(await ask('turn', { by: [0, 0, 0], height })));
 $('height').onchange = () => { $('height').value = clampH(); keep(); job('Resizing', async () => { height = clampH(); showWhole(await ask('turn', { by: [0, 0, 0], height })); }); };
 const turn = by => job('Turning the sculpt', async () => showWhole(await ask('turn', { by, height })));
 $('tFace').onclick = () => turn([0, 0, 180]); $('tX').onclick = () => turn([90, 0, 0]); $('tY').onclick = () => turn([0, 90, 0]);
-$('rebuild').onclick = () => job('Rebuilding the skin', () => load(source, $('fname').textContent.split(',')[0], { rebuild: true }));
-$('redo').onclick = () => job('Finding the joints', async () => { const r = await ask('detect'); points = r.found.points; makeDots(); if (built) back(); draw(); });
+$('rebuild').onclick = () => job('Rebuilding the skin', async () => load(await source(), $('fname').textContent.split(', ')[0], { rebuild: true }, source));
+$('redo').onclick = () => job('Finding the joints', async () => { const r = await ask('detect', {}); found = r.found; points = r.found.points; makeDots(); showJoints(); if (built) back(); draw(); });
 
 // ------------------------------------------------------------------ settings, remembered in this browser
 const FIELDS = ['hipSpread', 'height', 'material', 'accuracy', 'rod', 'torso', 'torsoWall', 'elbowBend', 'kneeBend'];
 function keep() { try { localStorage.setItem('jointsmith', JSON.stringify(Object.fromEntries(FIELDS.map(f => [f, $(f).value])))); } catch { } }
 try { const s = JSON.parse(localStorage.getItem('jointsmith') || '{}'); for (const f of FIELDS) if (s[f]) $(f).value = s[f]; } catch { }
 for (const f of FIELDS) $(f).addEventListener('change', () => { if (f === 'material') $('accuracy').value = MATERIALS[$('material').value].accuracy; const i = $(f); if (i.type === 'number') i.value = Math.min(+i.max, Math.max(+i.min, i.value === '' ? +i.defaultValue : +i.value)); keep(); stale(); showJoints(); });
-const showWall = () => { $('wallRow').hidden = $('torso').value !== 'hollow'; }; $('torso').addEventListener('change', showWall); showWall();
-const config = () => ({ fits: $('useLib').checked ? learn(library) : null, material: $('material').value, accuracy: +$('accuracy').value, types: { ...types }, gaps: { ...gaps }, rod: +$('rod').value, torso: $('torso').value, torsoWall: +$('torsoWall').value, elbowBend: +$('elbowBend').value, kneeBend: +$('kneeBend').value, spread: +$('hipSpread').value });
+const showWall = () => { $('wallRow').hidden = found.kind !== 'person' || $('torso').value !== 'hollow'; }; $('torso').addEventListener('change', showWall); showWall();
+const config = () => ({ kind: found.kind, dirs: found.dirs, tailTip: found.tailTip, fits: $('useLib').checked ? learn(library) : null, material: $('material').value, accuracy: +$('accuracy').value, types: { ...types }, gaps: { ...gaps }, rod: +$('rod').value, torso: $('torso').value, torsoWall: +$('torsoWall').value, elbowBend: +$('elbowBend').value, kneeBend: +$('kneeBend').value, spread: +$('hipSpread').value });
 
 // ------------------------------------------------------------------ imported part files
 let added = []; try { added = JSON.parse(localStorage.getItem('jointsmith-parts') || '[]'); if (!Array.isArray(added)) added = []; } catch { }
@@ -152,7 +172,7 @@ $('useLib').onchange = () => stale(); showLibrary();
 // ------------------------------------------------------------------ the list of joints, and the one that is open
 let built = null, pose = {}, closeUp = null;
 function showJoints() {
-  const pairUp = $('mirror').checked, ids = JOINT_IDS.filter(id => !(id.endsWith('R') && KINDS[kindOf(id)].pair && (pairUp || KINDS[kindOf(id)].together)));
+  const pairUp = $('mirror').checked, ids = JOINT_IDS.filter(id => (id !== 'tail' || points.tail) && !(id.endsWith('R') && KINDS[kindOf(id)].pair && (pairUp || KINDS[kindOf(id)].together)));
   $('joints').replaceChildren(...ids.flatMap(id => {
     const k = KINDS[kindOf(id)], group = both(id), openNow = group.includes(picked), row = el('button', null, 'jr'), res = built?.byId?.[id];
     row.id = 'row-' + id; if (group.length > 1) row.dataset.pair = group[1]; row.setAttribute('aria-expanded', openNow);
@@ -186,14 +206,14 @@ function card(id, group) {
   if (res?.ok) { const b = el('button', closeUp?.id === id ? 'Show the whole figure' : 'See this joint'); b.onclick = () => { lookAt(closeUp?.id === id ? null : id); showJoints(); }; row.append(b); }
   c.append(row); return c;
 }
-const remember = () => store('jointsmith-types', { types: { ...types, ...was }, gaps });
+const remember = () => store('jointsmith-types', { types: found.kind === 'person' ? { ...types, ...was } : { ...chosen.person }, gaps });
 $('mirror').onchange = () => { if ($('mirror').checked) for (const id of JOINT_IDS) if (id.endsWith('L')) { const r = twinId(id); types[r] = types[id]; if (gaps[id]) gaps[r] = gaps[id]; else delete gaps[r]; } remember(); showJoints(); };
 /** Close-up of one built joint, pulled apart. */
 function lookAt(id) {
   if (!built) return; const n = id && built.nodes.filter(n => n.name === jointName(id)).at(-1);
   if (!n) { closeUp = null; $('explode').value = 0; look('free'); apply(); return; }
   const near = new Set([n.id, n.parent, ...built.nodes.filter(x => x.name === n.name).flatMap(x => [x.id, x.parent])]), p = n.dofs[0].p;
-  const kid = built.meshes.find(m => m.name === n.id), out = V.norm(kind(id) === 'hip' ? [id.endsWith('L') ? 1 : -1, 0, -.35] : V.sub(kid.c, p));
+  const kid = built.meshes.find(m => m.name === n.id), out = V.norm(kind(id) === 'hip' || types[id] === 'swing' ? [id.endsWith('L') ? 1 : -1, 0, types[id] === 'swing' ? 0 : -.35] : V.sub(kid.c, p));
   // pull the joint apart along the limb, with the collar halves opened to the sides
   const push = (name, node, c, k) => { const far = k * 42; if (name === n.id) return V.mul(out, far); const part = !built.hardware.some(h => h.name === name); if (part) return /link/.test(name) ? V.mul(out, far * .45) : [0, 0, 0]; if (/collar/.test(name)) { const r = V.sub(c, p), side = V.norm(V.sub(r, V.mul(out, V.dot(r, out)))); return V.add(V.mul(out, far * .5), V.mul(side, far * .28)); } if (/^Hip (barbell|axle)$/.test(name)) return [0, 0, 0]; return /stud/.test(name) ? V.mul(out, far * .25) : V.mul(out, far * .5); };
   closeUp = { id, p, push, shows: (name, node) => name.startsWith(jointName(id) + ' ') || near.has(node) && !built.hardware.some(h => h.name === name) || kindOf(id) === 'hip' && /^Hip (barbell|axle)$/.test(name) };
@@ -238,17 +258,19 @@ function apply() {
 $('explode').oninput = apply;
 const setAll = f => { for (const n of built.nodes) for (const d of n.dofs) d.show(f(d.id)); apply(); };
 $('rest').onclick = () => { if (closeUp) lookAt(null); $('explode').value = 0; setAll(() => 0); };
-$('act').onclick = () => { if (closeUp) lookAt(null); $('explode').value = 0; const p = { 'Head.turn': 25, 'Shoulder link right.swing': 75, 'armR.raise': 15, 'Forearm right.bend': 35, 'Shoulder link left.swing': -20, 'armL.raise': 30, 'Forearm left.bend': 70, 'Thigh left.kick': 40, 'Shin left.bend': 45, 'Thigh right.kick': -15, 'Shin right.bend': 10, 'armL.swing': -20, 'armR.swing': 75, 'Thigh left.spread': 12, 'Upper arm right.turn': 0 }; setAll(id => p[id] || 0); };
+$('act').onclick = () => { if (closeUp) lookAt(null); $('explode').value = 0; const p = found.kind !== 'person' && !built.file.startsWith('test-') ? { 'Head.turn': 20, 'armL.swing': found.kind === 'ape' ? 45 : 28, 'armR.swing': -18, 'Forearm left.bend': 25, 'Hand left.bend': 25, 'Thigh left.kick': -20, 'Thigh right.kick': 25, 'Shin right.bend': 20, 'Foot right.bend': 12, 'Shin left.bend': 10, 'Tail.turn': 15 } : { 'Head.turn': 25, 'Shoulder link right.swing': 75, 'armR.raise': 15, 'Forearm right.bend': 35, 'Shoulder link left.swing': -20, 'armL.raise': 30, 'Forearm left.bend': 70, 'Thigh left.kick': 40, 'Shin left.bend': 45, 'Thigh right.kick': -15, 'Shin right.bend': 10, 'armL.swing': -20, 'armR.swing': 75, 'Thigh left.spread': 12, 'Upper arm right.turn': 0 }; setAll(id => p[id] || 0); };
 
 function steps(b) {
   const l = ['Wash, cure and clean the parts. Test every fit dry before using glue.'];
-  if (b.joints.some(j => j.ok && (j.key === 'collar' || j.key === 'disc'))) l.push('Captive swivels: clip the two collar halves around the thin neck of the peg, behind its wide end. Push peg and collar into the socket together, then glue only the outside of the collar. Keep glue off the peg, so it can turn.');
+  if (b.joints.some(j => j.ok && (j.key === 'collar' || j.key === 'disc' || j.key === 'swing') && b.hardware.some(h => / collar /.test(h.name)))) l.push('Captive swivels: clip the two collar halves around the thin neck of the peg, behind its wide end. Push peg and collar into the socket together, then glue only the outside of the collar. Keep glue off the peg, so it can turn.');
   if (b.parts.some(p => p.name === 'Torso back')) l.push('Torso: lay the shoulder links, neck peg and waist peg in the back half, then close the front half over them. Check that everything turns, then glue only the flat edges. Keep glue away from the pegs. Fit the arms afterwards.');
   else if (b.parts.some(p => /Shoulder link/.test(p.name))) l.push('Shoulders: fit the link and its collar to the torso first. Then slide the arm over the flat end and push the rod in from the back.');
   if (b.parts.some(p => /Hip link/.test(p.name))) l.push('Hips: clip the collar halves round the peg of each hip link, push one into each side of the hole through the crotch, and glue only the outside of the collars. Both pegs should spin. Then slide each thigh over its link and push the rod in from the back.');
   if (b.hardware.some(h => /^Hip .* stud$/.test(h.name))) l.push('Hips: glue the wide end of each ball stud into its pocket in the crotch and let it set. Clip the collar halves round the stem, push the ball into its thigh, then glue only the outside of the collar. Do one leg at a time. If a ball is floppy, a thin coat of clear varnish on it tightens the hold.');
   if (b.hardware.some(h => h.name === 'Hip barbell')) l.push('Hips: slide the barbell through the crotch and glue its middle there. Clip the collar halves round each stem, behind the ball. Push each ball into its thigh and glue only the outside of the collar. If a ball is floppy, a thin coat of clear varnish on it tightens the hold.');
   if (b.hardware.some(h => h.name === 'Hip axle')) l.push('Hips: slide the axle through the crotch and glue it there. Fit the collar halves on each end, then glue the collars into the thighs.');
+  if (b.joints.some(j => j.ok && j.key === 'tucked')) l.push('Head: clip the two small collar halves round the peg under the neck, then push peg and halves down into the socket inside the shirt collar. Check that the head turns. Then take it out, put glue on the outside of the halves only, and push it back in.');
+  if (b.joints.some(j => j.ok && j.key === 'swing')) l.push('Legs: fit the top of each leg to the side of the body and check that it swings before you glue anything.' + (b.hardware.some(h => /axle rod$/.test(h.name)) ? ' Where one rod goes right through the body, glue it into one leg only and press the other leg on tight, so each leg can still turn by itself.' : ''));
   if (b.joints.some(j => j.ok && j.key === 'ball')) l.push('Captive balls: clip the collar halves round the stem, push the ball into its seat, then glue only the outside of the collar.');
   l.push('Elbows and knees: line up the holes and push the rod in from the inner side. If it is stiff, clear the lower part with a drill bit held in your fingers.', 'Wrists and other rod swivels: glue the rod into the outer part only. The other side turns on it.', 'Resin is brittle. Mix in some flexible resin, or use a tough one, for the dark connector parts.');
   return l;
