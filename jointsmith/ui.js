@@ -262,7 +262,7 @@ $('save').onclick = async () => {
   const blob = zip(files); if (new URLSearchParams(location.search).has('selftest')) { window.lastZip = blob; }
   if (!dl && !window.claude) { // running from a file on your own computer
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = b.file + '-parts.zip'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    return say('Saved to your downloads folder. Unzip it and open the STL files in your slicer.');
+    return say((/JointSmithApp/.test(navigator.userAgent) ? 'Choose where to save the zip.' : 'Saved to your downloads folder.') + ' Unzip it and open the STL files in your slicer.');
   }
   if (!dl) return say('Saving is not available in this view. Open the page on claude.ai in a browser.');
   try { await dl.save({ filename: b.file + '-parts.zip', data: blob }); say('Saved. Unzip it and open the STL files in your slicer.'); } catch (e) { say(e.code === 'declined' ? 'Not saved.' : 'Could not save: ' + (e.message || e.code)); }

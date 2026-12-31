@@ -1,12 +1,13 @@
-# JointSmith 1.4
+# JointSmith 1.5
 
-Turns one static sculpt (STL or OBJ) into a posable 5.5 inch (140 mm) figure. A fresh companion to ActionCraft: no Blender and nothing to install.
+Turns one static sculpt (STL or OBJ) into a posable 5.5 inch (140 mm) figure. A fresh companion to ActionCraft that needs no Blender.
 
-## Try it
+## Get it
 
-1. Download [`JointSmith.html`](JointSmith.html) (open it, then use GitHub's **Download raw file** button).
-2. Double-click it. It opens in Chrome, Edge or Firefox and works offline.
-3. Choose your sculpt, drag the dots to the joints, build, pose, then save the parts as a zip.
+- **App for Windows, Mac or Linux:** download it from the [Releases page](https://github.com/Arrestis/ActionCraft/releases).
+- **No install:** download [`JointSmith.html`](JointSmith.html) with GitHub's **Download raw file** button and double-click it. It works offline in Chrome, Edge or Firefox.
+
+Choose your sculpt, drag the dots to the joints, build, pose, then save the parts as a zip.
 
 Print the test arm and test hip first to tune the fit for your printer.
 
@@ -40,3 +41,5 @@ Any joint can also be switched off.
 
 `index.html`, `ui.js`, `engine.js`, `worker.js`, `types.js`, `pictures.js`, `library.js` and `files.js` are the source. `build-offline.mjs` packs them into `JointSmith.html`.
 Uses [Manifold](https://github.com/elalish/manifold) (Apache-2.0) and [three.js](https://threejs.org) (MIT).
+
+The desktop app is in `desktop/`: `cd desktop`, `npm install`, `npm start`. Pushing a `jointsmith-v…` tag builds, tests and releases it.

@@ -1,0 +1,30 @@
+JointSmith turns a static sculpt (STL or OBJ) into a posable 5.5 inch figure. This is the first version you can install as an app. It works offline, and your sculpts stay on your computer.
+
+## Which file do I need?
+
+| Computer | File |
+| --- | --- |
+| Windows 10 or 11 | `JointSmith-1.5.0-Windows-Setup.exe` |
+| Windows, nothing to install | `JointSmith-1.5.0-Windows-Portable.exe` |
+| Mac with an M-series chip | `JointSmith-1.5.0-Mac-arm64.dmg` |
+| Mac with an Intel chip | `JointSmith-1.5.0-Mac-x64.dmg` |
+| Ubuntu, Debian, Mint | `JointSmith-1.5.0-Linux.deb` |
+| Other Linux | `JointSmith-1.5.0-Linux.AppImage` |
+| Any computer, in a browser | `JointSmith.html` |
+
+## The first time you open it
+
+The apps aren't signed with a paid certificate, so your computer will warn you.
+
+- **Windows:** choose **More info**, then **Run anyway**.
+- **Mac:** drag JointSmith to Applications and try to open it. Then go to **System Settings > Privacy & Security** and choose **Open Anyway**.
+- **Linux AppImage:** allow it to run as a program in the file's properties first.
+
+## What it does
+
+- A choice of joint for every spot, each with a picture. Hips can be a barbell ball, a ball and socket, or a T-crotch axle.
+- A gap calculated for each joint from its type, your material and your printer's accuracy.
+- A solid or hollow two-part torso.
+- Test arm and test hip prints, so you can tune the fit first.
+
+The joints have been checked on screen only. Nothing has been test-printed yet, so print the test arm and test hip before a full figure.

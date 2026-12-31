@@ -1,0 +1,33 @@
+{
+  "name": "jointsmith",
+  "productName": "JointSmith",
+  "version": "1.5.0",
+  "description": "Turns a static 3D sculpt into a posable action figure you can print.",
+  "homepage": "https://github.com/Arrestis/ActionCraft",
+  "author": { "name": "Arrestis", "email": "arrestis@users.noreply.github.com" },
+  "license": "GPL-3.0-or-later",
+  "private": true,
+  "main": "main.js",
+  "desktopName": "jointsmith.desktop",
+  "scripts": {
+    "page": "node ../build-offline.mjs page/JointSmith.html --app",
+    "start": "npm run page && electron .",
+    "dist": "npm run page && electron-builder --publish never"
+  },
+  "devDependencies": { "electron": "45.8.3", "electron-builder": "26.18.0", "esbuild": "0.25.10", "three": "0.187.0" },
+  "build": {
+    "appId": "io.github.arrestis.jointsmith",
+    "publish": null,
+    "files": ["main.js", "page/**", "package.json"],
+    "electronLanguages": ["en", "en-US", "en-GB"],
+    "directories": { "output": "dist" },
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }, { "target": "portable", "arch": ["x64"] }] },
+    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "artifactName": "JointSmith-${version}-Windows-Setup.${ext}" },
+    "portable": { "artifactName": "JointSmith-${version}-Windows-Portable.${ext}" },
+    "mac": { "category": "public.app-category.graphics-design", "identity": "-", "hardenedRuntime": false, "gatekeeperAssess": false, "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }] },
+    "dmg": { "artifactName": "JointSmith-${version}-Mac-${arch}.${ext}" },
+    "linux": { "category": "Graphics", "synopsis": "Joint maker for 3D printed figures", "target": [{ "target": "AppImage", "arch": ["x64"] }, { "target": "deb", "arch": ["x64"] }] },
+    "appImage": { "artifactName": "JointSmith-${version}-Linux.${ext}" },
+    "deb": { "artifactName": "JointSmith-${version}-Linux.${ext}" }
+  }
+}
