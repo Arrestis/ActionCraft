@@ -17,9 +17,9 @@ onmessage = async ({ data: { id, op, args } }) => {
   const say = text => postMessage({ id, say: text }), move = [];
   try {
     const e = await ready; let out;
-    if (op === 'load') { const r = e.load(args.pos, args, say); solid?.delete(); solid = r.solid; say('Finding the joints'); const d = e.detect(solid); if (d.backwards) { const t = e.turn(solid, 0, 0, 180); solid.delete(); solid = t; Object.assign(d, e.detect(solid)); } out = { mesh: pack(e, solid, move), notes: r.notes, found: d }; }
-    if (op === 'turn') { const t = e.turn(solid, ...args.by), b = t.boundingBox(), s = args.height / (b.max[2] - b.min[2]); solid.delete(); solid = t.scale(s); t.delete(); out = { mesh: pack(e, solid, move), notes: [], found: e.detect(solid) }; }
-    if (op === 'detect') out = { found: e.detect(solid) };
+    if (op === 'load') { const r = e.load(args.pos, args, say); solid?.delete(); solid = r.solid; say('Finding the joints'); const q = e.settle(solid, args.height || 140, args.kind), d = q.found; solid = q.solid; out = { mesh: pack(e, solid, move), notes: r.notes, found: d }; }
+    if (op === 'turn') { const t = e.turn(solid, ...args.by), b = t.boundingBox(), s = args.height / (b.max[2] - b.min[2]); solid.delete(); solid = t.scale(s); t.delete(); let found = e.detect(solid, args.kind, true); if (found.turn && !found.points.neck) { const q = e.settle(solid, args.height, args.kind); solid = q.solid; found = q.found; } out = { mesh: pack(e, solid, move), notes: [], found }; }
+    if (op === 'detect') out = { found: e.detect(solid, args.kind, true) };
     if (op === 'centre') out = args.list.map(p => e.centre(solid, p, args.dir));
     if (op === 'build') out = packBuild(e, e.build(solid, args.points, args.cfg, say), move);
     if (op === 'test') { const t = e.testPiece(args.cfg, say); out = packBuild(e, t, move); t.solid.delete(); }

@@ -1,0 +1,122 @@
+name: JointSmith
+
+# Builds the JointSmith desktop app (jointsmith/desktop) for Windows, macOS and Linux.
+# Every packaged app must open, joint the sample figure and save its parts before anything is released.
+# To release: set the version in jointsmith/desktop/package.json, then either push a tag such as jointsmith-v1.7.0,
+# or, once this file is on the main branch, open Actions > JointSmith > Run workflow and tick "Publish a release".
+# ActionCraft's own release.yml only answers to tags that start with "v", so the two never mix.
+on:
+  push:
+    branches: ["jointsmith-v*"]
+    tags: ["jointsmith-v*"]
+    paths: ["jointsmith/**", ".github/workflows/jointsmith.yml"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jointsmith-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest, flag: --win }
+          - { name: macOS, os: macos-latest, flag: --mac }
+          - { name: Linux, os: ubuntu-latest, flag: --linux }
+    defaults:
+      run:
+        shell: bash
+        working-directory: jointsmith/desktop
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      - name: The tag matches the app's version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "${GITHUB_REF_NAME}" = "jointsmith-v$(node -p "require('./package.json').version")"
+      - run: npm ci --no-audit --no-fund
+      - run: npm run page
+      - name: Package
+        run: npx electron-builder ${{ matrix.flag }} --publish never
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: "false" }
+      - name: Test the packaged app (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p test && export JOINTSMITH_SELFTEST="$PWD/test/linux.txt"
+          sudo apt-get install -y ./dist/JointSmith-*-Linux.deb
+          xvfb-run -a /opt/JointSmith/jointsmith || true
+          cat test/linux.txt; head -1 test/linux.txt | grep -qx PASS
+      - name: Test the packaged app (macOS, both processors)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p test
+          for a in arm64 x64; do
+            hdiutil attach -nobrowse -mountpoint "/tmp/js-$a" dist/JointSmith-*-Mac-$a.dmg
+            codesign --verify --deep --strict "/tmp/js-$a/JointSmith.app"
+            JOINTSMITH_SELFTEST="$PWD/test/mac-$a.txt" "/tmp/js-$a/JointSmith.app/Contents/MacOS/JointSmith" || true
+            cat "test/mac-$a.txt"; head -1 "test/mac-$a.txt" | grep -qx PASS
+          done
+      - name: Test the installed app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force test | Out-Null
+          Start-Process -Wait (Get-Item dist/JointSmith-*-Windows-Setup.exe).FullName -ArgumentList '/S'
+          $exe = "$env:LOCALAPPDATA\Programs\JointSmith\JointSmith.exe"
+          if (!(Test-Path $exe)) { $exe = (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter JointSmith.exe | Select-Object -First 1).FullName }
+          foreach ($t in @(@('installed', $exe), @('portable', (Get-Item dist/JointSmith-*-Windows-Portable.exe).FullName))) {
+            $env:JOINTSMITH_SELFTEST = "$PWD\test\windows-$($t[0]).txt"
+            Start-Process -Wait $t[1]
+            Get-Content $env:JOINTSMITH_SELFTEST
+            if ((Get-Content $env:JOINTSMITH_SELFTEST -TotalCount 1) -ne 'PASS') { exit 1 }
+          }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: test-${{ matrix.name }}
+          path: jointsmith/desktop/test/*
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v6
+        with:
+          name: app-${{ matrix.name }}
+          path: |
+            jointsmith/desktop/dist/JointSmith-*.exe
+            jointsmith/desktop/dist/JointSmith-*.dmg
+            jointsmith/desktop/dist/JointSmith-*.AppImage
+            jointsmith/desktop/dist/JointSmith-*.deb
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/') || inputs.publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with: { pattern: app-*, path: files, merge-multiple: true }
+      - name: Publish
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cp jointsmith/JointSmith.html files/
+          cd files && test "$(ls | wc -l)" -eq 7 && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
+          version=$(jq -r .version jointsmith/desktop/package.json)
+          gh release create "jointsmith-v$version" files/* --target "$GITHUB_SHA" --latest=false --title "JointSmith $version" --notes-file jointsmith/desktop/RELEASE.md
