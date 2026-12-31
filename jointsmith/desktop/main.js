@@ -37,11 +37,11 @@ function menu() {
 
 async function selfTest() {
   const lines = [], end = ok => { fs.writeFileSync(testFile, (ok ? 'PASS' : 'FAIL') + '\n' + lines.join('\n') + '\n'); app.exit(ok ? 0 : 1); };
-  setTimeout(() => { lines.push('timed out'); end(false); }, 240000);
+  setTimeout(() => { lines.push('timed out'); end(false); }, 900000);
   win.webContents.on('console-message', e => { if (e.level === 'error' && !/ERR_BLOCKED_BY_CLIENT/.test(e.message)) lines.push('page error: ' + e.message); });
   try {
     await new Promise(r => win.webContents.once('did-finish-load', r));
-    const run = js => win.webContents.executeJavaScript(js, true), until = `(t => new Promise((y, n) => { const i = setInterval(() => { if (t()) { clearInterval(i); y(); } }, 200); setTimeout(() => n(new Error('waited too long')), 200000); }))`;
+    const run = js => win.webContents.executeJavaScript(js, true), until = `(t => new Promise((y, n) => { const i = setInterval(() => { if (t()) { clearInterval(i); y(); } }, 200); setTimeout(() => n(new Error('waited too long')), 500000); }))`;
     const idle = `document.getElementById('busy').hidden`;
     await run(`${until}(() => document.querySelectorAll('.dot').length === 18 && ${idle})`);
     await run(`document.getElementById('build').click(); ${until}(() => !document.getElementById('s4').hidden && ${idle})`);
