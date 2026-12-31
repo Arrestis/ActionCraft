@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { VERTS, TRIS } from './sample.js';
 import { V, rotAbout, matMul, MATERIALS, DEFAULTS } from './engine.js';
+import { LIBRARY, learn, readPartFile } from './library.js';
 import { zip, stl, readMesh } from './files.js';
 
 const $ = id => document.getElementById(id);
@@ -112,11 +113,34 @@ $('rebuild').onclick = () => job('Rebuilding the skin', () => load(source, $('fn
 $('redo').onclick = () => job('Finding the joints', async () => { const r = await ask('detect'); points = r.found.points; makeDots(); if (built) back(); draw(); });
 
 // ------------------------------------------------------------------ settings, remembered in this browser
-const FIELDS = ['height', 'material', 'gap', 'rod', 'shoulder', 'torso', 'elbowBend', 'kneeBend'];
+const FIELDS = ['height', 'material', 'gap', 'rod', 'shoulder', 'torso', 'torsoWall', 'elbowBend', 'kneeBend'];
 function keep() { try { localStorage.setItem('jointsmith', JSON.stringify(Object.fromEntries(FIELDS.map(f => [f, $(f).value])))); } catch { } }
 try { const s = JSON.parse(localStorage.getItem('jointsmith') || '{}'); for (const f of FIELDS) if (s[f]) $(f).value = s[f]; } catch { }
-for (const f of FIELDS) $(f).addEventListener('change', () => { if (f === 'material') $('gap').value = MATERIALS[$('material').value].gap; const i = $(f); if (i.type === 'number') i.value = Math.min(+i.max, Math.max(+i.min, +i.value || +i.defaultValue)); keep(); stale(); });
-const config = () => ({ material: $('material').value, gap: +$('gap').value, rod: +$('rod').value, shoulder: $('shoulder').value, torso: $('torso').value, elbowBend: +$('elbowBend').value, kneeBend: +$('kneeBend').value, on: { ...on, boot: on.ankle } });
+for (const f of FIELDS) $(f).addEventListener('change', () => { if (f === 'material') $('gap').value = MATERIALS[$('material').value].gap; const i = $(f); if (i.type === 'number') i.value = Math.min(+i.max, Math.max(+i.min, i.value === '' ? +i.defaultValue : +i.value)); keep(); stale(); });
+const showWall = () => { $('wallRow').hidden = $('torso').value !== 'hollow'; }; $('torso').addEventListener('change', showWall); showWall();
+const config = () => ({ fits: $('useLib').checked ? learn(library) : null, material: $('material').value, gap: +$('gap').value, rod: +$('rod').value, shoulder: $('shoulder').value, torso: $('torso').value, torsoWall: +$('torsoWall').value, elbowBend: +$('elbowBend').value, kneeBend: +$('kneeBend').value, on: { ...on, boot: on.ankle } });
+
+// ------------------------------------------------------------------ imported part files
+let added = []; try { added = JSON.parse(localStorage.getItem('jointsmith-parts') || '[]'); if (!Array.isArray(added)) added = []; } catch { }
+let library = [...LIBRARY, ...added], results = new Map();
+const recorded = p => p.hinges.length + p.pegs.length;
+function showLibrary() {
+  const f = learn(library), h = library.reduce((s, p) => s + p.hinges.length, 0), g = library.reduce((s, p) => s + p.pegs.length, 0);
+  $('libSum').textContent = `${library.length} part files with ${h} hinges and ${g} pegs. ` + (f.snug != null && f.free != null ? `Typical gap round the rod: ${f.snug.toFixed(2)} mm where it grips, ${f.free.toFixed(2)} mm where it turns.` : 'There are too few rod holes to learn a fit from.');
+  $('libList').replaceChildren(...library.map(p => { const r = results.get(p.hash), bad = r?.filter(x => !x.ok) || [], n = recorded(p); return el('li', `${p.part}: ` + (n ? `${n} joint${n > 1 ? 's' : ''}` + (r ? (bad.length ? `, ${bad.length} failed (${bad[0].note})` : ', passed') : '') : 'no joint recorded'), bad.length ? 'bad' : ''); }));
+}
+$('partFiles').onchange = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) job('Reading part files', async () => {
+  let fresh = 0, known = 0; const wrong = [], have = new Set(library.map(p => p.hash));
+  for (const f of files) try { for (const p of readPartFile(await f.text(), f.name)) { if (have.has(p.hash)) known++; else { have.add(p.hash); added.push(p); library.push(p); fresh++; } } } catch (x) { wrong.push(x.message); }
+  try { localStorage.setItem('jointsmith-parts', JSON.stringify(added)); } catch { }
+  showLibrary(); $('libState').textContent = `${fresh} added, ${known} already in the library.` + (wrong.length ? ` ${wrong.length} not used: ${wrong.slice(0, 3).join('; ')}.` : '');
+}); };
+$('testLib').onclick = () => job('Testing the parts', async () => {
+  const cfg = { material: $('material').value, gap: +$('gap').value }; let n = 0, ok = 0; results = new Map(); const list = library.filter(recorded);
+  for (const [i, p] of list.entries()) { busy(`Testing part ${i + 1} of ${list.length}`); const r = []; for (const [kind, joint] of [...p.hinges.map(h => ['hinge', h]), ...p.pegs.map(g => ['peg', g])]) { let x; try { x = await ask('sample', { kind, joint, cfg }); } catch (e) { x = { ok: false, note: e.message }; } r.push(x); n++; if (x.ok) ok++; } results.set(p.hash, r); }
+  showLibrary(); $('libState').textContent = `${ok} of ${n} recorded joints built, stayed in one piece and moved freely. ${library.length - list.length} files have no joint recorded.`;
+});
+$('useLib').onchange = () => stale(); showLibrary();
 
 // ------------------------------------------------------------------ build and pose
 let built = null, pose = {};
@@ -134,6 +158,7 @@ function showBuild(b, name) {
   const tight = b.nodes.flatMap(n => n.dofs.filter(d => d.limit[1] - d.limit[0] < .7 * (d.max - d.min)).map(d => `${n.name}: ${d.name.toLowerCase()} is limited to ${d.limit[0]}° to ${d.limit[1]}° before parts touch.`));
   $('report').replaceChildren(...bad.map(j => el('li', `${j.label} was left solid: ${j.note}.`, 'bad')), ...b.warn.map(t => el('li', t)), ...tight.map(t => el('li', t)));
   if (!$('report').children.length) $('report').append(el('li', 'Every joint built and moves through its full range.'));
+  if (b.hollow) $('report').append(el('li', `The torso is hollow with a ${b.hollow.wall} mm wall, which uses ${b.hollow.saved}% less material.`));
   $('dofs').replaceChildren(...b.nodes.flatMap(n => n.dofs.map(d => { const l = el('label', null, 'dof'), v = el('span', '0°'), i = el('input'); i.type = 'range'; i.min = d.limit[0]; i.max = d.limit[1]; i.value = 0; i.id = 'pose-' + d.id.replace(/\W+/g, '-'); i.oninput = () => { pose[d.id] = +i.value; v.textContent = i.value + '°'; apply(); }; d.show = q => { i.value = q; pose[d.id] = +i.value; v.textContent = i.value + '°'; }; l.append(el('span', n.name + (n.dofs.length > 1 || /Shoulder/.test(n.name) ? ', ' + d.name.toLowerCase() : '')), v, i); return l; })));
   $('rods').replaceChildren(...b.rods.map(r => { const t = el('tr'); t.append(el('td', r.joint), el('td', r.mm.toFixed(1) + ' mm')); return t; }));
   $('how').replaceChildren(...steps(b).map(t => el('li', t))); $('s4').hidden = false; $('saved').textContent = ''; $('explode').value = 0; const f = $('explode'); f.value = 0; look(name === 'test-arm' ? 'free' : 'free'); hint('Dark parts are printed connectors. Yellow parts are metal rod.');

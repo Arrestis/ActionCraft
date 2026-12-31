@@ -66,11 +66,19 @@ table{border-collapse:collapse;width:100%;font-size:14px;margin-bottom:10px}td{p
     <label class="f" for="gap"><span>Gap between moving parts (mm)</span><input type="number" id="gap" min="0.05" max="0.8" step="0.05" value="0.2"></label>
     <label class="f" for="rod"><span>Metal rod (mm)</span><input type="number" id="rod" min="0.8" max="3" step="0.1" value="1.5"></label>
     <label class="f" for="shoulder"><span>Shoulders</span><select id="shoulder"><option value="universal">Swing and lift</option><option value="simple">Swing only</option></select></label>
-    <label class="f" for="torso"><span>Torso</span><select id="torso"><option value="whole">One piece</option><option value="halves">Front and back halves</option></select></label>
+    <label class="f" for="torso"><span>Torso</span><select id="torso"><option value="whole">One piece</option><option value="halves">Two halves, solid</option><option value="hollow">Two halves, hollow</option></select></label>
+    <label class="f" for="torsoWall" id="wallRow"><span>Torso wall (mm, 0 = automatic)</span><input type="number" id="torsoWall" min="0" max="4" step="0.1" value="0"></label>
     <label class="f" for="elbowBend"><span>Elbow bend (degrees)</span><input type="number" id="elbowBend" min="30" max="120" step="5" value="90"></label>
     <label class="f" for="kneeBend"><span>Knee bend (degrees)</span><input type="number" id="kneeBend" min="30" max="120" step="5" value="90"></label>
     <div class="row"><button class="go" id="build">Build the figure</button><button id="test">Make a test arm</button></div>
     <p class="soft" style="margin-top:8px">Print the test arm first. It has every joint type at your settings, so you can tune the gap before a full figure.</p>
+  </section>
+  <section id="s5"><h2>Imported parts</h2>
+    <p id="libSum"></p>
+    <label style="display:flex;gap:8px;align-items:center;min-height:44px"><input type="checkbox" id="useLib" checked style="width:20px;height:20px;accent-color:var(--mat);flex:none">Use their measured rod fits</label>
+    <div class="row"><input type="file" id="partFiles" accept=".json" multiple><label class="file" for="partFiles">Add part files (.json)</label><button id="testLib">Test every part</button></div>
+    <p id="libState" class="soft" role="status" style="margin-top:8px"></p>
+    <details><summary>Show the parts</summary><ul id="libList" style="font-size:14px"></ul></details>
   </section>
   <section id="s4" hidden><h2 id="sum"></h2>
     <ul id="report"></ul>

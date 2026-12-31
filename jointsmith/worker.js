@@ -10,7 +10,7 @@ const pack = (e, m, move) => { const q = e.meshOf(m); move.push(q.pos.buffer, q.
 function packBuild(e, b, move) {
   const parts = Object.entries(b.parts).map(([name, m]) => { const o = { name, node: b.nodeOf[name] || name, ...pack(e, m, move) }; m.delete(); return o; });
   const hardware = b.hardware.map(({ m, ...h }) => { const o = { ...h, ...pack(e, m, move) }; m.delete(); return o; });
-  return { parts, hardware, nodes: b.nodes, rods: b.rods, joints: b.joints, warn: b.warn };
+  return { parts, hardware, nodes: b.nodes, rods: b.rods, joints: b.joints, warn: b.warn, hollow: b.hollow };
 }
 
 onmessage = async ({ data: { id, op, args } }) => {
@@ -23,6 +23,7 @@ onmessage = async ({ data: { id, op, args } }) => {
     if (op === 'centre') out = args.list.map(p => e.centre(solid, p, args.dir));
     if (op === 'build') out = packBuild(e, e.build(solid, args.points, args.cfg, say), move);
     if (op === 'test') { const t = e.testPiece(args.cfg, say); out = packBuild(e, t, move); t.solid.delete(); }
+    if (op === 'sample') out = e.testSample(args.kind, args.joint, args.cfg);
     postMessage({ id, out }, move);
   } catch (err) { postMessage({ id, error: String(err?.message || err) }); }
 };

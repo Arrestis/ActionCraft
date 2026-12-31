@@ -41,7 +41,7 @@ export const MATERIALS = {
 export const DEFAULTS = {
   material: 'resin', gap: 0.2, rod: 1.5, shoulder: 'universal',
   on: { neck: true, waist: true, shoulder: true, bicep: true, elbow: true, wrist: true, hip: true, thigh: true, knee: true, boot: true },
-  elbowBend: 90, kneeBend: 90, raise: 55, kick: 80, swivelPin: 'auto', torso: 'whole',
+  elbowBend: 90, kneeBend: 90, raise: 55, kick: 80, swivelPin: 'auto', torso: 'whole', torsoWall: 0,
 };
 
 export function makeEngine(wasm) {
@@ -107,13 +107,13 @@ export function makeEngine(wasm) {
     } catch { return null; }
   }
 
-  /** Rebuild any broken mesh as one closed skin: winding count for the inside, true distance near the skin. */
-  function voxelRepair(verts, tris, h, say) {
+  /** Signed distance on a grid (positive inside), exact to `band` mm from the skin: winding count for the inside. */
+  function distanceField(verts, tris, h, band, say) {
     const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
     for (let i = 0; i < verts.length; i++) { const k = i % 3; lo[k] = Math.min(lo[k], verts[i]); hi[k] = Math.max(hi[k], verts[i]); }
     const pad = 3 * h, o = lo.map(x => x - pad), n = lo.map((x, k) => Math.ceil((hi[k] - x + 2 * pad) / h) + 1);
     const N = n[0] * n[1] * n[2], sx = 1, sy = n[0], sz = n[0] * n[1], st = [sx, sy, sz];
-    const votes = new Int8Array(N), far = 2.5 * h, dist = new Float32Array(N).fill(far * far);
+    const votes = new Int8Array(N), far = Math.max(2.5 * h, band), dist = new Float32Array(N).fill(far * far);
     const nt = tris.length / 3;
     say?.('Finding the inside of the sculpt');
     for (let ax = 0; ax < 3; ax++) {
@@ -153,7 +153,7 @@ export function makeEngine(wasm) {
     for (let t = 0; t < nt; t++) {
       const A = tris[3 * t] * 3, B = tris[3 * t + 1] * 3, C = tris[3 * t + 2] * 3;
       const a = [verts[A], verts[A + 1], verts[A + 2]], b = [verts[B], verts[B + 1], verts[B + 2]], c = [verts[C], verts[C + 1], verts[C + 2]];
-      const r = 1.6 * h, i0 = [], i1 = [];
+      const r = band, i0 = [], i1 = [];
       for (let k = 0; k < 3; k++) {
         i0[k] = Math.max(0, Math.ceil((Math.min(a[k], b[k], c[k]) - r - o[k]) / h)); i1[k] = Math.min(n[k] - 1, Math.floor((Math.max(a[k], b[k], c[k]) + r - o[k]) / h));
       }
@@ -163,16 +163,51 @@ export function makeEngine(wasm) {
       }
     }
     for (let i = 0; i < N; i++) dist[i] = Math.sqrt(dist[i]) * (votes[i] >= 3 ? 1 : -1);
-    say?.('Building a clean skin');
     const sdf = p => {
       const fx = clamp((p[0] - o[0]) / h, 0, n[0] - 1.001), fy = clamp((p[1] - o[1]) / h, 0, n[1] - 1.001), fz = clamp((p[2] - o[2]) / h, 0, n[2] - 1.001);
       const x = fx | 0, y = fy | 0, z = fz | 0, a = fx - x, b = fy - y, c = fz - z, i = x + y * sy + z * sz;
       const l = (p, q, t) => p + (q - p) * t;
       return l(l(l(dist[i], dist[i + 1], a), l(dist[i + sy], dist[i + sy + 1], a), b), l(l(dist[i + sz], dist[i + sz + 1], a), l(dist[i + sz + sy], dist[i + sz + sy + 1], a), b), c);
     };
-    const m = Manifold.levelSet(sdf, { min: o.map(x => x + h), max: o.map((x, k) => x + (n[k] - 2) * h) }, h * 1.05);
-    const s = m.simplify(0.02); m.delete();
+    return { sdf, box: { min: o.map(x => x + h), max: o.map((x, k) => x + (n[k] - 2) * h) } };
+  }
+
+  /** Rebuild any broken mesh as one closed skin. */
+  function voxelRepair(verts, tris, h, say) {
+    const f = distanceField(verts, tris, h, 1.6 * h, say); say?.('Building a clean skin');
+    const m = Manifold.levelSet(f.sdf, f.box, h * 1.05), s = m.simplify(0.02); m.delete();
     return s;
+  }
+
+  /** Places where the surface touches itself once points are joined, as a slicer joins them. */
+  function pinches(m) {
+    const { pos, idx } = meshOf(m), ids = new Map(), id = new Uint32Array(pos.length / 3), edges = new Map(), at = [];
+    for (let i = 0; i < id.length; i++) { const k = pos[3 * i] + ',' + pos[3 * i + 1] + ',' + pos[3 * i + 2]; let v = ids.get(k); if (v === undefined) ids.set(k, v = ids.size); id[i] = v; }
+    if (ids.size === id.length) return at; // no two points share a place, so nothing can touch
+    for (let t = 0; t < idx.length; t += 3) for (let k = 0; k < 3; k++) {
+      const p = idx[t + k], q = idx[t + (k + 1) % 3], a = id[p], b = id[q], e = Math.min(a, b) * 4294967 + Math.max(a, b), c = (edges.get(e) || 0) + 1; edges.set(e, c);
+      if (a === b || c > 2) at.push([[pos[3 * p], pos[3 * p + 1], pos[3 * p + 2]], [pos[3 * q], pos[3 * q + 1], pos[3 * q + 2]]]);
+    }
+    return at;
+  }
+  /** Fill each touching edge with a sliver of material. `keep` trims the result back, so a mating face stays flat. */
+  function tidy(m, keep) {
+    let r = 0.12;
+    for (let i = 0; i < 6; i++, r *= 1.25) {
+      const at = pinches(m); if (!at.length) return m;
+      const dots = at.map(([a, b]) => T(Manifold.hull([a, b].map(p => T(T(Manifold.sphere(r, 12)).rotate([17 + i * 9, 31, 11])).translate(p)))));
+      let q = T(Manifold.union([m, ...dots])); if (keep) q = keep(q);
+      const c = q.decompose().map(T); m = c.length > 1 ? c.reduce((a, b) => b.volume() > a.volume() ? b : a) : q;
+    }
+    return m;
+  }
+
+  /** The space inside a part that is at least `wall` from every surface, sockets included. */
+  function insideSpace(m, wall) {
+    const lean = T(m.simplify(0.04)), q = meshOf(lean), h = 0.4, f = distanceField(q.pos, q.idx, h, wall + 1.5 * h);
+    const raw = Manifold.levelSet(f.sdf, f.box, h * 1.05, wall), s = T(raw.simplify(0.03)); raw.delete();
+    const big = s.decompose().map(T).filter(x => x.volume() > 15);
+    return big.length ? T(Manifold.union(big)) : null;
   }
 
   /** Triangle soup in, one solid out. */
@@ -375,7 +410,7 @@ export function makeEngine(wasm) {
   /** Captive swivel: a flanged peg held by a split collar that is glued into the socket. */
   function swivelSize(room, cfg) {
     const g = cfg.gap, w = cfg.wall, ring = cfg.material === 'filament' ? 1.2 : 0.9;
-    const neck = clamp(0.36 * room, 1.25, 2.3), bore = neck + ring + g, lc = 2, lf = 1.2, z0 = 0.15;
+    const neck = cfg.neck || clamp(0.36 * room, 1.25, 2.3), bore = neck + ring + g, lc = 2, lf = 1.2, z0 = 0.15;
     return { neck, flange: neck + ring, bore, lc, lf, z0, depth: z0 + lc + g + lf + g, ok: room - bore >= w, wall: room - bore };
   }
   function swivelTools(s, g, d, o, root) {
@@ -397,14 +432,15 @@ export function makeEngine(wasm) {
     const cfg = { ...DEFAULTS, ...cfgIn, wall: mat.wall, on: { ...DEFAULTS.on, ...(cfgIn.on || {}) } }, g = cfg.gap, G = { ...points };
     const parts = {}, nodes = [], hardware = [], rods = [], joints = [], warn = [];
     const rep0 = { warn };
-    const snug = (cfg.rod + mat.rodSnug) / 2, free = (cfg.rod + mat.rodFree) / 2;
+    // rod holes: measured from printed kits when a library is given (never tighter than this material needs)
+    const lib = cfg.fits || {}, snug = cfg.rod / 2 + Math.max(mat.rodSnug / 2, lib.snug || 0), free = cfg.bore ? cfg.bore / 2 : cfg.rod / 2 + Math.max(mat.rodFree / 2, lib.free || 0), ringMin = 1;
     const node = (id, parent, dofs, name) => nodes.push({ id, parent, dofs, name });
     const attempt = (label, fn) => { say?.(label); const mark = { h: hardware.length, r: rods.length, n: nodes.length, w: warn.length }; const keep = { ...parts }; try { fn(); return true; } catch (e) { hardware.length = mark.h; rods.length = mark.r; nodes.length = mark.n; for (const k in parts) delete parts[k]; Object.assign(parts, keep); joints.push({ label, type: 'skipped', ok: false, note: String(e.message || e) }); return false; } };
     const side = k => k === 'L' ? 1 : -1, word = k => k === 'L' ? 'left' : 'right';
     const FRONT = [0, -1, 0], UP = [0, 0, 1];
-    parts.Torso = solid; node('Torso', null, []);
+    const root = cfg.limb ? 'Upper arm left' : 'Torso'; parts[root] = solid; node(root, null, []);
     // two-part torso: the seam runs through the shoulder axes, and the neck and waist pegs are moved onto it
-    const shell = cfg.torso === 'halves', one = cfg.sides?.length === 1;
+    const shell = cfg.torso === 'halves' || cfg.torso === 'hollow', one = cfg.sides?.length === 1;
     const seam = shell ? (cfg.on.shoulder ? (one ? G['shoulder' + cfg.sides[0]][1] : (G.shoulderL[1] + G.shoulderR[1]) / 2) : G.waist[1]) : 0;
     const onSeam = y => shell && Math.abs(y - seam) <= 0.3;
     if (shell) for (const k of ['neck', 'waist']) { const q = [G[k][0], seam, G[k][2]]; if (inside(solid, q)) G[k] = q; }
@@ -459,9 +495,9 @@ export function makeEngine(wasm) {
       const thick = clamp(0.36 * wide, cfg.material === 'filament' ? 2.4 : 1.8, 5), cheek = (wide - thick - 2 * g) / 2;
       if (cheek < 0.9) throw new Error(`the limb is only ${r1(wide)} mm wide here, too thin for a hinge`);
       // sit the pivot a little towards the fold, so the notch there stays small
-      const back = Math.max(deep * 0.4, free + 1), O = V.add(p, V.mul(F, s2.b - back));
+      const back = Math.max(deep * 0.4, free + ringMin), O = V.add(p, V.mul(F, s2.b - back));
       let R = 0; for (const q of [-0.35, 0, 0.35]) for (const z of [-0.12, 0, 0.12]) { const e = span(P, V.add(O, V.add(V.mul(A, q * wide), V.mul(Z, z * deep))), F, 40); if (e && e.off < 1) R = Math.max(R, -e.a); }
-      R = Math.min(R + 0.05, deep * 0.72); if (R < free + 1) throw new Error('the limb is too thin for a rod');
+      R = Math.min(R + 0.05, deep * 0.72); if (R < free + ringMin) throw new Error('the limb is too thin for a rod');
       const go = Math.max(10, bend - (already > 14 ? already : 0)), B = 400;
       const lowGap = T(below(go / 2, 0).translate([0, -g / 2])), high = T(below(go / 2, 0, true).translate([0, g / 2])), disc = circle(R), discG = circle(R + g);
       const X = (cs, w) => ext2(cs, F, Z, O, w);
@@ -625,20 +661,36 @@ export function makeEngine(wasm) {
       if (base > 0.05) warn.push(`${n.id}: touches its neighbour by ${r1(base)} mm³ at rest. Sand to fit.`);
     }
     for (const n of Object.keys(parts)) if (parts[n].decompose().map(T).length > 1) parts[n] = largest(parts[n], rep0, n);
-    const nodeOf = {};
+    const nodeOf = {}; let hollow = null;
     if (shell) { say?.('Splitting the torso'); splitTorso(); }
-    const out = { parts: { ...parts }, nodeOf, hardware, nodes, rods, joints, warn, points: G };
+    say?.('Checking every part is sealed');
+    const flat = { 'Torso front': m => T(m.trimByPlane(FRONT, -seam)) };
+    for (const n in parts) parts[n] = tidy(parts[n], flat[n]);
+    for (const h of hardware) h.m = tidy(h.m);
+    for (const n in parts) if (pinches(parts[n]).length) warn.push(`${n}: two surfaces touch along an edge. Let your slicer repair it if it asks.`);
+    const out = { parts: { ...parts }, nodeOf, hollow, hardware, nodes, rods, joints, warn, points: G };
     flush([solid, ...Object.values(parts), ...hardware.map(h => h.m)]);
     return out;
 
     /** Front and back halves, with pegs that line them up for gluing. */
     function splitTorso() {
-      const P = parts.Torso, r = 1, long = 2.4;
+      let P = parts.Torso; const r = 1, long = 2.4, whole = P;
       let front = largest(T(P.trimByPlane(FRONT, -seam)), rep0, 'Torso front'), back = largest(T(P.trimByPlane([0, 1, 0], seam)), rep0, 'Torso back');
       // look for solid spots on the seam, clear of the skin and of every socket, and take the ones furthest apart
       const face = T(T(P.transform(frame([1, 0, 0], [0, 0, -1], [0, 1, 0], [0, 0, 0]))).slice(-seam)), safe = T(face.offset(-(r + 1.1), 'Round')), spots = [];
       const all = safe.toPolygons().flat().map(([x, y]) => [x, seam, y]).filter(q => inside(front, V.add(q, [0, -0.1, 0])) && inside(back, V.add(q, [0, 0.1, 0])) && exit(front, V.add(q, [0, -0.1, 0]), FRONT, 40) > long + 1.2 && exit(back, V.add(q, [0, 0.1, 0]), [0, 1, 0], 40) > 1.6);
       if (all.length) { spots.push(all.reduce((a, b) => b[2] - Math.abs(b[0]) * 0.01 > a[2] - Math.abs(a[0]) * 0.01 ? b : a)); while (spots.length < 4) { let best = null; for (const q of all) { const d = Math.min(...spots.map(p => V.len(V.sub(p, q)))); if (d > 5 && (!best || d > best.d)) best = { d, q }; } if (!best) break; spots.push(best.q); } }
+      if (cfg.torso === 'hollow') {
+        // an even wall that follows the sculpt: 6% of the torso's width, between 1.2 and 2.5 mm, unless it was set by hand
+        const b = whole.boundingBox(), wall = cfg.torsoWall > 0 ? clamp(cfg.torsoWall, 1, 4) : clamp(0.06 * (b.max[0] - b.min[0]), 1.2, 2.5), least = cfg.material === 'filament' ? Math.max(wall, 1.6) : wall;
+        say?.('Hollowing the torso'); let core = insideSpace(whole, least);
+        if (core) {
+          for (const q of spots) core = minus(core, rod([0, 1, 0], r + 1.6, -60, 60, q)); // solid posts carry the locating pegs
+          const v = front.volume() + back.volume(); front = largest(minus(front, core), rep0, 'Torso front'); back = largest(minus(back, core), rep0, 'Torso back');
+          hollow = { wall: Math.round(least * 100) / 100, saved: Math.round(100 * (1 - (front.volume() + back.volume()) / v)) };
+        } else warn.push('The torso is too thin to hollow, so it was left solid.');
+      }
+      front = tidy(front, m => T(m.trimByPlane(FRONT, -seam))); back = tidy(back, m => T(m.trimByPlane([0, 1, 0], seam)));
       const slack = Math.min(g * 0.6, 0.2);
       for (const q of spots) {
         back = U(back, along(U(T(T(Manifold.cylinder(1.2 + long - 0.4, r, r, 40)).translate([0, 0, -1.2])), T(T(Manifold.cylinder(0.4, r, r - 0.3, 40)).translate([0, 0, long - 0.4]))), FRONT, q));
@@ -666,12 +718,32 @@ export function makeEngine(wasm) {
     pool = []; return { solid, ...build(solid, points, { ...cfg, on, sides: ['L'] }, say) };
   }
 
+  /** Build one recorded joint on a plain limb at its recorded size, and measure the result. */
+  function testSample(kind, j, base) {
+    const peg = kind === 'peg', bore = peg ? 0 : j.hole, collar = clamp(peg ? 0 : j.wall, 1.2, 4), R = peg ? Math.max(j.d / 2 + 0.9 + base.gap + 1.6, 4.5) : Math.max(bore / 2 + collar, 4.5, bore * 1.2), L = Math.max(24, R * 5);
+    const ball = z => T(T(Manifold.sphere(R, 64)).translate([0, 0, z])), solid = T(Manifold.hull([ball(-L), ball(L)])), on = {};
+    for (const k in DEFAULTS.on) on[k] = k === (peg ? 'wrist' : 'elbow');
+    const points = { shoulderL: [0, 0, L], elbowL: [0, 0, peg ? L / 2 : 0], wristL: [0, 0, peg ? 0 : -L], neck: [0, 0, 0], waist: [0, 0, 0] };
+    const keepSolid = Manifold.union([solid]); // build() clears the working set
+    const b = build(keepSolid, points, { ...base, on, limb: true, sides: ['L'], ...(peg ? { neck: j.d / 2, swivelPin: 'auto' } : { rod: Math.max(j.pin, 0.5), bore, elbowBend: 90 }) });
+    const bad = b.joints.find(x => !x.ok), out = { ok: false, note: '' };
+    if (bad || !b.joints.length) out.note = bad?.note || 'no joint was built';
+    else {
+      const node = b.nodes.find(n => n.parent), d = node.dofs[0], up = b.parts[node.parent], low = b.parts[node.id], full = d.limit[0] === d.min && d.limit[1] === d.max, single = Object.values(b.parts).every(m => { const c = m.decompose(), k = c.length; c.forEach(x => x.delete()); return k === 1; });
+      const metal = b.hardware.find(h => h.metal); out.gap = Math.round((peg ? up : low).minGap(peg ? low : metal.m, 2) * 1000) / 1000; out.move = d.limit;
+      out.type = b.joints[0].type; out.ok = full && single && low.minGap(up, 2) > 0.05 && (peg ? out.type === 'captive swivel' : out.gap > 0);
+      if (!out.ok) out.note = !full ? 'movement is blocked' : !single ? 'a part came apart' : 'the clearance is too small';
+    }
+    for (const m of [...Object.values(b.parts), ...b.hardware.map(h => h.m), keepSolid]) try { m.delete(); } catch { }
+    return out;
+  }
+
   function meshOf(m) {
     const q = m.getMesh(), np = q.numProp, vp = q.vertProperties, n = vp.length / np, pos = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) { pos[3 * i] = vp[np * i]; pos[3 * i + 1] = vp[np * i + 1]; pos[3 * i + 2] = vp[np * i + 2]; }
     return { pos, idx: new Uint32Array(q.triVerts) };
   }
-  return { load, detect, build, testPiece, meshOf, centre, span, inside, exit, turn: (m, x, y, z) => { const t = m.rotate([x, y, z]), b = t.boundingBox(); return t.translate([-(b.min[0] + b.max[0]) / 2, -(b.min[1] + b.max[1]) / 2, -b.min[2]]); } };
+  return { load, detect, build, testPiece, testSample, meshOf, centre, span, inside, exit, turn: (m, x, y, z) => { const t = m.rotate([x, y, z]), b = t.boundingBox(); return t.translate([-(b.min[0] + b.max[0]) / 2, -(b.min[1] + b.max[1]) / 2, -b.min[2]]); } };
 }
 
 function triDist2(px, py, pz, a, b, c) {
