@@ -1529,10 +1529,43 @@ export function makeEngine(wasm) {
       const l = load(pos, { up: 2, height: 100 }, say), b = l.solid.boundingBox(), w = [0, 1, 2].map(k => b.max[k] - b.min[k]), z = G.waist[2], ring = T(body.slice(z - 0.02 * H)).toPolygons().filter(p => p.some(v => Math.abs(v[0] - G.waist[0]) < 0.05 * H)).flat(), wide = Math.max(...ring.map(v => v[0])) - Math.min(...ring.map(v => v[0])), front = Math.min(...ring.map(v => v[1])); notes.push(...l.notes);
       const kind = /kilt|skirt|coat|dress|robe|cloak/i.test(name) ? 'skirt' : /sporr?[aio]n|pouch|purse|bag/i.test(name) ? 'pouch' : /belt|strap/i.test(name) ? 'belt' : 'skirt';
       if (kind === 'pouch') { const k = 0.1 * H / w[2]; m = T(T(l.solid).scale(k)).translate([G.waist[0], front - 0.45 * w[1] * k - 1.2, z - 0.15 * H]); }
-      else { const top = kind === 'belt' ? w[0] : (() => { const c = T(l.solid.slice(b.max[2] - 0.04 * w[2])), q = c.isEmpty() ? null : c.bounds(); return q ? q.max[0] - q.min[0] : w[0]; })(), k = (wide + 2.6) / top, c = T(l.solid.slice(b.max[2] - (kind === 'belt' ? 0.5 : 0.04) * w[2])), q = c.isEmpty() ? null : c.bounds(), mid = q ? (q.min[1] + q.max[1]) / 2 : 0, back = Math.max(...ring.map(v => v[1])); m = T(T(l.solid).scale(k)).translate([G.waist[0], (front + back) / 2 - mid * k, z - w[2] * k]); }
+      else { const top = kind === 'belt' ? w[0] : (() => { const c = T(l.solid.slice(b.max[2] - 0.04 * w[2])), q = c.isEmpty() ? null : c.bounds(); return q ? q.max[0] - q.min[0] : w[0]; })(), k = (wide + 2.6) / top, c = T(l.solid.slice(b.max[2] - (kind === 'belt' ? 0.5 : 0.04) * w[2])), q = c.isEmpty() ? null : c.bounds(), mid = q ? (q.min[1] + q.max[1]) / 2 : 0, back = Math.max(...ring.map(v => v[1])); m = T(T(l.solid).scale(k)).translate([G.waist[0], (front + back) / 2 - mid * k, z - w[2] * k]); if (kind === 'skirt') m = settleWear(m, body, 0.15); }
       notes.push('It was not saved in the same place as the sculpt, so it was sized and placed by eye. Move it if it needs it.');
     }
-    return { solid: m, notes, fixed };
+    flush([body, m]); return { solid: m, notes, fixed };
+  }
+  const TAU = 2 * Math.PI;
+  /** How far the body pokes through a garment that goes round it, all the way round and from bottom to top. null if it does not go round the body. */
+  function squeeze(m, body, gap) {
+    const A = 120, b = m.boundingBox(), lo = b.min[2] + 0.15, hi = b.max[2] - 0.15, R = Math.max(2, Math.min(60, Math.round(hi - lo))) + 1, zs = Array.from({ length: R }, (_, i) => lo + (hi - lo) * i / (R - 1)); let c = null; const rows = [];
+    const reach = (ps, far) => { const r = new Float64Array(A).fill(far ? -1 : 1e9); for (const p of ps) for (let i = 0; i < p.length; i++) { const x0 = p[i][0] - c[0], y0 = p[i][1] - c[1], q = p[(i + 1) % p.length], x1 = q[0] - c[0], y1 = q[1] - c[1]; let a = Math.atan2(y0, x0) / TAU * A, d = Math.atan2(x0 * y1 - y0 * x1, x0 * x1 + y0 * y1) / TAU * A; const from = Math.ceil(Math.min(a, a + d)), to = Math.floor(Math.max(a, a + d)); for (let k = from; k <= to; k++) { const u = k / A * TAU, ux = Math.cos(u), uy = Math.sin(u), den = (x1 - x0) * uy - (y1 - y0) * ux; if (Math.abs(den) < 1e-9) continue; const t = (x0 * (y1 - y0) * -1 + y0 * (x1 - x0)) / den, j = ((k % A) + A) % A; if (t > 0) r[j] = far ? Math.max(r[j], t) : Math.min(r[j], t); } } return r; };
+    const mid = T(m.slice((lo + hi) / 2)).toPolygons().flat(); if (!mid.length) return null; const box = p => [0, 1].map(k => [Math.min(...p.map(v => v[k])), Math.max(...p.map(v => v[k]))]), mb = box(mid); c = mb.map(v => (v[0] + v[1]) / 2);
+    for (const z of zs) {
+      const g = T(m.slice(z)).toPolygons(), all = g.flat(); if (!all.length) { rows.push(null); continue; } const inner = reach(g, false), gb = box(all);
+      const near = T(body.slice(z)).toPolygons().filter(p => { const q = box(p), x = (q[0][0] + q[0][1]) / 2, y = (q[1][0] + q[1][1]) / 2; return x > gb[0][0] && x < gb[0][1] && y > gb[1][0] && y < gb[1][1]; }), outer = reach(near, true);
+      rows.push([...inner].map((v, i) => v > 1e8 || outer[i] < 0 ? null : outer[i] + gap - v));
+    }
+    const some = rows.filter(Boolean); if (!some.length || some.filter(r => r.filter(v => v !== null).length > 0.7 * A).length < 0.5 * some.length) return null;
+    return { A, R, c, lo, hi, rows };
+  }
+  /** Eases a garment outwards, skin and all, where the body is wider than it. Nothing is cut away, so belts, buckles and pleats stay whole. */
+  function ease(m, body, gap) {
+    let most = 0;
+    for (let go = 0; go < 3; go++) {
+      const q = squeeze(m, body, gap); if (!q) return { m, most }; const { A, R, c, lo, hi } = q, need = q.rows.map(r => Array.from({ length: A }, (_, i) => r && r[i] !== null ? Math.max(0, Math.min(r[i], 6)) : 0)), top = Math.max(...need.flat()); if (top < 0.03) break; most = Math.max(most, top);
+      const at = (g, i, j) => g[Math.max(0, Math.min(R - 1, i))][((j % A) + A) % A];
+      let g = need.map((r, i) => r.map((_, j) => { let v = 0; for (let a = -2; a <= 2; a++) for (let b = -6; b <= 6; b++) v = Math.max(v, at(need, i + a, j + b)); return v; }));
+      for (let i = R - 2; i >= 0; i--) for (let j = 0; j < A; j++) g[i][j] = Math.max(g[i][j], g[i + 1][j] * 0.985); // cloth hangs from its widest place
+      for (let k = 0; k < 2; k++) { const f = g; g = f.map((r, i) => r.map((_, j) => { let v = 0; for (let a = -1; a <= 1; a++) for (let b = -3; b <= 3; b++) v += at(f, i + a, j + b); return v / 21; })); }
+      m = T(T(m.refineToLength(1.2)).warp(v => { const x = v[0] - c[0], y = v[1] - c[1], r = Math.hypot(x, y); if (r < 1e-6) return; const u = Math.max(0, Math.min(R - 1.0001, (v[2] - lo) / (hi - lo) * (R - 1))), i = Math.floor(u), f = u - i, w = Math.atan2(y, x) / TAU * A, j = Math.floor(w), h = w - j, d = (1 - f) * ((1 - h) * at(g, i, j) + h * at(g, i, j + 1)) + f * ((1 - h) * at(g, i + 1, j) + h * at(g, i + 1, j + 1)); v[0] += x / r * d; v[1] += y / r * d; }));
+    }
+    return { m, most };
+  }
+  /** The sideways move that leaves a garment pressing on the body as little as possible. */
+  function settleWear(m, body, gap) {
+    const q = squeeze(m, body, gap); if (!q) return m; let best = [1e18, 0, 0]; const cs = Array.from({ length: q.A }, (_, i) => [Math.cos(i / q.A * TAU), Math.sin(i / q.A * TAU)]);
+    for (let x = -3; x <= 3.01; x += 0.25) for (let y = -3; y <= 3.01; y += 0.25) { let s = 0.002 * (x * x + y * y); for (const r of q.rows) if (r) for (let i = 0; i < q.A; i++) if (r[i] !== null) { const v = r[i] - x * cs[i][0] - y * cs[i][1]; if (v > 0) s += v * v; } if (s < best[0]) best = [s, x, y]; }
+    return T(m.translate([best[1], best[2], 0]));
   }
   const moveWear = (m, f = {}) => { const b = m.boundingBox(), c = [0, 1, 2].map(k => (b.min[k] + b.max[k]) / 2), k = (f.size || 100) / 100; return T(T(T(T(m.translate(V.mul(c, -1))).scale(k)).rotate([0, 0, f.turn || 0])).translate(V.add(c, [f.x || 0, f.y || 0, f.z || 0]))); };
 
@@ -1548,6 +1581,7 @@ export function makeEngine(wasm) {
       if (hit) { hit.m = U(hit.m, m); hit.names.push(q.name); } else groups.push({ m, names: [q.name] });
     }
     for (const q of groups) {
+      const eased = ease(q.m, body, gap + 0.05); q.m = eased.m; if (eased.most > 3) warn.push(`${q.names[0]} was up to ${r1(eased.most)} mm too tight, so it was eased outwards. Making it a little bigger may look better.`);
       const n = near(q.m), h = gap * 0.7, fat = [[0, 0, 0], [gap, 0, 0], [-gap, 0, 0], [0, gap, 0], [0, -gap, 0], [h, h, 0], [-h, h, 0], [h, -h, 0], [-h, -h, 0], [0, 0, gap], [0, 0, -gap]].map(v => T(n.translate(v))); let m = minus(q.m, ...fat);
       const bits = m.decompose().map(T).sort((a, b) => b.volume() - a.volume()); if (!bits.length) { warn.push(`${q.names[0]} is inside the body. Move it or make it bigger.`); continue; }
       const keep = bits.filter(x => x.volume() > 0.03 * bits[0].volume()); if (keep.length > 1) warn.push(`${q.names.join(' and ')}: ${keep.length} separate pieces are left after the body is cleared. Make it a little bigger.`); m = tidy(keep.length > 1 ? U(...keep) : bits[0]);
