@@ -1226,6 +1226,16 @@ export function makeEngine(wasm) {
       if (universal) {
         const ball = z => T(T(Manifold.sphere(R + z, 96)).translate(S));
         const lump = and(P, ball(0));
+        if (half) try { // under the arm, whatever was part of the shirt is taken off in one smooth taper, from the round shoulder down to where the sleeve is free
+          const ax = V.norm(V.sub(E, S)), L = V.len(V.sub(E, S)), sx = [s, 0, 0], u = V.norm(V.sub(sx, V.mul(ax, V.dot(sx, ax)))), v = V.cross(ax, u), at = V.add(S, V.mul(ax, 0.8 * L)), A = [[...u, -V.dot(u, at)], [...v, -V.dot(v, at)], [...ax, -V.dot(ax, at)]], back = [0, 1, 2, 3].flatMap(c => [A[0][c], A[1][c], A[2][c], c === 3 ? 1 : 0]);
+          const q = T(T(kid.transform(back)).slice(0)).decompose().map(T).sort((a, b) => b.area() - a.area())[0], Q = T(CrossSection.hull([T(q.offset(0.12, 'Round'))])), b = Q.bounds(), put = (cs, z, h) => T(T(Manifold.extrude(cs, h)).transform(frame(u, v, ax, V.add(at, V.mul(ax, z))))), wide = Math.max(R, b.max[1], -b.min[1]) + 4;
+          if (-b.min[0] < 1.3 * R && b.max[0] - b.min[0] < 3 * R) {
+            const wall = put(T(CrossSection.square([30, 2 * wide]).translate([0.35 * R, -wide])), -0.8 * L - 2 * R, 0.8 * L + 2 * R), smooth = T(Manifold.hull([put(T(Q.translate([0.2 * R, 0])), -0.8 * L, 0.1), put(Q, -0.05, 0.1), wall])), lower = put(T(CrossSection.square([120, 120], true)), 0, 200), was = kid.volume();
+            kid = nearest(and(kid, U(smooth, lower)), V.lerp(S, E, 0.6)); if (cfg.peek) console.log(label, 'taper took', r1(was - kid.volume()), b);
+          }
+        } catch (e) { if (cfg.peek) console.log('no taper', e.message); }
+        const fade = (p, r) => clamp((V.len(V.sub(p, S)) - r) / 0.8, 0, 1), down = p => S[2] - p[2], along3 = p => V.dot(V.sub(p, S), V.norm(V.sub(E, S))) / V.len(V.sub(E, S)), side2 = p => s * (p[0] - S[0]) - axis(down(p));
+        if (half) kid = melt(kid, p => down(p) < 0.3 * R || along3(p) > 0.95 ? 0 : clamp((1.2 - side2(p)) / 1.5, 0, 1) * clamp((0.95 - along3(p)) / 0.1, 0, 1), 2.2);
         kid = U(kid, lump); rounds.push({ part: 'Upper arm ' + word(k), O: S, R }, { part: 'Torso', O: S, R: R + g, hollow: true }); cut.push(ball(g)); if (half && !slit) cut.push(nearest(claim(P, g), V.lerp(S, E, 0.6)));
         if (half) cut.push(turned(g, 0.85 * V.len(V.sub(E, S))));
         if (want === 'ball') { shoulderBall({ id, k, s, S, H, R, P, kid, cut, label }); return; }
@@ -1240,7 +1250,7 @@ export function makeEngine(wasm) {
         for (let q = 0; q < 360; q += 5) { let skin = 99; for (const y of [-0.5, 0, 0.5]) skin = Math.min(skin, exit(kid, V.add(S, [0, y * thick, 0]), dir(q), 30) ?? 99); if (skin < R + g + 0.3) slot.push(poly([[0, 0], ...[-2.6, 2.6].map(e => [(R + g + 0.35) * Math.cos((q + e) * RAD), (R + g + 0.35) * Math.sin((q + e) * RAD)])])); }
         kid = minus(kid, X(T(CrossSection.union(slot)), thick + 2 * g));
         if (sw.neck > thick / 2 + g) kid = minus(kid, ...Array.from({ length: 19 }, (_, i) => i / 18).map(f => T(rod(H, sw.neck + g, R + g - Math.max(g + 0.4, sw.into > 0 ? sw.into + 0.8 : 0) - 0.05 - g, 2 * R, S).transform(rotAbout(S, [0, -s, 0], -(f * (lift + drop) - drop))))));
-        let dad = largest(minus(P, ...cut), rep0, label); dad = minus(dad, trap ? t.clam : t.socket); kid = largest(kid, rep0, label);
+        let dad = largest(minus(P, ...cut), rep0, label); if (half) dad = melt(dad, p => down(p) < 0.5 * R || down(p) > 1.05 * dW || Math.abs(p[0]) < 0.4 * Math.abs(S[0]) || s * p[0] < 0 ? 0 : fade(p, R + g + 0.25)); dad = minus(dad, trap ? t.clam : t.socket); kid = largest(kid, rep0, label);
         const st = -(fr - (snaps ? 0.9 : 1.1)), nm = `Shoulder link ${word(k)}`, ax = axle({ pn, dir: [0, 1, 0], o: S, start: st, near: -(thick / 2 + g), end: bk, label, node: 'Upper arm ' + word(k) });
         kid = minus(kid, ax.hole); link = minus(link, rod([0, 1, 0], pn.free, -9, 9, S));
         parts.Torso = dad; parts['Upper arm ' + word(k)] = kid; parts[nm] = link;
@@ -1275,20 +1285,31 @@ export function makeEngine(wasm) {
     if (!beast && hipType !== 'tbar' && hipType !== 'axle' && hipType !== 'none') hips = attempt('Hips', barbellHips, ['hipL', 'hipR']);
     if (!beast && (hipType === 'tbar' || hipType === 'axle')) hips = attempt('Hips', () => {
       setGap('hipL', 'collar');
-      const P = parts[trunk], a = G.hipL, b = G.hipR, C = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], half = 2.5;
+      const B0 = 200, s0room = 2.6, P = parts[trunk], a = G.hipL, b = G.hipR, C = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], half = 2.5;
       if (!inside(P, C)) throw new Error('the hip dots are outside the body');
       let R = 0; for (const x of [a[0], b[0], C[0]]) for (const d of [FRONT, [0, 1, 0]]) R = Math.max(R, exit(P, [x, C[1], C[2]], d, 40) ?? 0);
       const top = V.sub(trunk === 'Pelvis' ? G.waist : V.add(C, [0, 0, 60]), C)[2];
-      R = Math.min(R / Math.cos(cfg.kick / 2 * RAD) + 0.1, 14, top - (trunk === 'Pelvis' ? 1.5 : 0));
+      const over = Math.max(g, cfg.hipTop > 0 ? clamp(cfg.hipTop, 0.1, 2) : cfg.material === 'filament' ? 0.5 : 0.35); // room between the top of each thigh and the pelvis
+      R = Math.min(R / Math.cos(cfg.kick / 2 * RAD) + 0.1, 14, top - (trunk === 'Pelvis' ? 1.4 + over : 0));
       const s = swivelSize(5, { ...cfg, gap: g }, { back: 1.6, backRoom: 3 }); if (R < s.bore + cfg.wall) throw new Error('not enough height between the waist and hips. Raise the waist or lower the hips');
       const X = (cs, w, x) => ext2(cs, FRONT, UP, [x, C[1], C[2]], w), B = 200;
-      const low = below(cfg.kick / 2, 14), high = T(below(cfg.kick / 2, 14, true).translate([0, g / 2])), disc = circle(R), discG = circle(R + g), legShape = T(low.add(disc)), outer = T(low.subtract(discG));
+      const low = below(cfg.kick / 2, 14), high = T(below(cfg.kick / 2, 14, true).translate([0, over / 2])), disc = circle(R), discG = circle(R + over), legShape = T(low.add(disc));
+      // the crotch is only what lies on the middle line of the sculpt, so no slice of inner thigh is left hanging from it
+      const line = x => T(T(P.transform([0, 0, 1, 0, -1, 0, 0, 0, 0, 1, 0, 0, C[1], -C[2], -x, 1])).slice(0)), all2 = T(CrossSection.square([2 * B0, 2 * B0], true)), held = T(all2.subtract(T(high.subtract(disc)))), mids = [-0.8, 0, 0.8].map(d => line(C[0] + d));
+      const core2 = T(T(mids[0].intersect(mids[1])).intersect(mids[2])).decompose().map(T).sort((a, b) => b.area() - a.area())[0]; if (!core2) throw new Error('the hip dots are outside the body');
+      const crotch = T(T(T(core2.intersect(held)).offset(-0.5, 'Round')).offset(0.5, 'Round')), lowest = crotch.bounds().min[1]; if (lowest > -s0room) throw new Error('the crotch is too high for the hip pegs. Raise the hip dots a little');
+      // what the thighs keep between the legs has to pass the crotch all the way through the swing
+      let sweep = crotch; for (let a = -28; a <= cfg.kick; a += 4) sweep = T(sweep.add(T(crotch.rotate(-a)))); const outer = T(T(low.subtract(discG)).add(T(T(low.intersect(discG)).subtract(T(sweep.offset(Math.max(0.3, g), 'Round')))))); const firm = T(T(outer.offset(-0.4, 'Round')).offset(0.4, 'Round'));
       const legs = [1, -1].map(q => {
-        const shape = U(X(legShape, B, C[0] + q * (half + B / 2)), X(outer, B, C[0] + q * (0.2 + B / 2)));
+        const shape = U(X(legShape, B, C[0] + q * (half + B / 2)), X(firm, B, C[0] + q * (0.2 + B / 2)));
         return nearest(and(P, shape), G['knee' + (q > 0 ? 'L' : 'R')]);
       });
       const wide = T(high.add(discG)), cutL = [1, -1].map(q => X(wide, B, C[0] + q * (half - 0.15 + B / 2)));
-      let body = largest(minus(P, ...cutL, X(T(high.subtract(disc)), B, C[0])), rep0, 'Hips');
+      let body = largest(minus(P, ...cutL, X(T(high.subtract(disc)), B, C[0]), (() => { // clear everything beside the crotch piece, and roll its lower edges over
+        const under = T(CrossSection.square([2 * B0, B0], true).translate([0, -B0 / 2 + -s0room + 1.2])), rim = half + 0.2; return U(X(T(under.subtract(crotch)), 2 * rim, C[0]), ...[0, 0.12, 0.27, 0.45, 0.66].map((out, i) => { const inn = 0.7 - Math.sqrt(0.49 - (0.7 - out) ** 2), x = half - 0.15 - out; return [1, -1].map(q => X(T(T(under.translate([0, -0.6])).subtract(T(crotch.offset(-inn - 0.01, 'Round')))), 1, C[0] + q * (x + 0.5))); }).flat()); })()), rep0, 'Hips');
+      // the bottom of the crotch and the inner thighs are blended smooth
+      body = melt(body, p => clamp((C[2] - 0.4 - p[2]) / 1.2, 0, 1) * clamp((half + 1 - Math.abs(p[0] - C[0])) / 0.5, 0, 1), 1.7);
+      legs.forEach((leg, i) => { legs[i] = melt(leg, p => clamp((half + 1.6 - Math.abs(p[0] - C[0])) / 1.2, 0, 1) * clamp((C[2] - 4 - p[2]) / 1.5, 0, 1), 2.4); });
       if (hipType === 'axle' && snaps) { const pegs = [], face = half - 0.1;
         for (const [i, leg] of legs.entries()) { const q = i ? -1 : 1, k = i ? 'R' : 'L', OUT = [q, 0, 0], o = [C[0] + q * half, C[1], C[2]], nm = 'Thigh ' + word(k), label = `Hip ${word(k)}`, in0 = V.add(o, [q * 0.3, 0, 0]); if (!inside(leg, in0)) throw new Error('the leg is too thin at the hip');
           const z = ridgeSize(roomAround(leg, in0, OUT, 4.5), (exit(leg, in0, OUT, 40) ?? 0) - 0.2, { ...cfg, gap: g, accuracy: acc }, 2.6); if (!z.ok) throw new Error('the thigh is too thin for a solid hip peg. Use the T-joint'); const t = ridgeTools(z, g, OUT, o, half - 0.01);
@@ -1413,6 +1434,23 @@ export function makeEngine(wasm) {
       const from = new Float32Array(nv).fill(9); for (let v = 0; v < nv; v++) if (!mine[v]) from[v] = 0; for (let k = 0; k < 9; k++) for (let i = 0; i < F.length; i += 3) if (tag[i / 3]) for (let q = 0; q < 3; q++) { const a = F[i + q], b = F[i + (q + 1) % 3], l = V.len(V.sub(at(a), at(b))); if (from[a] > from[b] + l) from[a] = from[b] + l; if (from[b] > from[a] + l) from[b] = from[a] + l; }
       const order = list.map(v => D[v]).sort((a, b) => a - b), top = clamp(1.4 * (order[Math.floor(order.length * 0.92)] || 0), 0, 0.3);
       for (const v of list) { const p = at(v), d = V.norm(flatOut(p)), t = clamp((from[v] - 0.25) / 1.6, 0, 1), sink = clamp(1.4 * D[v] - top, -0.65, 0) * t * t * (3 - 2 * t), l = R - V.len(flatOut(p)) + (hollow ? -sink : sink); for (let k = 0; k < 3; k++) X[3 * v + k] += d[k] * l; }
+      return closeMesh(X, F, m);
+    }
+
+    /** Melts the ragged edges that a cut leaves across folds of cloth. keep(p) says how far this may go at a point, from 0 to 1. Points may sink freely but hardly rise, so nothing that has to clear it is touched. */
+    function melt(m, keep, reach = 1.3) {
+      let { X, F } = openMesh(m); const at = v => [X[3 * v], X[3 * v + 1], X[3 * v + 2]], nt = F.length / 3, N = [], edge = new Map(), seamPts = [], cell = Math.max(1.5, reach), grid = new Map(), id = p => p.map(x => Math.floor(x / cell)).join();
+      for (let t = 0; t < nt; t++) { const [a, b, c] = [at(F[3 * t]), at(F[3 * t + 1]), at(F[3 * t + 2])]; N.push(V.norm(V.cross(V.sub(b, a), V.sub(c, a)))); }
+      for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) { const a = F[3 * t + k], b = F[3 * t + (k + 1) % 3], key = a < b ? a * 4194304 + b : b * 4194304 + a, o = edge.get(key); if (o === undefined) { edge.set(key, t); continue; } if (V.dot(N[t], N[o]) < 0.88) { const p = at(a), q = at(b), n = Math.ceil(V.len(V.sub(p, q)) / 0.3); for (let i = 0; i <= n; i++) { const z = V.lerp(p, q, i / n); if (keep(z) > 0) seamPts.push(z); } } }
+      if (!seamPts.length) return m; for (const p of seamPts) { const k = id(p); (grid.get(k) ?? grid.set(k, []).get(k)).push(p); }
+      const near = p => { let d = 99; const c = p.map(x => Math.floor(x / cell)); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) for (const q of grid.get([c[0] + i, c[1] + j, c[2] + k].join()) || []) d = Math.min(d, V.len(V.sub(p, q))); return d; };
+      const box = [0, 1, 2].map(k => [Math.min(...seamPts.slice(0, 50000).map(p => p[k])) - reach - 0.3, Math.max(...seamPts.slice(0, 50000).map(p => p[k])) + reach + 0.3]), face = new Array(nt).fill(0);
+      for (let t = 0; t < nt; t++) { const q = [at(F[3 * t]), at(F[3 * t + 1]), at(F[3 * t + 2])]; if (box.every(([lo, hi], k) => Math.max(...q.map(p => p[k])) > lo && Math.min(...q.map(p => p[k])) < hi)) face[t] = 1; }
+      let tag; [F, tag] = splitEdges(X, F, face, (X, F, O) => { const c = new Map(), d = v => c.get(v) ?? c.set(v, near(at(v))).get(v); return (a, b, t, g2) => O[t] === 1 && g2 > 0.12 && (d(a) < reach || d(b) < reach || (g2 > 2 && near(V.lerp(at(a), at(b), 0.5)) < reach + 0.5)); }, 9);
+      const nv = X.length / 3, W = new Float32Array(nv), list = [], seen = new Uint8Array(nv); for (let i = 0; i < F.length; i++) if (tag[i / 3 | 0]) { const v = F[i]; if (seen[v]) continue; seen[v] = 1; const p = at(v), t = clamp(1 - near(p) / reach, 0, 1); W[v] = t * t * (3 - 2 * t) * keep(p); if (W[v] > 0.01) list.push(v); }
+      if (!list.length || list.length > 150000) return m; const X0 = Float64Array.from(X), nrm = new Float64Array(3 * nv); for (let i = 0; i < F.length; i += 3) { const n = V.cross(V.sub(at(F[i + 1]), at(F[i])), V.sub(at(F[i + 2]), at(F[i]))); for (let k = 0; k < 3; k++) for (let j = 0; j < 3; j++) nrm[3 * F[i + k] + j] += n[j]; }
+      for (let turn = 0; turn < (reach > 2 ? 60 : 24); turn++) { const A = new Float64Array(3 * nv), c = new Float64Array(nv); for (let i = 0; i < F.length; i += 3) for (let k = 0; k < 3; k++) { const a = F[i + k], b = F[i + (k + 1) % 3]; if (!W[a] && !W[b]) continue; c[a]++; for (let j = 0; j < 3; j++) A[3 * a + j] += X[3 * b + j]; } for (const v of list) if (c[v]) for (let j = 0; j < 3; j++) X[3 * v + j] += 0.6 * W[v] * (A[3 * v + j] / c[v] - X[3 * v + j]); }
+      for (const v of list) { const n = V.norm([nrm[3 * v], nrm[3 * v + 1], nrm[3 * v + 2]]), up = V.dot([X[3 * v] - X0[3 * v], X[3 * v + 1] - X0[3 * v + 1], X[3 * v + 2] - X0[3 * v + 2]], n) - 0.05; if (up > 0) for (let j = 0; j < 3; j++) X[3 * v + j] -= up * n[j]; }
       return closeMesh(X, F, m);
     }
 

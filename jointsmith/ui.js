@@ -66,6 +66,7 @@ function clear() { world.traverse(o => o.geometry?.dispose()); world.clear(); }
 const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } }, recall = k => { try { return JSON.parse(localStorage.getItem(k) || '{}') || {}; } catch { return {}; } };
 const saved = recall('jointsmith-types'); if (saved.v !== 19) delete saved.types; // the joints changed in version 1.9, so old picks are let go
 const types = {}, gaps = {};
+let hipTop = +saved.hipTop > 0 ? +saved.hipTop : 0; // room above the thighs, 0 for the usual
 for (const id of JOINT_IDS) { const t = saved.types?.[id], k = KINDS[kindOf(id)]; types[id] = k.types.includes(t) ? t : k.types[0]; if (+saved.gaps?.[id] > 0) gaps[id] = +saved.gaps[id]; }
 const twinId = id => KINDS[kindOf(id)].pair ? kindOf(id) + (id.endsWith('L') ? 'R' : 'L') : null, both = id => { const t = twinId(id); return t && ($('mirror').checked || KINDS[kindOf(id)].together) ? [id, t] : [id]; };
 const own = new Set(); // biceps and thighs placed by hand; the rest follow the joints either side
@@ -181,7 +182,7 @@ try { const s = JSON.parse(localStorage.getItem('jointsmith') || '{}'); if (s.ve
 for (const f of FIELDS) $(f).addEventListener('change', () => { if (f === 'material') $('accuracy').value = MATERIALS[$('material').value].accuracy; const i = $(f); if (i.type === 'number') i.value = Math.min(+i.max, Math.max(+i.min, i.value === '' ? +i.defaultValue : +i.value)); keep(); stale(); showJoints(); });
 setFix($('fix').value); $('fix').addEventListener('change', () => { setFix($('fix').value); showJoints(); });
 const showWall = () => { $('wallRow').hidden = found.kind !== 'person' || $('torso').value !== 'hollow'; }; $('torso').addEventListener('change', showWall); showWall();
-const config = () => ({ kind: found.kind, dirs: found.dirs, tailTip: found.tailTip, fits: $('useLib').checked ? learn(library) : null, fix: $('fix').value, material: $('material').value, accuracy: +$('accuracy').value, types: { ...types }, gaps: { ...gaps }, rod: +$('rod').value, torso: $('torso').value, torsoWall: +$('torsoWall').value, elbowBend: +$('elbowBend').value, kneeBend: +$('kneeBend').value, spread: +$('hipSpread').value });
+const config = () => ({ kind: found.kind, dirs: found.dirs, tailTip: found.tailTip, fits: $('useLib').checked ? learn(library) : null, fix: $('fix').value, material: $('material').value, accuracy: +$('accuracy').value, types: { ...types }, hipTop, gaps: { ...gaps }, rod: +$('rod').value, torso: $('torso').value, torsoWall: +$('torsoWall').value, elbowBend: +$('elbowBend').value, kneeBend: +$('kneeBend').value, spread: +$('hipSpread').value });
 
 // ------------------------------------------------------------------ imported part files
 let added = []; try { added = JSON.parse(localStorage.getItem('jointsmith-parts') || '[]'); if (!Array.isArray(added)) added = []; } catch { }
@@ -230,6 +231,7 @@ function card(id, group) {
     i.onchange = () => { const v = +i.value; for (const g of both(id)) if (v > 0 && Math.abs(v - auto) > .004) gaps[g] = Math.min(1, Math.max(.03, v)); else delete gaps[g]; remember(); stale(); showJoints(); };
     l.append(el('span', gaps[id] ? `Gap each side (mm), set by you. Calculated: ${auto.toFixed(2)}` : 'Gap each side (mm), calculated'), i); c.append(l);
     if (gaps[id]) { const b = el('button', 'Use the calculated gap'); b.onclick = () => { for (const g of both(id)) delete gaps[g]; remember(); stale(); showJoints(); }; c.append(b); }
+    if (kindOf(id) === 'hip' && (t === 'axle' || t === 'tbar') && found.kind === 'person') { const usual = $('material').value === 'filament' ? .5 : .35, h = el('label', null, 'f'), n = el('input'); n.type = 'number'; n.id = 'hiptop-' + id; n.min = .1; n.max = 2; n.step = .05; n.value = (hipTop || usual).toFixed(2); n.onchange = () => { const v = +n.value; hipTop = v > 0 && Math.abs(v - usual) > .004 ? Math.min(2, Math.max(.1, v)) : 0; remember(); stale(); showJoints(); }; h.append(el('span', `Space above the thighs (mm), usually ${usual.toFixed(2)}. Raise it if the hips rub.`), n); c.append(h); }
     if (res?.ok) {
       const tb = el('table'); tb.style.marginTop = '8px'; const line = (a, b) => { const r = el('tr'); r.append(el('td', a), el('td', b)); tb.append(r); };
       for (const f of res.fits) line(f.name, `${f.gap.toFixed(2)} mm (${f.least.toFixed(2)} to ${f.most.toFixed(2)})`);
@@ -242,7 +244,7 @@ function card(id, group) {
   if (res?.ok) { const b = el('button', closeUp?.id === id ? 'Show the whole figure' : 'See this joint'); b.onclick = () => { lookAt(closeUp?.id === id ? null : id); showJoints(); }; row.append(b); }
   c.append(row); return c;
 }
-const remember = () => store('jointsmith-types', { v: 19, types: found.kind === 'person' ? { ...types, ...was } : { ...chosen.person }, gaps });
+const remember = () => store('jointsmith-types', { v: 19, types: found.kind === 'person' ? { ...types, ...was } : { ...chosen.person }, gaps, hipTop });
 $('mirror').onchange = () => { if ($('mirror').checked) for (const id of JOINT_IDS) if (id.endsWith('L')) { const r = twinId(id); types[r] = types[id]; if (gaps[id]) gaps[r] = gaps[id]; else delete gaps[r]; } remember(); showJoints(); };
 /** Close-up of one built joint, pulled apart. */
 function lookAt(id) {
