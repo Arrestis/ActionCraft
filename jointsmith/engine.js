@@ -842,6 +842,7 @@ export function makeEngine(wasm) {
       // follow the skin down on every side until the shoe covers it: there the surface jumps outwards
       const sock = [start], open = [new Uint8Array(M).fill(1)]; for (let i = 1; i < rows.length; i++) { const now = roll(rows[i], 3, top), was = sock[i - 1], o = new Uint8Array(M), r = new Float64Array(M); for (let j = 0; j < M; j++) { o[j] = open[i - 1][j] && now[j] < was[j] + 0.16 && now[j] < start[j] + 1.1 ? 1 : 0; r[j] = o[j] ? now[j] : was[j]; } sock.push(r); open.push(o); }
       const between = (L, a) => { const u = clamp(a / dA, 0, L.length - 1.001), i = Math.floor(u), f = u - i; return L[i].map((v, j) => v * (1 - f) + L[i + 1][j] * f); }, mild = rows.map(r => roll(r, 2, l => Math.min(...l)).map(v => Math.min(v, 40) - skin)), row = a => clamp(Math.round(a / dA), 0, rows.length - 1), share = a => mean([...open[row(a)]]); let lip = 0; if (!hem.bare) { while (lip < 6.5 + lift && share(lip) > 0.35) lip += dA; }
+      if (!hem.bare && share(lip) > 0.42) throw new Error('no shoe opening was found here');
       let s, rec, base; fit: for (; lip >= 0; lip -= 0.3) { for (const t of [1.8, 1.3, 0.9, 0.5]) {
         rec = lip + t; base = V.add(low, V.mul(IN, rec)); const s0 = V.add(base, V.mul(IN, 0.1)), room1 = roomAround(P, s0, IN, 1.5), room2 = roomAround(P, s0, IN, 5), deep = (exit(P, s0, IN, 60) ?? 0) - 0.3;
         s = plugSize(room1, room2, deep, c2, { block: Math.min(0.6, t), most: 2.6 }); if (s.ok && deep >= s.depth + 0.5) break fit; s = null; } if (hem.bare) break; }
