@@ -64,7 +64,7 @@ function clear() { world.traverse(o => o.geometry?.dispose()); world.clear(); }
 
 // ------------------------------------------------------------------ joints
 const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } }, recall = k => { try { return JSON.parse(localStorage.getItem(k) || '{}') || {}; } catch { return {}; } };
-const saved = recall('jointsmith-types'); if (saved.v !== 18) delete saved.types; // the joints changed in version 1.8, so old picks are let go
+const saved = recall('jointsmith-types'); if (saved.v !== 19) delete saved.types; // the joints changed in version 1.9, so old picks are let go
 const types = {}, gaps = {};
 for (const id of JOINT_IDS) { const t = saved.types?.[id], k = KINDS[kindOf(id)]; types[id] = k.types.includes(t) ? t : k.types[0]; if (+saved.gaps?.[id] > 0) gaps[id] = +saved.gaps[id]; }
 const twinId = id => KINDS[kindOf(id)].pair ? kindOf(id) + (id.endsWith('L') ? 'R' : 'L') : null, both = id => { const t = twinId(id); return t && ($('mirror').checked || KINDS[kindOf(id)].together) ? [id, t] : [id]; };
@@ -129,6 +129,20 @@ const wearName = f => { const t = f.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' 
 $('wearFiles').onchange = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) job('Opening the clothing', async () => { for (const f of files) { busy('Opening ' + f.name); const pos = await readMesh(f), w = newWear(await ask('wear', { pos, name: wearName(f.name), points }, [pos.buffer])); w.open = !w.fixed; wears.push(w); hang(w); } stale(); showWear(); hint('Move the clothing with the numbers beside it, then build.'); draw(); }); };
 $('kilt').onclick = () => job('Making a kilt', async () => { if (found.kind !== 'person' || !found.legs) throw new Error('A kilt needs a standing person with two separate legs.'); for (const w of wears.filter(w => w.made)) { await ask('unwear', { id: w.id }); if (w.o) world.remove(w.o); } wears = wears.filter(w => !w.made); for (const q of await ask('kilt', { points })) { const w = newWear({ ...q, name: wearName(q.name), made: true }); wears.push(w); hang(w); } stale(); showWear(); draw(); });
 $('joinWear').onchange = () => stale();
+// parts that already have joints: cleaned and given back just as they were laid out
+let tidyParts = [];
+const partName = f => { const t = f.replace(/(\.(stl|obj))+/gi, ' ').replace(/\((\d+)\)/g, (_, n) => ` ${+n + 1}`).replace(/\s+/g, ' ').trim() || 'Part'; let n = t, k = 2; while (tidyParts.some(p => p.name.toLowerCase() === n.toLowerCase())) n = `${t} ${k++}`; return n; };
+function showParts() {
+  $('tidyList').replaceChildren(...tidyParts.map(p => el('li', `${p.name}: ${p.notes.join('; ')}.`))); const ok = tidyParts.filter(p => p.mesh); $('saveParts').hidden = !ok.length; $('pinBox').hidden = ok.length < 2;
+  for (const [id, re] of [['halfF', /front|bod[a-z]*\s*f\b|bodf/i], ['halfB', /back|bod[a-z]*\s*b\b|bodb|bback/i]]) { const old = $(id).value; $(id).replaceChildren(...[['', 'Choose'], ...ok.map(p => [p.name, p.name])].map(([v, t]) => { const o = el('option', t); o.value = v; return o; })); $(id).value = ok.some(p => p.name === old) ? old : ok.find(p => re.test(p.name))?.name || ''; }
+}
+$('tidyFiles').onchange = e => { const files = [...e.target.files]; e.target.value = ''; if (!files.length) return; tidyParts = []; $('tidyNote').textContent = ''; job('Opening your parts', async () => { let i = 0; for (const f of files) { busy(`${++i} of ${files.length}: ${f.name}`); const name = partName(f.name); try { const pos = await readMesh(f), r = await ask('clean', { pos }, [pos.buffer]); tidyParts.push({ name, notes: r.notes, mesh: r.mesh, raw: r.ok ? null : f }); } catch (x) { tidyParts.push({ name, notes: [`could not be read (${x.message})`] }); } showParts(); } }); };
+$('saveParts').onclick = () => job('Saving your parts', async () => {
+  const files = [], f = $('halfF').value, b = $('halfB').value, get = n => tidyParts.find(p => p.name === n).mesh, swap = new Map(); let note = '';
+  if (!$('pinBox').hidden && $('addPins').checked) { if (!f || !b || f === b) note = 'No locator pins were added: choose the front half and the back half first. ';
+    else try { const r = await ask('pins', { front: get(f), back: get(b), accuracy: +$('accuracy').value }); swap.set(f, r.front); swap.set(b, r.back); const n = r.pins.length; note = `${n} locator pins were added to the ${r.on} half, with matching holes in the other. `; } catch (x) { note = `No locator pins were added: ${x.message}. `; } }
+  for (const p of tidyParts) if (p.mesh) files.push([`Cleaned parts/${p.name}.stl`, stl(swap.get(p.name) || p.mesh, p.name, true)]); else if (p.raw) files.push([`Cleaned parts/${p.name} (not changed).stl`, new Uint8Array(await p.raw.arrayBuffer())]);
+  const blob = zip(files); if (new URLSearchParams(location.search).has('selftest')) window.lastZip = blob; await give(blob, 'cleaned-parts.zip', '', 'Choose where to save the zip.'); $('tidyNote').textContent = note + `${files.length} files were saved.`; });
 function showWhole(r) {
   if (r.wear) wears = r.wear.map(q => ({ ...wears.find(w => w.id === q.id), ...q }));
   useBody(r.found.kind || 'person'); found = r.found; { const b = geo(r.mesh).boundingBox, s = b.getSize(new THREE.Vector3()); wide = Math.max(s.x, s.y); }
@@ -228,7 +242,7 @@ function card(id, group) {
   if (res?.ok) { const b = el('button', closeUp?.id === id ? 'Show the whole figure' : 'See this joint'); b.onclick = () => { lookAt(closeUp?.id === id ? null : id); showJoints(); }; row.append(b); }
   c.append(row); return c;
 }
-const remember = () => store('jointsmith-types', { v: 18, types: found.kind === 'person' ? { ...types, ...was } : { ...chosen.person }, gaps });
+const remember = () => store('jointsmith-types', { v: 19, types: found.kind === 'person' ? { ...types, ...was } : { ...chosen.person }, gaps });
 $('mirror').onchange = () => { if ($('mirror').checked) for (const id of JOINT_IDS) if (id.endsWith('L')) { const r = twinId(id); types[r] = types[id]; if (gaps[id]) gaps[r] = gaps[id]; else delete gaps[r]; } remember(); showJoints(); };
 /** Close-up of one built joint, pulled apart. */
 function lookAt(id) {
@@ -249,7 +263,7 @@ function back() { if (!source) return; job('Going back', async () => { const p =
 $('back').onclick = back;
 $('build').onclick = () => job('Cutting the joints', async () => { const at = picked, close = closeUp; const cfg = config(); showBuild(await ask('build', { points, cfg, wear: { join: $('joinWear').checked, items: wears.map(w => ({ id: w.id, fit: w.fit })) } }), fileName, cfg); if (at) { pick(at); if (close) lookAt(at); } });
 $('test').onclick = () => job('Making the test arm', async () => { const cfg = config(); showBuild(await ask('test', { cfg }), 'test-arm', cfg); });
-$('testhip').onclick = () => job('Making the test hip', async () => showBuild(await ask('testhip', { type: { tbar: 'tbar', ball: 'hip-ball', barbell: 'barbell' }[types.hipL] || 'tdisc', cfg: config() }), 'test-hip'));
+$('testhip').onclick = () => job('Making the test hip', async () => showBuild(await ask('testhip', { type: { tbar: 'tbar', axle: 'axle', ball: 'hip-ball', barbell: 'barbell' }[types.hipL] || 'tdisc', cfg: config() }), 'test-hip'));
 function showBuild(b, name, cfg = config()) {
   b.cfg = cfg;
   clear(); closeUp = null; built = b; b.file = name; b.byId = Object.fromEntries(b.joints.map(j => [j.id, j])); pose = {}; b.meshes = [];

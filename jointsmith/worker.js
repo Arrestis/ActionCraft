@@ -25,6 +25,8 @@ onmessage = async ({ data: { id, op, args } }) => {
     if (op === 'kilt') out = e.makeKilt(solid, args.points, {}, say).map(q => { const id = next++; wears.set(id, q); return { id, name: q.name, notes: [], mesh: pack(e, q.solid, move) }; });
     if (op === 'unwear') { wears.get(args.id)?.solid.delete(); wears.delete(args.id); out = {}; }
     if (op === 'build') { const b = e.build(solid, args.points, args.cfg, say), list = (args.wear?.items || []).filter(q => wears.has(q.id)).map(q => ({ ...wears.get(q.id), fit: q.fit })); if (list.length) { const f = e.fitWear(solid, list, args.points, { join: args.wear.join }, say); b.wear = f.wear; b.warn.push(...f.warn); } out = packBuild(e, b, move); }
+    if (op === 'clean') { const r = e.cleanPart(args.pos, say); if (r.mesh) move.push(r.mesh.pos.buffer, r.mesh.idx.buffer); out = r; }
+    if (op === 'pins') { const r = e.locatorPins(args.front, args.back, args, say); move.push(r.front.pos.buffer, r.front.idx.buffer, r.back.pos.buffer, r.back.idx.buffer); out = r; }
     if (op === 'test') { const t = e.testPiece(args.cfg, say); out = packBuild(e, t, move); t.solid.delete(); }
     if (op === 'testhip') out = packBuild(e, e.demo(args.type, args.cfg), move);
     if (op === 'sample') out = e.testSample(args.kind, args.joint, args.cfg);

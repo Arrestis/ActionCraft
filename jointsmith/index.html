@@ -88,6 +88,18 @@ th{text-align:start;font-weight:600;padding:5px 8px 5px 0;border-bottom:1.5px so
     <div class="row"><button class="go" id="build">Build the figure</button><button id="test">Make a test arm</button><button id="testhip">Make a test hip</button></div>
     <p class="soft" style="margin-top:8px">Print a test arm or hip first. They use your joint types and settings, so you can tune the fit before a full figure.</p>
   </section>
+  <section id="s7"><h2>Clean finished parts</h2>
+    <p>Already have parts with joints? This closes holes, removes loose specks and makes huge files smaller. Your joints and shapes are not changed.</p>
+    <div class="row"><input type="file" id="tidyFiles" accept=".stl,.obj" multiple><label class="file" for="tidyFiles">Choose your parts (STL or OBJ)</label></div>
+    <ul id="tidyList" class="soft"></ul>
+    <div id="pinBox" hidden>
+      <label style="display:flex;gap:8px;align-items:center;min-height:44px"><input type="checkbox" id="addPins" checked style="width:20px;height:20px;accent-color:var(--mat);flex:none">Add locator pins to the body halves</label>
+      <label class="f" for="halfF"><span>Front half</span><select id="halfF"></select></label>
+      <label class="f" for="halfB"><span>Back half</span><select id="halfB"></select></label>
+    </div>
+    <div class="row"><button id="saveParts" class="go" hidden>Save cleaned parts (ZIP)</button></div>
+    <p id="tidyNote" class="soft"></p>
+  </section>
   <section id="s5"><h2>Imported parts</h2>
     <p id="libSum"></p>
     <label style="display:flex;gap:8px;align-items:center;min-height:44px"><input type="checkbox" id="useLib" checked style="width:20px;height:20px;accent-color:var(--mat);flex:none">Use their measured rod fits</label>

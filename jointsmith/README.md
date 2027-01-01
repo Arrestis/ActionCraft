@@ -1,4 +1,4 @@
-# JointSmith 1.8
+# JointSmith 1.9
 
 Turns one static sculpt (STL or OBJ) of a person, gorilla or four-legged animal into a posable figure. A fresh companion to ActionCraft that needs no Blender.
 
@@ -18,19 +18,23 @@ Pick any joint in the list to see its picture, change its type and read its clea
 | Where | Types |
 | --- | --- |
 | Neck | Drop into the collar (head and neck in one piece), snap swivel, snap ball, rod swivel |
-| Waist | Snap swivel, snap ball, rod swivel |
+| Waist | Ball plug, snap swivel, snap ball, rod swivel |
 | Shoulders | Slotted ball and disc, ball and socket, snap swivel |
-| Biceps, thighs | Snap swivel, twist lock, rod swivel |
+| Biceps, thighs | Ball plug (bicep), ridge peg, snap swivel, twist lock, rod swivel |
 | Elbows, knees | Snap pin hinge, snap swivel |
-| Wrists | Twist lock, snap swivel, rod swivel, rocker hinge, snap ball |
-| Hips | T-joint (swings and spreads, like later Character Options figures), T-bar (swings only, like the standard ones), ball and socket, barbell ball |
-| Boot tops | Twist lock, snap swivel, rocker hinge, snap ball, rod swivel |
+| Wrists | Ball plug, twist lock, snap swivel, rod swivel, rocker hinge, snap ball |
+| Hips | Solid hip pegs, T-joint (swings and spreads, like later Character Options figures), T-bar (swings only, like the standard ones), ball and socket, barbell ball |
+| Boot tops | Ball plug, twist lock, snap swivel, rocker hinge, snap ball, rod swivel |
 
 Any joint can also be switched off.
 
 **Printed snaps.** Joints lock without metal rods or glue wherever the limb is thick enough. Each snap is sized so the plastic stretches no more than a set limit: 8% for a hard and flexible resin mix, 3.5% for hard resin, 4% for filament. These limits are estimates, so print a test arm first. Where a limb is too thin, a metal rod is used and the report says so. You can also switch the whole figure to metal rods and glued rings.
 
-**Hands and feet.** A twist lock has a solid peg and two lugs. It goes in facing backwards and locks when it is turned to the front. If a hand comes out of a cuff, it is parted at the edge of the sleeve and a solid block joins it to the peg.
+**Hand-made joint style.** The starting joints copy a set of hand-made figure parts: a thick block with a cut-away ball for wrists, biceps, ankles and waist, a thick peg with a low ring for thighs, solid pegs on the pelvis for hips, and a slotted ball and disc for shoulders. Where a limb is too thin, a twist lock, a snap or a metal rod is used and the report says so.
+
+**Neck.** With a collar, the neck gets a clean cut inside it. Only the head and neck turn. The collar, shirt and bare chest stay on the torso.
+
+**Clean finished parts.** Give it parts that already have joints. It closes holes, removes loose specks and makes huge files smaller, without changing the joints (the surface moves by about 0.01 mm at most). It can also match up two body halves and add locator pins.
 
 **Soft clothing.** Add a kilt, belt, sporran, coat or bag as its own STL, or have a kilt made to measure. The pieces can be joined into one. The body is cleared out of them, and they save as `Soft-` files for flexible resin or TPU.
 

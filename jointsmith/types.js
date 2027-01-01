@@ -2,6 +2,9 @@
 export const TYPES = {
   collar: { name: 'Captive swivel', does: 'Turns', how: 'A flanged peg turns inside a split ring, so it cannot pull out. Glue the ring into its socket.' },
   twist: { name: 'Twist lock', does: 'Turns', how: 'A solid peg with two lugs. Put it in with the hand or foot facing backwards, then turn it to the front: the lugs lock behind a lip. Nothing bends, so it is the strongest choice for thin wrists and ankles. At a cuff, the hand is parted inside the edge of the sleeve and a solid block joins it to the peg.' },
+  plug: { name: 'Ball plug', does: 'Turns', how: 'A thick round block fits up inside the other part and takes the strain. A short stem and a cut-away ball above it pop through a tight throat, so it turns but stays in. At a cuff or a shoe the hand or leg gets its own solid block, and the sleeve stays whole.' },
+  ridge: { name: 'Ridge peg', does: 'Turns', how: 'A thick solid peg with a low ring near its root. The ring clicks into a groove just inside the hole. The strongest twist for a thick limb.' },
+  axle: { name: 'Solid hip pegs', does: 'Swings only', how: 'The pelvis has a thick solid peg on each side. Each thigh pushes onto its peg until a low ring clicks into a groove. Nothing loose, and nothing to glue.' },
   rodpin: { name: 'Rod swivel', does: 'Turns', how: 'A short metal rod is glued into one part and turns in the other. Best for thin limbs.' },
   ball: { name: 'Captive ball', does: 'Turns and tilts', how: 'A ball on a stem sits in a round seat. A split ring, glued in behind it, stops it pulling out.' },
   hinge: { name: 'Rod hinge', does: 'Bends one way', how: 'A tongue sits in a slot with a metal rod through both, the same idea as the 3D Printing Doctor Who figures.' },
@@ -17,14 +20,14 @@ export const TYPES = {
 export const KINDS = {
   neck: { name: 'Neck', types: ['collar', 'tucked', 'ball', 'rodpin', 'none'] },
   shoulder: { name: 'Shoulder', pair: true, types: ['disc', 'ball', 'collar', 'none'] },
-  bicep: { name: 'Bicep', pair: true, types: ['collar', 'twist', 'rodpin', 'none'] },
+  bicep: { name: 'Bicep', pair: true, types: ['plug', 'ridge', 'collar', 'twist', 'rodpin', 'none'] },
   elbow: { name: 'Elbow', pair: true, types: ['hinge', 'collar', 'none'] },
-  wrist: { name: 'Wrist', pair: true, types: ['twist', 'collar', 'rodpin', 'rocker', 'ball', 'none'] },
-  waist: { name: 'Waist', types: ['collar', 'ball', 'rodpin', 'none'] },
-  hip: { name: 'Hip', pair: true, together: true, types: ['tdisc', 'ball', 'barbell', 'tbar', 'none'] },
-  thigh: { name: 'Thigh', pair: true, types: ['collar', 'twist', 'rodpin', 'none'] },
+  wrist: { name: 'Wrist', pair: true, types: ['plug', 'twist', 'collar', 'rodpin', 'rocker', 'ball', 'none'] },
+  waist: { name: 'Waist', types: ['plug', 'collar', 'ball', 'rodpin', 'none'] },
+  hip: { name: 'Hip', pair: true, together: true, types: ['axle', 'tdisc', 'ball', 'barbell', 'tbar', 'none'] },
+  thigh: { name: 'Thigh', pair: true, types: ['ridge', 'collar', 'twist', 'rodpin', 'none'] },
   knee: { name: 'Knee', pair: true, types: ['hinge', 'collar', 'none'] },
-  ankle: { name: 'Boot top', pair: true, types: ['twist', 'collar', 'rocker', 'ball', 'rodpin', 'none'] },
+  ankle: { name: 'Boot top', pair: true, types: ['plug', 'twist', 'collar', 'rocker', 'ball', 'rodpin', 'none'] },
 };
 /** Animals use the same joints with their own names, choices and starting types. 'ape' walks on its knuckles, 'four' stands on four legs. */
 const PERSON = Object.fromEntries(Object.entries(KINDS).map(([k, v]) => [k, { name: v.name, types: v.types }]));
@@ -51,7 +54,7 @@ const SNAP = {
   barbell: { name: 'Barbell ball', how: 'A bar slides through the crotch, and each thigh snaps onto the slotted ball at its end. The thighs keep the bar in place, so it needs no glue.' },
   tdisc: { name: 'T-joint', how: 'A peg snaps into the crotch and turns to swing the leg. A printed pin inside the thigh lets the leg out to the side.' },
   tbar: { name: 'T-bar', how: 'Both legs snap onto the springy ends of one hidden bar. The simplest hip, with the smallest gaps.' },
-  tucked: { how: 'Head and neck are one piece. The cut follows the gap inside the collar and under the hair, so no line crosses the skin or the shirt. A springy peg on the bottom of the neck snaps into the torso from above.' },
+  tucked: { how: 'Head and neck are one piece. Only the neck and head turn: the collar, shirt and bare chest stay on the torso. A round column carries the neck down inside the shirt, and a ball under it is trapped between the torso halves, or a springy peg snaps into a one-piece torso.' },
   swing: { how: 'The top of the leg is a round disc that turns against the side of the body on a snap-in peg. Where the body is too narrow for a peg, a metal rod is used.' },
   'shoulder-ball': { how: 'A stud snaps into the chest, or is trapped between the torso halves. The arm snaps onto its slotted ball.' },
   'hip-ball': { how: 'Each leg has its own stud that snaps into the body. The thigh snaps onto its slotted ball.' },
