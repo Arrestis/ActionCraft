@@ -7,7 +7,7 @@ export const TYPES = {
   axle: { name: 'Solid hip pegs', does: 'Swings only', how: 'The pelvis has a thick solid peg on each side. Each thigh pushes onto its peg until a low ring clicks into a groove. Nothing loose, and nothing to glue.' },
   rodpin: { name: 'Rod swivel', does: 'Turns', how: 'A short metal rod is glued into one part and turns in the other. Best for thin limbs.' },
   ball: { name: 'Captive ball', does: 'Turns and tilts', how: 'A ball on a stem sits in a round seat. A split ring, glued in behind it, stops it pulling out.' },
-  hinge: { name: 'Rod hinge', does: 'Bends one way', how: 'A tongue sits in a slot with a metal rod through both, the same idea as the 3D Printing Doctor Who figures.' },
+  hinge: { name: 'Round knuckle on a rod', does: 'Bends one way', how: 'Two round cheeks with a round tongue between them, all the same size, so the joint stays full and smooth when it bends, as on the Character Options figures. A metal rod goes through.' },
   rocker: { name: 'Rocker hinge', does: 'Tips both ways', how: 'A rod hinge cut to tip forward and back.' },
   disc: { name: 'Disc and peg', does: 'Swings and lifts', how: 'The arm hinges on a flat link, and the peg on the other end of the link swivels in the body.' },
   barbell: { name: 'Barbell ball', does: 'Swings and spreads', how: 'A bar glued through the crotch has a ball at each end. Each ball swivels inside a thigh, held by a split ring.' },
@@ -48,7 +48,7 @@ const SPECIAL = {
 const SNAP = {
   collar: { name: 'Snap swivel', how: 'A peg with a slotted, springy head is pushed in until it clicks. The head opens behind a lip, so it turns but cannot pull out. No glue.' },
   ball: { name: 'Snap ball', how: 'A slotted ball is pushed through the narrower mouth of its seat and opens inside. It turns and tilts. No glue.' },
-  hinge: { name: 'Snap pin hinge', how: 'A tongue sits in a slot. A printed pin goes through both, and its split end clicks open in a pocket on the far side.' },
+  hinge: { name: 'Round knuckle', how: 'Two round cheeks with a round tongue between them, all the same size, so the joint stays full and smooth when it bends, as on the Character Options figures. A printed pin with a flush head clicks in from the hidden side.' },
   rocker: { name: 'Snap pin rocker', how: 'A pin hinge cut to tip forward and back. The printed pin clicks in.' },
   disc: { name: 'Slotted ball and disc', how: 'The round top of the arm is slotted, and a thick disc fills the slot. A printed pin clicks through both. The disc’s peg turns in the body: it snaps in, or is trapped between the torso halves.' },
   barbell: { name: 'Barbell ball', how: 'A bar slides through the crotch, and each thigh snaps onto the slotted ball at its end. The thighs keep the bar in place, so it needs no glue.' },

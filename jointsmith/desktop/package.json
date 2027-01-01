@@ -1,7 +1,7 @@
 {
   "name": "jointsmith",
   "productName": "JointSmith",
-  "version": "1.9.1",
+  "version": "1.10.0",
   "description": "Turns a static 3D sculpt into a posable action figure you can print.",
   "homepage": "https://github.com/Arrestis/ActionCraft",
   "author": { "name": "Arrestis", "email": "arrestis@users.noreply.github.com" },

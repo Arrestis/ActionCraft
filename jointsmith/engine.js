@@ -748,14 +748,15 @@ export function makeEngine(wasm) {
     /** The pin for a hinge: a metal rod, or a printed pin sized to the limb. */
     const pinFor = wide => { if (!snaps) return { r: cfg.rod / 2, snug, free, metal: true }; const r = fil ? (wide > 9 ? 1.4 : 1.15) : wide > 9.5 ? 1.15 : wide > 6.5 ? 0.95 : 0.8; return { r, snug: r + Math.max(0.05, acc), free: r + Math.max(0.1, acc + 0.05) }; };
     /** Holes and pin through a fork. It goes in from `end`; `start` is the blind end and `near` the face of the far cheek. A printed pin has a split end that opens in a wider pocket there, so it locks. */
-    function axle({ pn, dir, o, start, near, end, label, node }) {
+    function axle({ pn, dir, o, start, near, end, label, node, head }) {
+      const top = head && !pn.metal && { peg: and(head.skin, rod(dir, head.r - 0.08, head.at + 0.08, end + 3, o)), hole: rod(dir, head.r, head.at, end + 3, o) }, capped = m => top ? U(m, top.peg) : m, holed = m => top ? U(m, top.hole) : m;
       if (pn.metal) { const mm = r1(end - start - 0.5); rods.push({ joint: label, mm, glue: 'with one drop at the open end only' }); hardware.push({ name: `${label} rod`, m: rod(dir, pn.r, start + 0.05, start + mm, o), node, metal: true }); return { hole: rod(dir, pn.snug, start, end + 3, o), fits: [fitOf('Rod, turning side', pn.free - pn.r), fitOf('Rod, gripped side', pn.snug - pn.r, true)] }; }
       const i = SN.pin, slit = fil ? 0.75 : 0.5, rb = pn.snug + i, z0 = start + 0.08, taper = 0.55, z1 = z0 + taper + 0.3, z2 = z1 + 0.3 * (rb - pn.r), room = z2 + 0.08 - start, stop = end - 0.25, h = pn.r - slit / 2, L = Math.sqrt(1.7 * i * h / SN.bend), split = z1 + L, locks = near - start >= room + 0.4 && split < stop - 1.2;
       const fits = [fitOf('Pin, turning side', pn.free - pn.r), fitOf('Pin, in the fork', pn.snug - pn.r, true)], name = `${label} pin`;
-      if (!locks) { hardware.push({ name, m: rod(dir, pn.r, z0, stop, o), node, pin: true, way: dir, glue: 'one drop at the open end of the hole only' }); return { hole: rod(dir, pn.snug, start, end + 3, o), fits, glued: true }; }
+      if (!locks) { hardware.push({ name, m: capped(rod(dir, pn.r, z0, stop, o)), node, pin: true, way: dir, glue: 'one drop at the open end of the hole only' }); return { hole: holed(rod(dir, pn.snug, start, end + 3, o)), fits, glued: true }; }
       const body = lathe([[0, z0], [pn.r - 0.15, z0], [rb, z0 + taper], [rb, z1], [pn.r, z2], [pn.r, stop], [0, stop]], dir, o, 48), cut = along(U(T(T(Manifold.cube([slit, 6, split - z0 + 1], true)).translate([0, 0, (split + z0 - 1) / 2])), T(T(T(Manifold.cylinder(6, slit / 2, slit / 2, 20, true)).rotate([90, 0, 0])).translate([0, 0, split]))), dir, o);
-      hardware.push({ name, m: minus(body, cut), node, pin: true, way: dir, snap: true });
-      return { hole: U(rod(dir, pn.snug, start + 0.2, end + 3, o), rod(dir, rb + 0.08, start, start + room, o)), fits, snap: { hold: i, bend: r3(1.7 * i * h / L ** 2), limit: SN.bend } };
+      hardware.push({ name, m: capped(minus(body, cut)), node, pin: true, way: dir, snap: true });
+      return { hole: holed(U(rod(dir, pn.snug, start + 0.2, end + 3, o), rod(dir, rb + 0.08, start, start + room, o))), fits, snap: { hold: i, bend: r3(1.7 * i * h / L ** 2), limit: SN.bend } };
     }
     const snapOf = z => z.snap || z.plug || z.ridge ? { hold: r2(z.hold), bend: r3(z.bend), limit: z.limit } : undefined;
     // which joint goes where; a joint can be switched off with 'none'
@@ -866,6 +867,26 @@ export function makeEngine(wasm) {
       const wide = s0.b - s0.a, deep = s2.b - s2.a, pn = pinFor(Math.min(deep, 1.2 * wide)), { free } = pn;
       const thick = clamp(0.36 * wide, cfg.material === 'filament' ? 2.4 : 1.8, 5), cheek = (wide - thick - 2 * g) / 2;
       if (cheek < 0.9) throw new Error(`the limb is only ${r1(wide)} mm wide here, too thin for a hinge`);
+      if (!rear) { // a full round knuckle, as on the Character Options figures: cheeks and tongue share one big curve that fills the limb, and each half is cupped to fit the other
+        const thick = clamp(0.38 * wide, cfg.material === 'filament' ? 2.4 : 1.8, 6), cheek = (wide - thick - 2 * g) / 2, skin = fil ? 0.8 : 0.55, reach = (d, zs) => { const l = []; for (const q of [-0.5, 0, 0.5]) for (const z of zs) { const e = span(P, V.add(p, V.add(V.mul(A, q * thick), V.mul(Z, z * deep))), F, 40); if (e && e.off < 1.5) l.push(d > 0 ? e.b : -e.a); } return !l.length ? 99 : d > 0 ? l.reduce((a, b) => a + b) / l.length + 0.03 * deep : Math.min(...l); };
+        const ef = reach(-1, [-0.06, 0, 0.06]), eb = reach(1, [-0.1, 0, 0.1]), R = (ef + eb - skin - g) / 2, O = V.add(p, V.mul(F, eb - R)), pn = pinFor(Math.min(1.1 * deep, 1.2 * wide));
+        if (cheek >= 0.9 && ef < 90 && eb < 90 && R >= pn.free + 1.2) {
+          const go = Math.max(10, bend - (already > 14 ? already : 0)), B = 400, X = (cs, w, off = 0) => { const m = ext2(cs, F, Z, O, w); return off ? T(m.translate(V.mul(A, off))) : m; };
+          const low = T(below(go / 2, 0).translate([0, -g / 2])), high = T(T(CrossSection.square([2 * B, 2 * B], true)).subtract(T(below(go / 2, 0, true).translate([0, g / 2])))), d0 = circle(R), d1 = circle(R + g);
+          const kidShape = U(X(T(low.subtract(d1)), B), X(T(low.add(d0)), thick)), dadShape = minus(X(T(high.add(d0)), B), X(T(CrossSection.square([2 * B, 2 * B], true)), thick + 2 * g)), dadMid = X(T(high.subtract(d1)), thick + 2 * g + 0.02);
+          if (cfg.peek) console.log(label, { wide, deep, ef, eb, R, thick, cheek, go });
+          let kid = and(P, kidShape), dad = and(P, U(dadShape, dadMid)); kid = largest(kid, rep0, label);
+          // whatever else hung on the limb above the cut stays with the upper part
+          dad = largest(dad, rep0, label);
+          const sgn = inner, wi = span(P, O, A, 40), outE = sgn > 0 ? -wi.a : wi.b, inE = sgn > 0 ? wi.b : -wi.a, dir = V.mul(A, sgn), start = -(outE - Math.max(snaps ? 0.7 : 0.8, cheek * (snaps ? 0.25 : 0.35)));
+          const hr = clamp(0.36 * R, pn.r + 0.45, 2.6); let low0 = inE; for (let a = 0; a < 360; a += 45) { const e = exit(P, V.add(O, V.add(V.mul(F, hr * Math.cos(a * RAD)), V.mul(Z, hr * Math.sin(a * RAD)))), dir, 40); if (e) low0 = Math.min(low0, e); }
+          const at = Math.max(Math.min(low0 - 0.7, inE - 0.9), thick / 2 + g + 0.6), head = low0 - at > 0.4 && hr < R - 0.8 ? { r: hr, at, skin: P } : null;
+          const ax = axle({ pn, dir, o: O, start, near: -(thick / 2 + g), end: inE, label, node: parent, head }); dad = largest(minus(dad, ax.hole), rep0, label); kid = minus(kid, rod(dir, pn.free, -wide, wide, O));
+          parts[parent] = dad; parts[child] = kid;
+          node(child, parent, [{ id: child + '.bend', name: 'Bend', p: O, axis: V.cross(V.mul(Z, -1), F), min: 0, max: go }], label);
+          return addJoint(id, 'hinge', { wall: r1(cheek), size: `knuckle ${r1(2 * R)} mm, tongue ${r1(thick)} mm`, reach: thick, snap: ax.snap, fits: [fitOf('Each side of the tongue', g), ...ax.fits] });
+        }
+      }
       // sit the pivot a little towards the fold, so the notch there stays small
       const back = Math.max(deep * 0.4, free + ringMin), O = V.add(p, V.mul(F, s2.b - back));
       let R = 0; for (const q of [-0.35, 0, 0.35]) for (const z of [-0.12, 0, 0.12]) { const e = span(P, V.add(O, V.add(V.mul(A, q * wide), V.mul(Z, z * deep))), F, 40); if (e && e.off < 1) R = Math.max(R, -e.a); }
@@ -1348,8 +1369,8 @@ export function makeEngine(wasm) {
         for (let t = 0; t < nt; t++) if (sharp[t]) { const c = [0, 1, 2].map(j => (X[3 * F[3 * t] + j] + X[3 * F[3 * t + 1] + j] + X[3 * F[3 * t + 2] + j]) / 3), n = [N[3 * t], N[3 * t + 1], N[3 * t + 2]]; O[t] = hits(solid, V.add(c, V.mul(n, 0.03)), V.mul(n, -1), 0.06).length ? 1 : 0; } }
       const gap2 = (a, b) => (X[3 * a] - X[3 * b]) ** 2 + (X[3 * a + 1] - X[3 * b + 1]) ** 2 + (X[3 * a + 2] - X[3 * b + 2]) ** 2, onSeam2 = () => { const h = new Uint8Array(X.length / 3); for (let i = 0; i < F.length; i++) { const o = O[i / 3 | 0]; if (o < 2) h[F[i]] |= o ? 1 : 2; } return h; };
       // small triangles along the seam first, or the rolled edge comes out ragged; an edge is always split for both of its faces
-      for (let pass = 0; pass < 7; pass++) {
-        const h = onSeam2(), cut = new Map(), key = (a, b) => a < b ? a * 4194304 + b : b * 4194304 + a; for (let i = 0; i < F.length; i += 3) for (let k = 0; k < 3; k++) { const a = F[i + k], b = F[i + (k + 1) % 3]; if (a < b && (h[a] === 3 || h[b] === 3) && gap2(a, b) > 0.1) { cut.set(key(a, b), X.length / 3); X.push((X[3 * a] + X[3 * b]) / 2, (X[3 * a + 1] + X[3 * b + 1]) / 2, (X[3 * a + 2] + X[3 * b + 2]) / 2); } }
+      for (let pass = 0; pass < 9; pass++) {
+        const h = onSeam2(), cut = new Map(), key = (a, b) => a < b ? a * 4194304 + b : b * 4194304 + a; for (let i = 0; i < F.length; i += 3) for (let k = 0; k < 3; k++) { const a = F[i + k], b = F[i + (k + 1) % 3]; if (a < b && (h[a] === 3 || h[b] === 3) && gap2(a, b) > 0.03) { cut.set(key(a, b), X.length / 3); X.push((X[3 * a] + X[3 * b]) / 2, (X[3 * a + 1] + X[3 * b + 1]) / 2, (X[3 * a + 2] + X[3 * b + 2]) / 2); } }
         if (!cut.size || X.length / 3 > 4e6) break; const F2 = [], O2 = [];
         for (let i = 0; i < F.length; i += 3) { const v = [F[i], F[i + 1], F[i + 2]], e = [0, 1, 2].map(k => cut.get(key(v[k], v[(k + 1) % 3]))), c = e.filter(x => x !== undefined).length, put = (...t) => { F2.push(...t); for (let k = 0; k < t.length / 3; k++) O2.push(O[i / 3]); };
           if (!c) put(...v); else if (c === 3) put(v[0], e[0], e[2], e[0], v[1], e[1], e[2], e[1], v[2], e[0], e[1], e[2]);
@@ -1365,6 +1386,9 @@ export function makeEngine(wasm) {
       // even the roll out along the seam, so small facets do not make it bumpy
       for (let turn = 0; turn < 6; turn++) { const E = D.slice(), c = new Float64Array(nv).fill(1); for (let i = 0; i < F.length; i += 3) for (let k = 0; k < 3; k++) { const a = F[i + k], b = F[i + (k + 1) % 3]; if (h[a] === 3 && h[b] === 3 && on[b] && on[a]) { c[a]++; c[b]++; for (let j = 0; j < 3; j++) { E[3 * a + j] += D[3 * b + j]; E[3 * b + j] += D[3 * a + j]; } } } for (let v = 0; v < nv; v++) if (on[v]) for (let j = 0; j < 3; j++) E[3 * v + j] /= c[v]; D = E; }
       for (let i = 0; i < 3 * nv; i++) P2[i] += D[i];
+      // the points beside the seam follow it part of the way, so the rolled edge fades out evenly instead of in little teeth
+      { const E = new Float64Array(3 * nv), c = new Float64Array(nv), skinN = new Float64Array(3 * nv); for (let i = 0; i < F.length; i += 3) { const [a, b, d] = [3 * F[i], 3 * F[i + 1], 3 * F[i + 2]], n = V.cross([X[b] - X[a], X[b + 1] - X[a + 1], X[b + 2] - X[a + 2]], [X[d] - X[a], X[d + 1] - X[a + 1], X[d + 2] - X[a + 2]]); for (let k = 0; k < 3; k++) { const v = F[i + k], u = F[i + (k + 1) % 3]; for (let j = 0; j < 3; j++) skinN[3 * v + j] += n[j]; for (const [p, q] of [[v, u], [u, v]]) if (on[p] && h[q] !== 3 && gap2(p, q) < 0.09) { c[q]++; for (let j = 0; j < 3; j++) E[3 * q + j] += D[3 * p + j]; } } }
+        for (let v = 0; v < nv; v++) if (c[v]) { const n = V.norm([skinN[3 * v], skinN[3 * v + 1], skinN[3 * v + 2]]), m = Math.min(0, V.dot([E[3 * v] / c[v], E[3 * v + 1] / c[v], E[3 * v + 2] / c[v]], n)) * 0.35; for (let j = 0; j < 3; j++) P2[3 * v + j] += n[j] * m; } }
       const used = new Int32Array(nv).fill(-1), vs = [], ts = new Uint32Array(F.length); F.forEach((v, i) => { if (used[v] < 0) { used[v] = vs.length / 3; vs.push(P2[3 * v], P2[3 * v + 1], P2[3 * v + 2]); } ts[i] = used[v]; });
       const out = tryManifold(new Float32Array(vs), ts); return out && Math.abs(out.volume() - m.volume()) < 0.03 * m.volume() + 2 ? T(out) : (out?.delete(), m);
     }
