@@ -1,4 +1,4 @@
-# JointSmith 1.10
+# JointSmith 1.11
 
 Turns one static sculpt (STL or OBJ) of a person, gorilla or four-legged animal into a posable figure. A fresh companion to ActionCraft that needs no Blender.
 
@@ -33,6 +33,8 @@ Any joint can also be switched off.
 **Hand-made joint style.** The starting joints copy a set of hand-made figure parts: a thick block with a cut-away ball for wrists, biceps, ankles and waist, a thick peg with a low ring for thighs, solid pegs on the pelvis for hips, and a slotted ball and disc for shoulders. Where a limb is too thin, a twist lock, a snap or a metal rod is used and the report says so.
 
 **Knees and elbows.** Two round cheeks with a round tongue between them, all the same size and as big as the limb allows, with each half cupped to fit the other. The joint closes to a fine line when straight and stays full and smooth when it bends. The printed pin has a flush head.
+
+**Wrists and ankles.** The cut follows the real slope of the cuff. The hand narrows into a round plug that goes up inside it, and a bare wrist is cut the same way. The sock or ankle carries on down inside the shoe to a rounded end, with the ball joint hidden in the shoe. Limbs too thin for this get a slimmer snap or a metal rod, and the report says so.
 
 **Neck.** With a collar, the neck gets a clean cut inside it. Only the head and neck turn. The collar, shirt and bare chest stay on the torso.
 

@@ -2,7 +2,7 @@
 export const TYPES = {
   collar: { name: 'Captive swivel', does: 'Turns', how: 'A flanged peg turns inside a split ring, so it cannot pull out. Glue the ring into its socket.' },
   twist: { name: 'Twist lock', does: 'Turns', how: 'A solid peg with two lugs. Put it in with the hand or foot facing backwards, then turn it to the front: the lugs lock behind a lip. Nothing bends, so it is the strongest choice for thin wrists and ankles. At a cuff, the hand is parted inside the edge of the sleeve and a solid block joins it to the peg.' },
-  plug: { name: 'Ball plug', does: 'Turns', how: 'A thick round block fits up inside the other part and takes the strain. A short stem and a cut-away ball above it pop through a tight throat, so it turns but stays in. At a cuff or a shoe the hand or leg gets its own solid block, and the sleeve stays whole.' },
+  plug: { name: 'Ball plug', does: 'Turns', how: 'A thick round block fits up inside the other part and takes the strain. A short stem and a cut-away ball above it pop through a tight throat, so it turns but stays in. The hand narrows into a round plug that goes up inside the cuff or wrist, and the ankle goes down inside the shoe with the joint hidden there.' },
   ridge: { name: 'Ridge peg', does: 'Turns', how: 'A thick solid peg with a low ring near its root. The ring clicks into a groove just inside the hole. The strongest twist for a thick limb.' },
   axle: { name: 'Solid hip pegs', does: 'Swings only', how: 'The pelvis has a thick solid peg on each side. Each thigh pushes onto its peg until a low ring clicks into a groove. Nothing loose, and nothing to glue.' },
   rodpin: { name: 'Rod swivel', does: 'Turns', how: 'A short metal rod is glued into one part and turns in the other. Best for thin limbs.' },
