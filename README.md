@@ -1,5 +1,9 @@
 # ActionCraft
 
+> **New: [ActionCraft V2](actioncraft-v2/README.md)**, one Windows app that makes a 3D sculpt from pictures, then adds the joints. It doesn't need Blender. [Download the installer](https://github.com/Arrestis/ActionCraft/releases/latest).
+>
+> The rest of this page is about the original ActionCraft.
+
 **Turn reference pictures into articulated, print-ready 5.5-inch (~140 mm) action figures for resin and filament 3D printing.**
 
 ActionCraft is a free, open-source desktop app (GPL-3.0). It is a standalone program, **not** a Blender add-on. It does use a copy of [Blender](https://www.blender.org/) that you already have, running it quietly in the background for the heavy mesh work.
