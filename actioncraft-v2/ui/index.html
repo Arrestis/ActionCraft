@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<!-- ActionCraft V2. SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en"><head><meta charset="utf-8"><title>ActionCraft V2</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-src app://joints http://127.0.0.1:*">
+<style>
+:root{color-scheme:dark;--ink:#f3f8fd;--soft:#b5cfe6;--hot:#ffe9a8;--deep:#04203f;--line:#ffffff2e;--a:.62}
+*{box-sizing:border-box;min-width:0}html,body{height:100%}[hidden]{display:none!important}
+body{margin:0;color:var(--ink);font:16px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;display:grid;grid-template-rows:48px minmax(0,1fr) auto;overflow:hidden;
+ background:linear-gradient(rgb(0 78 145/var(--a)),rgb(0 43 89/var(--a)))}
+header{display:flex;align-items:center;gap:4px;padding:0 150px 0 10px;-webkit-app-region:drag;border-bottom:1px solid var(--line)}
+header img{width:32px;height:32px}header b{font-weight:600;margin:0 18px 0 6px;white-space:nowrap}
+button{font:inherit;color:inherit;min-height:40px;padding:0 16px;border:1px solid #ffffff66;border-radius:6px;background:#ffffff14;cursor:pointer}button:hover{background:#ffffff2e}button:disabled{opacity:.45;cursor:default}
+button.go{background:var(--hot);color:var(--deep);border-color:var(--hot);font-weight:600}button.go:hover{background:#fff3cb}
+:is(button,input,summary,a):focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+header button{-webkit-app-region:no-drag;border:0;background:none;height:47px;border-radius:0;position:relative}header button[aria-selected=true]{font-weight:600;box-shadow:inset 0 -3px var(--hot)}
+header button i{position:absolute;left:12px;right:12px;bottom:6px;height:3px;background:#ffffff33;border-radius:2px;overflow:hidden}header button i::after{content:'';display:block;height:100%;width:var(--p,0);background:var(--hot)}
+#logBtn{margin-left:auto;font-size:14px;color:var(--soft)}
+main{position:relative}main>*{position:absolute;inset:0;width:100%;height:100%;border:0}
+.off{visibility:hidden}
+iframe{background:transparent;color-scheme:dark}
+#wait{display:grid;place-content:center;justify-items:center;text-align:center;gap:14px;padding:40px}#wait img{width:150px}#wait p{margin:0;max-width:46ch;color:var(--soft)}#wait h1{margin:0}
+#setup{overflow:auto;padding:30px max(32px,calc(50% - 470px)) 50px}
+h1{font-size:30px;line-height:1.1;font-weight:600;margin:0 0 8px}h2{font-size:19px;font-weight:600;margin:0 0 6px}p{margin:0 0 12px}.soft{color:var(--soft);font-size:15px}
+section{border-top:1px solid var(--line);padding:22px 0}
+ul{list-style:none;margin:0 0 14px;padding:0}li{display:grid;grid-template-columns:26px 1fr auto;gap:2px 8px;padding:9px 0;border-bottom:1px solid #ffffff1c}li small{grid-column:2;color:var(--soft);font-size:14px}li span:last-of-type{color:var(--soft);font-size:15px}
+li .bar{grid-column:2/-1;margin-top:4px}li.now{background:#ffffff12;margin-inline:-12px;padding-inline:12px;border-radius:6px}
+.bar{height:12px;border-radius:6px;background:#00142ca6;border:1px solid #ffffff40;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--hot);border-radius:6px;transition:width .3s}
+.bar.wait i{width:30%!important;animation:go 1.4s ease-in-out infinite alternate}@keyframes go{to{margin-left:70%}}@media(prefers-reduced-motion:reduce){.bar.wait i{animation:none;width:100%!important;opacity:.5}}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}#all{margin:14px 0}#all .bar{height:18px;border-radius:9px;margin-top:6px}
+label.tick{display:flex;gap:10px;align-items:flex-start;margin:0 0 14px;max-width:70ch}label.tick input{width:20px;height:20px;flex:none;margin-top:2px;accent-color:var(--hot)}
+input[type=range]{width:min(360px,100%);accent-color:var(--hot);height:32px}code{font:14px/1.4 Consolas,monospace;overflow-wrap:anywhere}
+.bad{color:#ffb9ae}a{color:inherit}button.link{min-height:0;padding:0;border:0;background:none;text-decoration:underline}
+#log{border-top:1px solid var(--line);background:#00142cb8;height:min(38vh,360px);display:grid;grid-template-rows:auto minmax(0,1fr)}#log .row{padding:8px 14px}#log h2{margin:0 auto 0 0;font-size:16px}#log button{min-height:34px;font-size:14px;padding:0 12px}
+#text{margin:0;padding:0 14px 12px;overflow:auto;font:13px/1.5 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+::-webkit-scrollbar{width:12px}::-webkit-scrollbar-thumb{background:#ffffff40;border-radius:6px;border:3px solid transparent;background-clip:content-box}
+</style></head><body>
+<header role="tablist"><img src="icon.png" alt=""><b>ActionCraft V2</b>
+<button role="tab" id="t-sculpt" aria-controls="sculpt">Sculpt<i hidden></i></button><button role="tab" id="t-joints" aria-controls="joints">Joints<i hidden></i></button><button role="tab" id="t-setup" aria-controls="setup">Setup<i hidden></i></button>
+<button id="logBtn" aria-expanded="false" aria-controls="log">Background log</button></header>
+<main>
+<div id="sculpt" class="off"><iframe id="sculptFrame" aria-label="Sculpt from pictures" allow="clipboard-write" style="width:100%;height:100%;border:0" hidden></iframe>
+ <div id="wait" style="height:100%"><img src="icon.png" alt=""><h1 id="waitTitle">Sculpt from pictures</h1><p id="waitText">Starting</p><div class="row"><button class="go" id="toSetup">Open Setup</button><button id="again" hidden>Start it again</button></div></div></div>
+<iframe id="joints" class="off" aria-label="Add joints" src="app://joints/index.html" allow="clipboard-write"></iframe>
+<div id="setup" class="off">
+ <h1>Setup</h1><p class="soft">Joints works straight away. Sculpting from pictures needs these free downloads, once.</p>
+ <p id="card" class="soft"></p>
+ <section><h2>Basic sculpting</h2><p class="soft">Rounds out the outlines in your pictures. Works on any computer.</p><ul id="basic"></ul></section>
+ <section><h2>AI sculpting</h2><p class="soft">Detailed faces, folds and hands. Needs an NVIDIA graphics card with about 6 GB of memory or more.</p><ul id="ai"></ul>
+  <label class="tick" id="agree"><input type="checkbox" id="agreed"><span>I have read and accept <button class="link" data-open="hunyuan">Tencent's Hunyuan3D licence</button>. It is separate from ActionCraft's own licence, and it does not cover the EU, the UK or South Korea.</span></label></section>
+ <div id="all" hidden><div id="allText" role="status"></div><div class="bar" id="allBar" role="progressbar" aria-label="Setup" aria-valuemin="0" aria-valuemax="100"><i></i></div></div>
+ <p id="say" role="status"></p>
+ <div class="row"><button class="go" id="installAll">Install everything</button><button id="installBasic">Install basic sculpting only</button><button id="pause" hidden>Pause</button></div>
+ <section style="margin-top:26px"><h2>Folder</h2><p class="soft">Downloads and finished models are kept here. AI sculpting needs about 25 GB.</p><p><code id="data"></code></p><div class="row"><button id="folder">Choose another folder</button><button data-open="data">Open it</button><button data-open="models">Open my models</button></div></section>
+ <section><h2>Window</h2><label for="tint">See-through</label><br><input type="range" id="tint" min="0" max="85"><p class="soft" id="glass"></p></section>
+ <section><h2>About</h2><p class="soft"><span id="version"></span>. Free software under the GNU General Public License, version 3 or later. It comes with no warranty.</p><div class="row"><button data-open="licence">Read the licence</button><button data-open="parts">Other software it uses</button><button data-open="home">Source code on GitHub</button></div></section>
+</div></main>
+<div id="log" hidden><div class="row"><h2>What is running in the background</h2><button id="copyLog">Copy</button><button data-open="log">Open the file</button><button id="hideLog">Hide</button></div><pre id="text" tabindex="0"></pre></div>
+<script>
+const $ = id => document.getElementById(id), TABS = ['sculpt', 'joints', 'setup'], GB = 1e9;
+const size = n => n >= GB ? (n / GB).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB';
+function tab(t) { for (const x of TABS) { $(x).classList.toggle('off', x !== t); $('t-' + x).setAttribute('aria-selected', x === t); } if (t === 'setup' && !busy) look(); }
+for (const t of TABS) $('t-' + t).onclick = () => tab(t);
+$('toSetup').onclick = () => tab('setup'); $('again').onclick = () => ac.ask('restart');
+document.querySelectorAll('[data-open]').forEach(b => b.onclick = e => { e.preventDefault(); ac.ask('open', b.dataset.open); });
+const tabBar = (t, f) => { const i = $('t-' + t).querySelector('i'); i.hidden = f === undefined; i.style.setProperty('--p', f === null ? '100%' : (f || 0) * 100 + '%'); i.style.opacity = f === null ? .5 : 1; };
+
+// the sculpting engine
+let base = '';
+function engine(s) {
+  const f = $('sculptFrame'); if (s.on && s.url !== base) { base = s.url; f.src = base + '/'; } if (!s.on && !/again/.test(s.why)) { base = ''; }
+  f.hidden = !(s.on || (base && /again/.test(s.why))); $('wait').hidden = !f.hidden; if (!s.on) tabBar('sculpt', undefined);
+  const need = /not installed/.test(s.why), bad = /stopped:/.test(s.why); $('waitTitle').textContent = need ? 'Sculpt from pictures' : bad ? 'The sculpting engine stopped' : 'Starting the sculpting engine';
+  $('waitText').textContent = need ? 'Make a 3D sculpt from front, side and back pictures. It needs a one-time download, which Setup does for you. Joints is ready to use now.' : bad ? s.why.replace(/^.*stopped: /, 'Reason: ') : busy ? 'Setup is installing its parts.' : 'This takes a few seconds.';
+  $('toSetup').hidden = !need && !bad; $('again').hidden = !bad;
+}
+let jointsReady = false, waiting = null; const give = q => $('joints').contentWindow.postMessage(q, 'app://joints', [q.sculpt]);
+addEventListener('message', async e => {
+  const d = e.data || {}, from = base && e.origin === base ? 'sculpt' : e.origin === 'app://joints' ? 'joints' : null; if (!from) return;
+  if ('progress' in d) { tabBar(from, d.progress); ac.ask('bar', d.progress); }
+  if (from === 'joints' && d.ready) { jointsReady = true; if (waiting) { give(waiting); waiting = null; } }
+  if (from === 'sculpt' && d.joints) { try { const b = await ac.ask('sculpt', d.joints), q = { sculpt: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), name: d.joints }; tab('joints'); jointsReady ? give(q) : waiting = q; } catch (x) { alert(x.message.replace(/^.*Error: /, '')); } }
+});
+
+// setup
+let busy = false, last = null;
+const setBar = (b, f) => { b.classList.toggle('wait', f == null); if (f == null) b.removeAttribute('aria-valuenow'); else { b.firstElementChild.style.width = f * 100 + '%'; b.setAttribute('aria-valuenow', Math.round(f * 100)); } };
+const el = (t, x) => { const e = document.createElement(t); if (x != null) e.textContent = x; return e; };
+async function look() {
+  last = await ac.ask('setup'); const c = last.card, ok = c && c.gb >= 5.5 && !c.old;
+  $('card').replaceChildren(!c ? 'No NVIDIA graphics card or driver was found, so AI sculpting will not run on this computer. ' : c.old ? `Your ${c.name} needs a newer driver (it has ${c.driver}). ` : `Your ${c.name} has ${c.gb} GB of memory${ok ? ', which is enough for AI sculpting.' : '. AI sculpting may run out of memory.'} `);
+  if (!c || c.old) { const b = el('button', 'Get the NVIDIA driver'); b.className = 'link'; b.onclick = () => ac.ask('open', 'driver'); $('card').append(b); }
+  for (const [id, ai] of [['basic', false], ['ai', true]]) $(id).replaceChildren(...last.steps.filter(s => s.ai === ai).map(s => { const l = el('li'); l.id = 's-' + s.id; l.append(el('b', s.done ? '✓' : '○'), el('span', s.name), el('span', s.done ? 'Installed' : 'About ' + size(s.size)), el('small', 'From ' + s.from)); return l; }));
+  const basic = last.steps.every(s => s.ai || s.done), all = last.steps.every(s => s.done); $('installBasic').hidden = busy || basic; $('installAll').hidden = busy || all; $('agree').hidden = all || agreed; $('installAll').disabled = !c || (!agreed && !$('agreed').checked); $('pause').hidden = !busy;
+  if (all && !$('say').textContent) $('say').textContent = 'Everything is installed.';
+}
+let agreed = false; $('agreed').onchange = look;
+async function install(ai) {
+  busy = true; $('say').textContent = ''; $('say').className = ''; $('all').hidden = false; $('allText').textContent = 'Getting ready'; setBar($('allBar'), null); tabBar('setup', null); $('installAll').hidden = $('installBasic').hidden = true; $('pause').hidden = false; $('folder').disabled = true;
+  let r; try { r = await ac.ask('install', { ai, agreed: agreed || $('agreed').checked }); } catch (x) { r = { error: x.message.replace(/^.*Error: /, '') }; }
+  busy = false; if (ai) agreed = agreed || $('agreed').checked; $('all').hidden = true; tabBar('setup', undefined); $('folder').disabled = false;
+  $('say').textContent = r?.error ? r.error === 'Paused' ? 'Paused. Press Install to carry on from here.' : r.error : 'Finished. Sculpt is ready.'; $('say').className = r?.error && r.error !== 'Paused' ? 'bad' : ''; look();
+}
+$('installAll').onclick = () => install(true); $('installBasic').onclick = () => install(false); $('pause').onclick = () => { $('pause').hidden = true; $('allText').textContent = 'Pausing'; ac.ask('pause'); };
+function progress(p) {
+  $('allText').textContent = `${Math.floor(p.all * 100)}%. ${p.text}`; setBar($('allBar'), p.all); tabBar('setup', p.all);
+  const l = $('s-' + p.step); if (!l) return; document.querySelectorAll('li.now').forEach(x => { if (x !== l) { x.classList.remove('now'); x.querySelector('.bar')?.remove(); } });
+  if (p.done) { l.classList.remove('now'); l.querySelector('.bar')?.remove(); l.children[0].textContent = '✓'; l.children[2].textContent = 'Installed'; return; }
+  let b = l.querySelector('.bar'); if (!b) { l.classList.add('now'); b = el('div'); b.className = 'bar'; b.append(el('i')); l.append(b); } setBar(b, p.at);
+}
+$('folder').onclick = async () => { const r = await ac.ask('folder'); if (r.data) $('data').textContent = r.data; if (r.error) $('say').textContent = r.error; look(); };
+
+// window and log
+const tint = v => document.documentElement.style.setProperty('--a', v / 100);
+$('tint').oninput = e => { const v = 100 - e.target.value; tint(v); ac.ask('tint', v); };
+const line = t => { const b = $('text'), end = b.scrollTop + b.clientHeight > b.scrollHeight - 30; b.append(t + '\n'); if (b.childNodes.length > 3000) b.firstChild.remove(); if (end) b.scrollTop = b.scrollHeight; };
+const showLog = on => { $('log').hidden = !on; $('logBtn').setAttribute('aria-expanded', on); if (on) $('text').scrollTop = $('text').scrollHeight; };
+$('logBtn').onclick = () => showLog($('log').hidden); $('hideLog').onclick = () => showLog(false); $('copyLog').onclick = async () => { await ac.ask('copyLog'); $('copyLog').textContent = 'Copied'; setTimeout(() => $('copyLog').textContent = 'Copy', 1500); };
+ac.on((what, x) => ({ log: line, engine, progress })[what]?.(x));
+ac.ask('state').then(s => { agreed = s.agreed; tint(s.tint); $('tint').value = 100 - s.tint; $('data').textContent = s.data; $('version').textContent = 'ActionCraft V2, version ' + s.version; $('text').textContent = s.log + '\n'; engine(s.engine);
+  $('glass').textContent = s.glass ? 'Lets your desktop show softly through the window. Windows turns this off when the window is in the background, in battery saver, or if Transparency effects are off in its settings.' : 'This version of Windows cannot blur what is behind the window, so the background stays solid blue. Windows 11 can.'; tab('sculpt'); });
+</script></body></html>

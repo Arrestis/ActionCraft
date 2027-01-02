@@ -1,0 +1,37 @@
+{
+  "name": "actioncraft-v2",
+  "productName": "ActionCraft V2",
+  "version": "2.0.0",
+  "description": "Pictures to a 3D sculpt, and a 3D sculpt to a posable action figure you can print.",
+  "homepage": "https://github.com/Arrestis/ActionCraft",
+  "author": { "name": "Arrestis", "email": "arrestis@users.noreply.github.com" },
+  "license": "GPL-3.0-or-later",
+  "private": true,
+  "main": "src/main.js",
+  "scripts": {
+    "page": "node build.mjs",
+    "start": "npm run page && electron .",
+    "dist": "npm run page && electron-builder --win --publish never"
+  },
+  "devDependencies": { "electron": "45.8.3", "electron-builder": "26.18.0", "esbuild": "0.25.10", "three": "0.187.0" },
+  "build": {
+    "appId": "io.github.arrestis.actioncraft.v2",
+    "publish": null,
+    "files": ["src/**", "ui/**", "package.json"],
+    "extraResources": [
+      { "from": "photo", "to": "photo", "filter": ["**/*", "!**/__pycache__/**"] },
+      { "from": "../LICENSE", "to": "LICENSE.txt" },
+      { "from": "THIRD-PARTY.md", "to": "THIRD-PARTY.md" }
+    ],
+    "electronLanguages": ["en", "en-US", "en-GB"],
+    "directories": { "output": "dist", "buildResources": "build" },
+    "win": { "icon": "build/icon.ico", "target": [{ "target": "nsis", "arch": ["x64"] }] },
+    "nsis": {
+      "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true,
+      "license": "build/license.txt", "installerIcon": "build/icon.ico", "uninstallerIcon": "build/icon.ico",
+      "createDesktopShortcut": true, "shortcutName": "ActionCraft V2",
+      "artifactName": "ActionCraft-V2-${version}-Windows-Setup.${ext}"
+    },
+    "linux": { "target": ["dir"], "icon": "build/icon.png" }
+  }
+}

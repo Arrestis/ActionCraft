@@ -25,9 +25,9 @@ function readObj(t) {
 function check(p) { if (p.length < 36) throw new Error('there is no 3D shape in that file'); for (const x of p) if (!Number.isFinite(x)) throw new Error('the file has broken coordinates'); return p; }
 
 /** Binary STL, moved so the part sits on the print bed around the origin. */
-export function stl({ pos, idx }, name) {
+export function stl({ pos, idx }, name, stay) {
   const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (let i = 0; i < pos.length; i++) { const k = i % 3; lo[k] = Math.min(lo[k], pos[i]); hi[k] = Math.max(hi[k], pos[i]); }
-  const c = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]], n = idx.length / 3, u = new Uint8Array(84 + 50 * n), d = new DataView(u.buffer);
+  const c = stay ? [0, 0, 0] : [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]], n = idx.length / 3, u = new Uint8Array(84 + 50 * n), d = new DataView(u.buffer);
   u.set(new TextEncoder().encode('JointSmith ' + name).slice(0, 79)); d.setUint32(80, n, true);
   for (let i = 0; i < n; i++) {
     const q = [0, 1, 2].map(j => [0, 1, 2].map(k => pos[3 * idx[3 * i + j] + k] - c[k])), a = q[1].map((x, k) => x - q[0][k]), b = q[2].map((x, k) => x - q[0][k]);

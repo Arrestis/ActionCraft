@@ -1,0 +1,83 @@
+name: ActionCraft V2
+
+# Builds the ActionCraft V2 Windows installer (actioncraft-v2), installs it on a clean computer and runs the app's self-test:
+# real downloads, a real sculpt, the hand-over to Joints, a joint build and a save. Nothing is released unless that passes.
+# To release: set the version in actioncraft-v2/package.json and RELEASE.md, then either push a tag such as actioncraft-v2.0.0,
+# or, once this file is on the main branch, open Actions > ActionCraft V2 > Run workflow and tick "Publish a release".
+# release.yml only answers to tags that start with "v", so the two never mix.
+on:
+  push:
+    branches: ["actioncraft-v2*"]
+    tags: ["actioncraft-v2*"]
+    paths: ["actioncraft-v2/**", "jointsmith/*.js", "jointsmith/*.mjs", "jointsmith/index.html", ".github/workflows/actioncraft-v2.yml"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: actioncraft-v2-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: actioncraft-v2
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      - name: The tag matches the app's version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "${GITHUB_REF_NAME}" = "actioncraft-v$(node -p "require('./package.json').version")"
+      - run: npm ci --no-audit --no-fund
+      - run: npm run page
+      - run: npx electron-builder --win --publish never
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: "false" }
+      - name: Install it and run its self-test
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force test | Out-Null
+          Start-Process -Wait (Get-Item dist/ActionCraft-V2-*-Windows-Setup.exe).FullName -ArgumentList '/S'
+          $exe = (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'ActionCraft V2.exe' | Select-Object -First 1).FullName
+          if (!$exe) { Write-Output 'The app was not installed'; exit 1 }
+          if (!(Test-Path "$env:USERPROFILE\Desktop\ActionCraft V2.lnk")) { Write-Output 'No desktop shortcut' }
+          $env:ACTIONCRAFT_SELFTEST = "$PWD\test\windows.txt"; $env:ACTIONCRAFT_TEST_WEB = '1'; $env:ACTIONCRAFT_TEST_AI = '1'
+          Start-Process -Wait $exe
+          Get-Content $env:ACTIONCRAFT_SELFTEST
+          if (Test-Path test/windows.txt-screen.jpg) { Write-Output ('SCREEN ' + [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\test\windows.txt-screen.jpg"))) }
+          if ((Get-Content $env:ACTIONCRAFT_SELFTEST -TotalCount 1) -ne 'PASS') { Get-Content "$env:ACTIONCRAFT_SELFTEST.log" -Tail 60; exit 1 }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: test-v2, path: "actioncraft-v2/test/*", retention-days: 7, if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v6
+        with: { name: app-v2, path: "actioncraft-v2/dist/ActionCraft-V2-*.exe", retention-days: 7, compression-level: 0, if-no-files-found: error }
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/') || inputs.publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with: { name: app-v2, path: files }
+      - name: Publish
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cp LICENSE files/LICENSE.txt
+          cd files && sha256sum *.exe > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
+          version=$(jq -r .version actioncraft-v2/package.json)
+          gh release create "actioncraft-v$version" files/* --target "$GITHUB_SHA" --latest --title "ActionCraft V2 ($version)" --notes-file actioncraft-v2/RELEASE.md

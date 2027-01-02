@@ -1,0 +1,18 @@
+/* TARDIS blue glass over JointSmith's own styles. */
+:root[data-theme=dark]{color-scheme:dark;--bg:#08305a;--ink:#f3f8fd;--soft:#b5cfe6;--line:#ffffff3d;--mat:#ffe9a8;--act:#ffe9a8;--on:#04203f;--tint:#ffffff14;--bad:#ffb9ae}
+:root[data-theme=dark] body{background:transparent;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+:root[data-theme=dark] h1{font-size:26px;font-stretch:normal;font-weight:600}
+:root[data-theme=dark] #stage{background:none}
+:root[data-theme=dark] #panel{background:#00142c52;border-left:1px solid #ffffff24}
+:root[data-theme=dark] #panel button:not(.go,[aria-pressed=true],.jr){background:#ffffff14;border-color:#ffffff66}
+:root[data-theme=dark] #views button{background:#06294dcc;color:#f3f8fd;border-color:#ffffff66}
+:root[data-theme=dark] #views button[aria-pressed=true]{background:#f3f8fd;color:#04203f}
+:root[data-theme=dark] :is(select,input[type=number]){background:#00142c8c;border-color:#ffffff4d}
+:root[data-theme=dark] option{background:#08305a;color:#fff}
+:root[data-theme=dark] #busy{background:#06294df0}
+:root[data-theme=dark] .pbar i{background:#ffe9a8}
+:root[data-theme=dark] .dot::before{border-color:#04203f}
+:root[data-theme=dark] .dot span{background:#06294d}
+:root[data-theme=dark] :focus-visible{outline-color:#ffe9a8}
+:root[data-theme=dark] .types button[aria-pressed=true]{background:#ffffff24!important}
+::-webkit-scrollbar{width:12px}::-webkit-scrollbar-thumb{background:#ffffff40;border-radius:6px;border:3px solid transparent;background-clip:content-box}

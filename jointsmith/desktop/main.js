@@ -49,6 +49,6 @@ async function selfTest() {
     await run(`new Promise(r => setTimeout(r, 800))`); fs.writeFileSync(testFile + '.png', (await win.webContents.capturePage()).toPNG());
     const saved = new Promise(r => session.defaultSession.on('will-download', (e, item) => item.once('done', (e, state) => r(state)))); await run(`document.getElementById('save').click()`);
     const state = await saved, size = fs.statSync(testFile + '.zip').size; lines.push(`save ${state}, ${size} bytes`);
-    end(state === 'completed' && size > 1e6 && lines[1].startsWith('22 points') && !lines.some(l => l.startsWith('page error')));
+    end(state === 'completed' && size > 1e6 && lines[1].startsWith('20 points') && !lines.some(l => l.startsWith('page error')));
   } catch (e) { lines.push(String(e.stack || e)); end(false); }
 }
