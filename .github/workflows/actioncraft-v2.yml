@@ -2,7 +2,8 @@ name: ActionCraft V2
 
 # Builds the ActionCraft V2 Windows installer (actioncraft-v2), installs it on a clean computer and runs the app's self-test:
 # real downloads, a real sculpt, the hand-over to Joints, a joint build and a save. Nothing is released unless that passes.
-# To release: set the version in actioncraft-v2/package.json and RELEASE.md, then push a tag such as actioncraft-v2.0.0.
+# To release: set the version in actioncraft-v2/package.json and RELEASE.md, then either push a tag such as actioncraft-v2.0.0,
+# or, once this file is on the main branch, open Actions > ActionCraft V2 > Run workflow and tick "Publish a release".
 # release.yml only answers to tags that start with "v", so the two never mix.
 on:
   push:
@@ -10,6 +11,11 @@ on:
     tags: ["actioncraft-v2*"]
     paths: ["actioncraft-v2/**", "jointsmith/*.js", "jointsmith/*.mjs", "jointsmith/index.html", ".github/workflows/actioncraft-v2.yml"]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -59,7 +65,7 @@ jobs:
 
   release:
     name: Release
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || inputs.publish
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -74,4 +80,4 @@ jobs:
           cp LICENSE files/LICENSE.txt
           cd files && sha256sum *.exe > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
           version=$(jq -r .version actioncraft-v2/package.json)
-          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --latest --title "ActionCraft V2 ($version)" --notes-file actioncraft-v2/RELEASE.md
+          gh release create "actioncraft-v$version" files/* --target "$GITHUB_SHA" --latest --title "ActionCraft V2 ($version)" --notes-file actioncraft-v2/RELEASE.md
