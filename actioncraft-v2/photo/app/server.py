@@ -233,8 +233,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/cutout":
                 img, how = shape.cutout(decode(req["image"]), req.get("mode", "auto"),
                                         number(req.get("tol"), 2, 120, 24))
-                return self.send({"how": how, "image": png(img)})
+                pair = shape.two_hands(img) if "hand" in str(req.get("box", "")) else None
+                return self.send({"how": how, "image": png(img), **({"pair": [png(i) for i in pair]} if pair else {})})
             if self.path == "/api/split":
+                if "hand" in str(req.get("part", "")):
+                    pair = shape.two_hands(shape.cutout(decode(req["image"]))[0])
+                    if pair:
+                        return self.send({"pair": [png(i) for i in pair]})
                 return self.send({"images": [png(i) for i in shape.split_sheet(decode(req["image"]), int(number(req.get("want"), 2, 6, 4)), req.get("part") == "head")]})
             if self.path == "/api/helper/save":
                 return self.send(helper.save(req))

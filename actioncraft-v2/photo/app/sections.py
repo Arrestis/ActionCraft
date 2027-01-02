@@ -443,31 +443,117 @@ def side_mask(views, name, masks, got, a, r0, r1):
     return lab == 1 + np.argmax(np.bincount(lab.ravel())[1:]) if k else got & a
 
 
+def lean(a, b, c):
+    """Turn a (sideways), then b (forwards) and c (twist), in radians."""
+    def r(t, i, j):
+        m = np.eye(3)
+        m[i, i] = m[j, j] = np.cos(t)
+        m[i, j], m[j, i] = -np.sin(t), np.sin(t)
+        return m
+    return r(b, 1, 2) @ r(a, 0, 2) @ r(c, 0, 1)
+
+
+def put(vol, pose, axes):
+    """A section on a grid of x, y and z in mm. pose = mm per voxel, turn, its middle voxel, where that goes."""
+    s, R, c, t = pose
+    out = np.empty([len(a) for a in axes], np.float32)
+    for k in range(len(axes[2])):                       # layer by layer, to keep memory use small
+        g = np.stack(np.meshgrid(axes[0], axes[1], axes[2][k:k + 1], indexing="ij"), -1) - t
+        q = (g @ R) / s + c                             # a turn's inverse is its transpose
+        out[:, :, k] = ndi.map_coordinates(vol, np.moveaxis(q, -1, 0), order=1, mode="constant", cval=-4)[:, :, 0]
+    return out
+
+
+def overlap(a, b):
+    return float((a & b).sum() / max((a | b).sum(), 1))
+
+
+def stand(vol, arm, axes, front, wrist):
+    """Fit a hand sculpt to an arm. A close-up hand hangs straight down, and the arm it belongs to leans,
+    so it has to turn as well as move: from the front it follows the picture, and its sleeve follows the
+    body's arm. Returns the pose, the match from the front, and a score for choosing between tries."""
+    inside = vol > 0
+    if inside.sum() < 1000:
+        raise ValueError("empty")
+    X, Y, Z = axes
+    box = [np.nonzero(inside.any(tuple(a for a in range(3) if a != k)))[0][[0, -1]] for k in range(3)]
+    mid, size = np.array([b.mean() for b in box]), np.array([b[1] - b[0] for b in box])
+    small = ndi.zoom(vol, .5, order=1, grid_mode=False)
+    half = (np.array(vol.shape) - 1) / (np.array(small.shape) - 1)
+    up = Z > wrist
+    tip = Z[front.any(0)].min()
+    ya = Y[arm[:, :, up].any((0, 2))].mean()
+    gx, gy, gz = np.meshgrid(X, Y, Z, indexing="ij")
+    # the front picture cannot show how far the hand leans forwards, so expect most of the arm's own lean
+    rows = np.nonzero(up & arm.any((0, 1)))[0]
+    mids = [Y[arm[:, :, k].any(0)].mean() for k in rows]
+    ahead = -.6 * np.arctan(np.polyfit(Z[rows], mids, 1)[0]) if len(rows) > 3 else 0
+    grid = np.stack([gx, gy, gz], -1).reshape(-1, 3)
+
+    def placed(p):
+        R = lean(*p[1:4])
+        q = ((grid - p[4:7]) @ R) / p[0] + mid
+        got = ndi.map_coordinates(small, (q / half).T, order=1, mode="constant", cval=-4).reshape(gx.shape) > 0
+        end = (R @ np.array([0, 0, size[2] / 2 * p[0]]))[2] + p[6] - .04 * size[2] * p[0]
+        return got, Z < end
+
+    def cost(p, s0):
+        q = np.array([p[0] / s0 - 1, *p[1:4]])
+        over = np.maximum(np.abs(q) - [.45, .6, .7, .35], 0).sum()
+        if over > 0:
+            return 2 + over
+        got, k = placed(p)
+        if (k & up).sum() < 3:
+            return 2
+        return (-1.5 * overlap(got.any(1)[:, k], front[:, k]) - .5 * overlap(got[:, :, k & up], arm[:, :, k & up])
+                + .05 * q[1] ** 2 + .4 * (q[2] - ahead) ** 2 + .25 * q[3] ** 2)
+    best = None
+    for share in (1.1, 1.4, 1.75):                      # how much of the sculpt may be sleeve
+        s0 = share * (wrist - tip) / size[2]
+        zc = tip + size[2] * s0 / 2
+        row = front[:, np.abs(Z - zc).argmin()]
+        start = np.array([s0, 0, ahead, 0, X[row].mean() if row.any() else X.mean(), ya, zc])
+        corners = np.tile(start, (8, 1))
+        corners[np.arange(1, 8), np.arange(7)] += (.1 * s0, .15, .25, .15, 1, 1.5, 1)
+        r = optimize.minimize(cost, start, args=(s0,), method="Nelder-Mead",
+                              options=dict(initial_simplex=corners, maxiter=380, xatol=1e-3, fatol=1e-4))
+        best = r if best is None or r.fun < best.fun else best
+    if best.fun >= 1:
+        raise ValueError("it would not line up")
+    got, k = placed(best.x)
+    fit = overlap(got.any(1)[:, k], front[:, k])
+    # from the front, a swollen thumb or palm is hidden, so a hand much deeper than it is wide counts against it
+    score = fit - .25 * max(0, size[1] / size[0] - .8)
+    return (best.x[0], lean(*best.x[1:4]), mid, best.x[4:7]), fit, score
+
+
 def add_hand(canvas, views, side, lo, wrist, sculpt, say, close=None):
     """Re-sculpt one hand on its own and put it on the arm. Returns a note for the report."""
     H = canvas.H
     top = min(wrist + .03, 1)
     low = max(lo - .012, 0)
-    z = canvas.axis(2)
-    zi = np.nonzero((z > low * H) & (z < top * H))[0]
-    block = canvas.f[zi[0]:zi[-1] + 1]
-    lab, n = ndi.label(block > 0)
+    z, x, y = canvas.axis(2), canvas.axis(0), canvas.axis(1)
     s = 1 if side == "left" else -1                     # the figure's left hand is on +x
-    x = canvas.axis(0)
-    best, far = 0, -1e9
-    size = np.bincount(lab.ravel())
-    for i, sl in enumerate(ndi.find_objects(lab), 1):
-        if sl is None or size[i] * canvas.v**3 < 1e-5 * H**3:
-            continue
-        m = s * x[(sl[2].start + sl[2].stop - 1) // 2]
-        if m > far:
-            best, far = i, m
-    if not best:
-        return f"{side} hand: not found, kept from the body"
-    hand = lab == best
-    sl = ndi.find_objects(hand.astype(int))[0]
-    wide = (sl[2].stop - sl[2].start) * canvas.v
-    if wide > .17 * H:
+    for reach_up in (.12, .08, .05, .03):               # take in as much forearm as is clear of the body
+        high = min(wrist + reach_up, 1)
+        zi = np.nonzero((z > low * H) & (z < high * H))[0]
+        block = canvas.f[zi[0]:zi[-1] + 1]
+        lab, _ = ndi.label(block > 0)
+        size, best, far = np.bincount(lab.ravel()), 0, -1e9
+        for i, sl in enumerate(ndi.find_objects(lab), 1):
+            if sl is None or size[i] * canvas.v**3 < 1e-5 * H**3:
+                continue
+            m = s * x[(sl[2].start + sl[2].stop - 1) // 2]
+            if m > far:
+                best, far = i, m
+        if not best:
+            return f"{side} hand: not found, kept from the body"
+        sl = ndi.find_objects(lab)[best - 1]
+        hand = lab == best
+        del lab
+        if (sl[2].stop - sl[2].start) * canvas.v <= (.17 + max(0, reach_up - .03) * .5) * H:
+            break
+    else:
         return f"{side} hand: joined to the body, kept from the body"
     # pictures of this hand only: front and back by connection, its own side by the sculpt's shadow
     masks, pics = {}, {}
@@ -484,37 +570,93 @@ def add_hand(canvas, views, side, lo, wrist, sculpt, say, close=None):
         else:
             shadow = hand.any(2)                        # (z, y)
             r, c = np.mgrid[r0:r1, 0:w]
-            y = ((c + .5) - w / 2) * H / h * (-1 if name == "right" else 1)
-            up = (h - (r + .5)) * H / h
-            got = ndi.map_coordinates(shadow.astype(np.float32), [(up - z[zi[0]]) / canvas.v, (y - canvas.lo[1]) / canvas.v], order=1) > .4
+            across = ((c + .5) - w / 2) * H / h * (-1 if name == "right" else 1)
+            above = (h - (r + .5)) * H / h
+            got = ndi.map_coordinates(shadow.astype(np.float32), [(above - z[zi[0]]) / canvas.v, (across - canvas.lo[1]) / canvas.v], order=1) > .4
             m[r0:r1] = side_mask(views, name, masks, got, a[r0:r1], r0, r1)
         masks[name] = m
         pics[name] = views[name]
     crop = Crop(pics, low, top, H, masks)
     title = f"{side.capitalize()} hand"
-    vol, sc, t, score = sculpt(title, crop, low, top, hand_close(close, low, wrist, top) if close else None)
-    score = match(vol, sc, t, crop, ("front", "back"))   # the clear outlines are the fair test
-    now = match(hand.transpose(2, 1, 0).astype(np.float32), np.full(3, canvas.v), [canvas.lo[0], canvas.lo[1], z[zi[0]]], crop, ("front", "back"))
-    print(f"  {side} hand on the body matches {now:.1%}", flush=True)
-    if score < .7 or score < now - .06:
-        return f"{side} hand: the close-up did not fit ({score:.0%}), kept from the body"
-    grow = ndi.binary_dilation(hand, iterations=3)
-    rest = np.where(grow, -1, block)
-    pad = int(3 / canvas.v)
-    box = [max(0, sl[2].start - pad), min(len(x), sl[2].stop + pad), max(0, sl[1].start - pad), min(canvas.n[1], sl[1].stop + pad)]
-    new = canvas.sample(vol, sc, t, as_distance(vol, sc), zi, box)
-    b = .007 * H
-    w = np.clip(((wrist * H + b) - z[zi]) / (2 * b), 0, 1)
-    w = (w * w * (3 - 2 * w)).astype(np.float32)[:, None, None]
+    # everything the fit needs, on a coarse grid round the arm
+    pad, step = int(.04 * H / canvas.v), max(1, round(.0025 * H / canvas.v))
+    box = [max(0, sl[2].start - pad), min(len(x), sl[2].stop + pad), max(0, sl[1].start - pad), min(len(y), sl[1].stop + pad)]
+    axes = x[box[0]:box[1]:step], y[box[2]:box[3]:step], z[zi][::step]
+    arm = hand[::step, box[2]:box[3]:step, box[0]:box[1]:step].transpose(2, 1, 0)
+    a = alpha(views["front"])
+    h, w = a.shape
+    r0, r1 = int((1 - high) * h), int(np.ceil((1 - low) * h))
+    m = np.zeros_like(a)
+    m[r0:r1] = component(a[r0:r1], s)
+    X, Z = np.meshgrid(axes[0], axes[2], indexing="ij")
+    front = ndi.map_coordinates(m.astype(np.float32), [h - Z * h / H - .5, w / 2 + X * h / H - .5], order=1) > .5
+    now = overlap(arm.any(1), front)
+    vol, pose, fit, _ = sculpt(title, crop, low, top, hand_close(close, low, wrist, top) if close else None,
+                               place=lambda v: stand(v, arm, axes, front, wrist * H))
+    print(f"  {side} hand fits the front picture {fit:.1%}, the one on the body {now:.1%}", flush=True)
+    if fit < min(.7, now):
+        return f"{side} hand: the close-up did not fit ({fit:.0%}), kept from the body"
+    new = put(vol, pose, (x[box[0]:box[1]], y[box[2]:box[3]], z[zi])).transpose(2, 1, 0)
+    new = np.clip(new / as_distance(vol, np.full(3, pose[0])), -1, 1)
     sub = (slice(None), slice(box[2], box[3]), slice(box[0], box[1]))
-    old = np.where(grow, block, -1)[sub]
-    for k in np.nonzero((w[:, 0, 0] > 0) & (w[:, 0, 0] < 1))[0]:
+    grow, block = ndi.binary_dilation(hand[sub], iterations=3), block[sub]
+    old = np.where(grow, block, -1)
+    # join where the two sleeves are most alike, above the cuff if there is one, never through the hand
+    b = .007 * H
+    end = (pose[1] @ np.array([0, 0, (np.nonzero((vol > 0).any((0, 1)))[0][-1] - pose[2][2]) * pose[0]]) + pose[3])[2] - .005 * H
+    can = [k for k in range(0, len(zi)) if wrist * H <= z[zi[k]] <= min(end, high * H) - 1.2 * b]
+    if not can:
+        return f"{side} hand: no sleeve to join on to, kept from the body"
+
+    def unlike(k):
+        p, q = old[k] > 0, new[k] > 0
+        return 1 - overlap(p, q) + 8 * (min(end, high * H) - z[zi[k]]) / H      # the higher up the sleeve, the better
+    gap = ndi.gaussian_filter1d([unlike(k) for k in can], max(1, .5 * b / canvas.v), mode="nearest")
+    join = z[zi[can[int(np.argmin(gap))]]]
+    # bring the hand's sleeve to the arm's place, width and depth there, easing back to its own shape at the palm
+    k = int(np.abs(z[zi] - join).argmin())
+
+    def section(m):
+        q = np.argwhere(m)
+        return q.mean(0), q.std(0) + .5
+    (at, wide), (was, had) = section(old[k] > 0), section(new[k] > 0)
+    want, off = np.clip(wide / had, .7, 1.7), np.clip(at - was, -.02 * H / canvas.v, .02 * H / canvas.v)
+    for i in range(len(zi)):
+        e = np.clip((z[zi[i]] - (join - .05 * H)) / (.042 * H), 0, 1)
+        e = e * e * (3 - 2 * e)
+        f, m = 1 + (want - 1) * e, new[i] > 0
+        here = section(m)[0] if m.any() else was
+        if e > 0:
+            new[i] = ndi.affine_transform(new[i], 1 / f, here - (here + off) / f, order=1, mode="nearest")
+        else:
+            new[i] = ndi.shift(new[i], off, order=1, mode="nearest")
+    # the rough hand may have left its own cuff above the join: run the sleeve smoothly past it
+    area = ndi.gaussian_filter1d((old > 0).sum((1, 2)).astype(float), max(1, .002 * H / canvas.v))
+    d = max(1, round(.008 * H / canvas.v))
+    near = [i for i in range(k, min(k + round(.04 * H / canvas.v), len(zi) - 2 * d)) if area[i + d] > 0]
+    step_up = max(near, key=lambda i: area[i] / area[i + d], default=None)
+    if step_up is not None and area[step_up] > 1.04 * area[step_up + d]:
+        last = min(step_up + 2 * d, len(zi) - 1)
+        (p, _), (q, _) = section(new[k] > 0), section(old[last] > 0)
+        for i in range(k - round(b / canvas.v) - 1, last):
+            e = np.clip((i - k) / (last - k), 0, 1)
+            e = e * e * (3 - 2 * e)
+            at = p + (q - p) * np.clip((i - k) / (last - k), 0, 1)
+            first = new[i] if i < k else ndi.shift(new[k], at - p, order=1, mode="nearest")
+            old[i] = first if e == 0 else reach(first, canvas.v) * (1 - e) + reach(ndi.shift(old[last], at - q, order=1, mode="nearest"), canvas.v) * e
+        sleeve = range(k, last)
+    else:
+        sleeve = range(0)
+    t = np.clip(((join + b) - z[zi]) / (2 * b), 0, 1)
+    t = (t * t * (3 - 2 * t)).astype(np.float32)[:, None, None]
+    for k in np.nonzero((t[:, 0, 0] > 0) & (t[:, 0, 0] < 1))[0]:
         old[k], new[k] = reach(old[k], canvas.v), reach(new[k], canvas.v)
-    mixed = np.maximum(rest[sub], old * (1 - w) + new * w)
-    block = block.copy()
-    block[sub] = np.where(w > 0, mixed, block[sub])
-    canvas.f[zi[0]:zi[-1] + 1] = block
-    return f"{side} hand: sculpted from {'your close-ups' if close else 'the full-length pictures'} ({score:.0%} match)"
+    rest = np.where(grow, -1, block)
+    mixed = np.maximum(rest, old * (1 - t) + new * t)
+    for i in sleeve:
+        mixed[i], t[i] = np.maximum(rest[i], mixed[i]), 1
+    canvas.f[zi[0]:zi[-1] + 1][sub] = np.where(t > 0, mixed, block)
+    return f"{side} hand: sculpted from {'your close-ups' if close else 'the full-length pictures'} ({fit:.0%} match)"
 
 
 def build(views, H, volume, folder, tries=2, seed=1234, hands=True, say=lambda s: None, close=None, judge=None, pick=None, show=None, head_tries=None):
@@ -524,7 +666,7 @@ def build(views, H, volume, folder, tries=2, seed=1234, hands=True, say=lambda s
     total = len(parts) + (2 if hands and len(parts) == 4 and parts[0][0] == "Head" else 0)
     done = [0]
 
-    def sculpt(name, crop, lo, hi, pictures=None):
+    def sculpt(name, crop, lo, hi, pictures=None, place=None):
         done[0] += 1
         runs, chosen = [], (pick or {}).get(name)
         pictures = pictures or crop.images
@@ -542,11 +684,15 @@ def build(views, H, volume, folder, tries=2, seed=1234, hands=True, say=lambda s
                 np.savez_compressed(keep, v=np.clip(vol, -4, 4).astype(np.float16))
             say("lining it up with your pictures")
             try:
-                s, t = align(vol, crop, H, lo, hi)
-            except ValueError:
+                if place:
+                    s, t, score = place(vol)            # a hand: its pose, its match, and how good it is
+                else:
+                    s, t = align(vol, crop, H, lo, hi)
+                    score = match(vol, s, t, crop)
+            except ValueError as e:
+                print(f"  {name}, try {k + 1}: not used ({e})", flush=True)
                 continue
-            score = match(vol, s, t, crop)
-            print(f"  {name}, try {k + 1}: {score:.1%} match, scale {np.round(s / s.mean(), 3)}", flush=True)
+            print(f"  {name}, try {k + 1}: {score:.1%} match", flush=True)
             runs.append((vol, s, t, score, seed + k))
         if not runs:
             say("", True)

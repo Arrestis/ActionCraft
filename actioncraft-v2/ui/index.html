@@ -16,7 +16,7 @@ header button{-webkit-app-region:no-drag;border:0;background:none;height:47px;bo
 header button i{position:absolute;left:12px;right:12px;bottom:6px;height:3px;background:#ffffff33;border-radius:2px;overflow:hidden}header button i::after{content:'';display:block;height:100%;width:var(--p,0);background:var(--hot)}
 #logBtn{margin-left:auto;font-size:14px;color:var(--soft)}
 main{position:relative}main>*{position:absolute;inset:0;width:100%;height:100%;border:0}
-.off{visibility:hidden}
+.off{visibility:hidden}main>#offer{inset:64px auto auto 12px;width:auto;height:auto;max-width:calc(100% - 24px);z-index:3;display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 14px;background:#06294df5;border:1px solid #ffffff66;border-radius:8px}
 iframe{background:transparent;color-scheme:dark}
 #wait{display:grid;place-content:center;justify-items:center;text-align:center;gap:14px;padding:40px}#wait img{width:150px}#wait p{margin:0;max-width:46ch;color:var(--soft)}#wait h1{margin:0}
 #setup{overflow:auto;padding:30px max(32px,calc(50% - 470px)) 50px}
@@ -40,6 +40,7 @@ input[type=range]{width:min(360px,100%);accent-color:var(--hot);height:32px}code
 <main>
 <div id="sculpt" class="off"><iframe id="sculptFrame" aria-label="Sculpt from pictures" allow="clipboard-write" style="width:100%;height:100%;border:0" hidden></iframe>
  <div id="wait" style="height:100%"><img src="icon.png" alt=""><h1 id="waitTitle">Sculpt from pictures</h1><p id="waitText">Starting</p><div class="row"><button class="go" id="toSetup">Open Setup</button><button id="again" hidden>Start it again</button></div></div></div>
+<div id="offer" role="status" hidden><span id="offerText"></span><button class="go" id="offerGo"></button><button id="offerNo">Not now</button></div>
 <iframe id="joints" class="off" aria-label="Add joints" src="app://joints/index.html" allow="clipboard-write"></iframe>
 <div id="setup" class="off">
  <h1>Setup</h1><p class="soft">Joints works straight away. Sculpting from pictures needs these free downloads, once.</p>
@@ -58,8 +59,9 @@ input[type=range]{width:min(360px,100%);accent-color:var(--hot);height:32px}code
 <script>
 const $ = id => document.getElementById(id), TABS = ['sculpt', 'joints', 'setup'], GB = 1e9;
 const size = n => n >= GB ? (n / GB).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB';
-function tab(t) { for (const x of TABS) { $(x).classList.toggle('off', x !== t); $('t-' + x).setAttribute('aria-selected', x === t); } if (t === 'setup' && !busy) look(); }
-for (const t of TABS) $('t-' + t).onclick = () => tab(t);
+function tab(t) { for (const x of TABS) { $(x).classList.toggle('off', x !== t); $('t-' + x).setAttribute('aria-selected', x === t); } if (t !== 'joints') $('offer').hidden = true; if (t === 'setup' && !busy) look(); }
+for (const t of TABS) $('t-' + t).onclick = () => { tab(t); if (t === 'joints') bring(); };
+$('offerNo').onclick = () => { given = shown; $('offer').hidden = true; };
 $('toSetup').onclick = () => tab('setup'); $('again').onclick = () => ac.ask('restart');
 document.querySelectorAll('[data-open]').forEach(b => b.onclick = e => { e.preventDefault(); ac.ask('open', b.dataset.open); });
 const tabBar = (t, f) => { const i = $('t-' + t).querySelector('i'); i.hidden = f === undefined; i.style.setProperty('--p', f === null ? '100%' : (f || 0) * 100 + '%'); i.style.opacity = f === null ? .5 : 1; };
@@ -78,8 +80,25 @@ addEventListener('message', async e => {
   const d = e.data || {}, from = base && e.origin === base ? 'sculpt' : e.origin === 'app://joints' ? 'joints' : null; if (!from) return;
   if ('progress' in d) { tabBar(from, d.progress); ac.ask('bar', d.progress); }
   if (from === 'joints' && d.ready) { jointsReady = true; if (waiting) { give(waiting); waiting = null; } }
-  if (from === 'sculpt' && d.joints) { try { const b = await ac.ask('sculpt', d.joints), q = { sculpt: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), name: d.joints }; tab('joints'); jointsReady ? give(q) : waiting = q; } catch (x) { alert(x.message.replace(/^.*Error: /, '')); } }
+  if (from === 'sculpt' && (d.model || d.newest)) { shown = String(d.model || d.newest); fresh = !!d.model; if (!$('joints').classList.contains('off')) bring(); }
+  if (from === 'sculpt' && d.joints) { tab('joints'); hand(String(d.joints)); }
+  if (from === 'joints' && d.opened) { if (d.from !== 'sent') given = ''; if (d.from === 'sent' && d.opened === shown) $('offer').hidden = true; }
+  if (from === 'joints' && d.figure) answer?.(d);
 });
+// Add joints opens with the sculpt showing in Sculpt. It never replaces a figure of yours, or joints already made, without asking.
+let shown = '', fresh = false, given = '', answer = null;
+async function hand(name) {
+  $('offer').hidden = true; given = name;
+  try { const b = await ac.ask('sculpt', name), q = { sculpt: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), name }; jointsReady ? give(q) : waiting = q; }
+  catch (x) { given = ''; offer('That sculpt could not be opened. ' + x.message.replace(/^.*Error: /, ''), name, 'Try again'); }
+}
+function offer(text, name, go) { $('offerText').textContent = text; $('offerGo').textContent = go; $('offerGo').onclick = () => hand(name); $('offer').hidden = false; }
+async function bring() {
+  if (!shown || shown === given) { $('offer').hidden = true; return; } const name = shown;
+  const now = jointsReady ? await new Promise(yes => { answer = yes; $('joints').contentWindow.postMessage({ ask: 'figure' }, 'app://joints'); setTimeout(() => yes({ figure: 'yours' }), 3000); }) : { figure: 'sample' };
+  if (name !== shown || name === given) return; if (fresh && now.figure !== 'yours' && !now.built) return hand(name);
+  offer(fresh ? `Sculpt is showing ${name}.` : `Your newest sculpt is ${name}.`, name, 'Add joints to it');
+}
 
 // setup
 let busy = false, last = null;
