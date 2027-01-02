@@ -16,7 +16,7 @@ module.exports = async function selfTest({ app, win, engine, setup, testFile, se
     // the real installer, through its own button
     await run(`window.seen = []; ac.on((w, p) => w === 'progress' && seen.push(p)); document.getElementById('installBasic').click()`); await new Promise(r => setTimeout(r, 6000)); await shot('installing');
     await wait('the basic install', () => run(`!busy`), 1200); note('setup says: ' + await run(`document.getElementById('say').textContent`));
-    const seen = await run(`seen.map(p => [p.step, p.at, p.all])`); must(seen.length > 20 && seen.some(p => p[1] > .05 && p[1] < .95), `progress bar moved (${seen.length} updates)`); must(seen.every((p, i) => !i || p[0] !== seen[i - 1][0] || p[2] >= seen[i - 1][2] - .25), 'overall progress does not jump about');
+    const seen = await run(`seen.map(p => [p.step, p.at, p.all])`); must(seen.length > 20 && seen.some(p => p[1] > .05 && p[1] < .95), `progress bar moved (${seen.length} updates)`); must(seen.every((p, i) => !i || p[2] >= seen[i - 1][2] - 1e-9), 'overall progress never goes back');
     must((await setup.status()).steps.every(s => s.ai || s.done), 'every basic part is installed'); await shot('installed');
     if (process.env.ACTIONCRAFT_TEST_WEB) for (const [n, v] of [['torch', '2.7.1'], ['torchvision', '0.22.1']]) { const w = await setup.wheel(n, v), r = await session.fromPartition('downloads').fetch(w.url, { headers: { Range: 'bytes=0-99' } }); must(r.status === 206 && w.sha256.length === 64, `${w.file} is there and can be resumed, ${r.headers.get('content-range')}`); }
     await wait('the engine', () => engine.state().on); await wait('the sculpt page', () => frame(engine.state().url)?.executeJavaScript(`!!document.getElementById('go')`));
@@ -32,6 +32,10 @@ module.exports = async function selfTest({ app, win, engine, setup, testFile, se
     await new Promise(r => setTimeout(r, 4000)); await shot('building'); await wait('the joints', () => J(`!document.getElementById('s4').hidden && document.getElementById('busy').hidden`), 900);
     note('joints built: ' + await J(`document.getElementById('sum').textContent`)); note('progress steps in that build: ' + await J(`bars.length`)); await shot('joints');
     const saved = new Promise(r => session.defaultSession.on('will-download', (e, item) => item.once('done', (e, s) => r(s)))); await J(`document.getElementById('save').click()`); const how = await saved, size = fs.statSync(testFile + '.zip').size; must(how === 'completed' && size > 1e6, `parts saved, ${size} bytes`);
+    if (process.platform === 'win32') { // what is really on the screen, glass included, small enough to go in the build log
+      await run(`document.getElementById('t-sculpt').click()`); await new Promise(r => setTimeout(r, 1500));
+      try { execFileSync('powershell.exe', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save($env:AC_SHOT, [System.Drawing.Imaging.ImageFormat]::Jpeg)`], { windowsHide: true, env: { ...process.env, AC_SHOT: testFile + '-screen.jpg' } }); } catch (e) { note('no screen capture: ' + e.message.slice(0, 200)); }
+    }
     if (process.env.ACTIONCRAFT_TEST_AI) { // everything the AI needs, downloaded and loaded. The runner has no graphics card, so it stops short of a sculpt
       await engine.stop(); let n = 0, step = ''; await setup.install({ ai: true, signal: new AbortController().signal, tell: p => { n++; if (p.step !== step || p.done) { step = p.step; note(`${Math.round(p.all * 100)}% ${p.text}`); } } });
       must((await setup.status()).steps.every(s => s.done), `every AI part is installed (${n} progress updates)`); await engine.start(path.join(process.resourcesPath, 'photo'), settings.data);

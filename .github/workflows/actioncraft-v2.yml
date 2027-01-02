@@ -49,6 +49,7 @@ jobs:
           $env:ACTIONCRAFT_SELFTEST = "$PWD\test\windows.txt"; $env:ACTIONCRAFT_TEST_WEB = '1'; $env:ACTIONCRAFT_TEST_AI = '1'
           Start-Process -Wait $exe
           Get-Content $env:ACTIONCRAFT_SELFTEST
+          if (Test-Path test/windows.txt-screen.jpg) { Write-Output ('SCREEN ' + [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\test\windows.txt-screen.jpg"))) }
           if ((Get-Content $env:ACTIONCRAFT_SELFTEST -TotalCount 1) -ne 'PASS') { Get-Content "$env:ACTIONCRAFT_SELFTEST.log" -Tail 60; exit 1 }
       - uses: actions/upload-artifact@v6
         if: always()

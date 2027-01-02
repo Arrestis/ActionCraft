@@ -126,7 +126,7 @@ module.exports = function makeSetup({ code, data, fetch }) {
     const todo = steps.filter(s => (only ? only.includes(s.id) : ai || !s.ai) && !s.done()), total = todo.reduce((a, s) => a + s.size, 0); let before = 0; fs.mkdirSync(at('tools'), { recursive: true });
     const s = await status(); if (s.free != null && s.free < total * 2.2) throw new Error(`This needs about ${size(total * 2.2)} of free space, and the drive has ${size(s.free)}. Free some space or choose another folder.`);
     for (const step of todo) {
-      log.add('setup', `== ${step.name}`); const say = (f, text) => tell({ step: step.id, at: f, text, all: total ? (before + step.size * (f || 0)) / total : 1 }); say(null, step.name);
+      log.add('setup', `== ${step.name}`); let far = 0; const say = (f, text) => { far = Math.max(far, f || 0); tell({ step: step.id, at: f, text, all: total ? (before + step.size * far) / total : 1 }); }; // the overall bar never goes back say(null, step.name);
       await step.go({ signal, say }); if (!step.done()) throw new Error(`${step.name} did not install properly. Open the background log to see why.`); before += step.size; tell({ step: step.id, at: 1, text: step.name + ': done', all: before / total, done: true });
     }
   }
