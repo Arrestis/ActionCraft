@@ -173,12 +173,13 @@ async function load(pos, name, opt = {}, again) {
 const clampH = () => Math.min(400, Math.max(30, +$('height').value || 140));
 const bytes = s => { const a = atob(s), u = new Uint8Array(a.length); for (let i = 0; i < u.length; i++) u[i] = a.charCodeAt(i); return new Uint16Array(u.buffer); };
 function sample() { const v = bytes(VERTS), t = bytes(TRIS), p = new Float32Array(t.length * 3), o = [-60, -60, -5]; for (let i = 0; i < t.length; i++) for (let k = 0; k < 3; k++) p[3 * i + k] = v[3 * t[i] + k] / 65535 * 150 + o[k]; return p; }
-const open = f => job('Opening ' + f.name, async () => load(await readMesh(f), f.name, {}, () => readMesh(f)));
+let figure = 'sample'; // whose sculpt is showing: the sample, one of 'yours', or one 'sent' by ActionCraft V2
+const open = (f, from = 'yours') => job('Opening ' + f.name, async () => { await load(await readMesh(f), f.name, {}, () => readMesh(f)); figure = from; if (parent !== window) parent.postMessage({ opened: f.name.replace(/\.[^.]+$/, ''), from }, '*'); });
 $('file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) open(f); };
-addEventListener('message', async e => { const d = e.data; if (parent === window || e.source !== parent || !(d?.sculpt instanceof ArrayBuffer)) return; while (working) await new Promise(r => setTimeout(r, 200)); open(new File([d.sculpt], String(d.name || 'figure') + '.stl')); }); // ActionCraft V2 hands over a sculpt
+addEventListener('message', async e => { const d = e.data; if (parent === window || e.source !== parent) return; if (d?.ask === 'figure') return parent.postMessage({ figure, built: !!built }, '*'); if (!(d?.sculpt instanceof ArrayBuffer)) return; while (working) await new Promise(r => setTimeout(r, 200)); open(new File([d.sculpt], String(d.name || 'figure') + '.stl'), 'sent'); }); // ActionCraft V2 hands over a sculpt
 if (parent !== window) parent.postMessage({ ready: 'joints' }, '*');
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) open(f); });
-$('demo').onclick = () => job('Loading the sample figure', () => load(sample(), 'Sample figure'));
+$('demo').onclick = () => job('Loading the sample figure', async () => { await load(sample(), 'Sample figure'); figure = 'sample'; });
 $('body').onchange = () => job('Finding the joints', async () => showWhole(await ask('turn', { by: [0, 0, 0], height })));
 $('height').onchange = () => { $('height').value = clampH(); keep(); job('Resizing', async () => { height = clampH(); showWhole(await ask('turn', { by: [0, 0, 0], height })); }); };
 const turn = by => job('Turning the sculpt', async () => showWhole(await ask('turn', { by, height })));

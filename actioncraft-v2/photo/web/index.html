@@ -76,7 +76,7 @@ head:{n:'Head',v:V4,l:F,t:'Optional. Close-ups from the top of the hair to just 
 ref:{n:'References',t:'Any other pictures. Only the AI helper sees these. They are not sculpted from directly.'}};
 const raw={},cut={},how={};let refs=[],tab='body',current=null,busy=false;
 const id=(p,v)=>p==='body'?v:p+' '+v,title=k=>{for(const p in P){const i=(P[p].v||[]).findIndex(v=>id(p,v)===k);if(i>=0)return P[p].n+', '+P[p].l[i].toLowerCase()}return k};
-const say=(t,bad)=>{$('msg').textContent=t;$('msg').className=bad?'bad':''},ready=()=>$('go').disabled=busy||!cut.front;
+const tell=m=>{if(parent!==window)parent.postMessage(m,'*')},say=(t,bad)=>{$('msg').textContent=t;$('msg').className=bad?'bad':''},ready=()=>$('go').disabled=busy||!cut.front;
 const readFile=f=>new Promise((y,n)=>{const r=new FileReader;r.onload=()=>y(r.result);r.onerror=n;r.readAsDataURL(f)});
 function tabs(){$('tabs').replaceChildren(...Object.keys(P).map(p=>{const n=p==='ref'?refs.length:P[p].v.filter(v=>cut[id(p,v)]).length,b=document.createElement('button');b.textContent=P[p].n+(n?` (${n})`:'');b.setAttribute('aria-pressed',p===tab);b.onclick=()=>{tab=p;draw()};return b}))}
 function slot(k,label,hint,img){const d=document.createElement('div');d.className='slot';d.innerHTML='<b></b><img alt="" hidden><small></small><input type="file" accept="image/*"><button hidden>Remove</button>';d.querySelector('b').textContent=label;d.querySelector('small').textContent=hint;const i=d.querySelector('input');i.setAttribute('aria-label',label+' picture');if(img){const m=d.querySelector('img');m.src=img;m.hidden=false;d.querySelector('button').hidden=false}
@@ -90,12 +90,14 @@ function draw(){tabs();$('tip').textContent=P[tab].t;const box=$('views');
   d.querySelector('button').onclick=()=>{delete raw[k];delete cut[k];delete how[k];draw();ready()};return d}));
  for(const e of['sheet','draw','copy'])(e==='sheet'?$(e).parentNode:$(e)).hidden=tab==='ref'}
 async function clean(k){if(!raw[k])return;const mine=raw[k];how[k]='Removing background…';delete cut[k];draw();ready();
- try{const r=await api('/api/cutout',{image:mine,mode:$('cut').value});if(raw[k]!==mine)return;cut[k]=r.image;how[k]=r.how[0].toUpperCase()+r.how.slice(1);say('')}
+ try{const r=await api('/api/cutout',{image:mine,mode:$('cut').value,box:k});if(raw[k]!==mine)return;if(r.pair){delete raw[k];delete how[k];return both(r.pair,k.endsWith('back'))}cut[k]=r.image;how[k]=r.how[0].toUpperCase()+r.how.slice(1);say('')}
  catch(e){if(raw[k]!==mine)return;how[k]='Could not use this picture';say(e.message,1)}draw();ready()}
 const load=async(k,f)=>{if(!f)return;raw[k]=await readFile(f);clean(k)};
 const fill=(p,imgs)=>{P[p].v.forEach((v,n)=>{if(imgs[n]){const k=id(p,v);raw[k]=cut[k]=imgs[n];how[k]='From a sheet'}});draw();ready()};
-$('cut').onchange=()=>Object.keys(raw).forEach(k=>how[k]==='From a sheet'||clean(k));
-$('sheet').onchange=async e=>{const f=e.target.files[0],p=tab;e.target.value='';if(!f)return;say('Cutting up the sheet…');try{fill(p,(await api('/api/split',{image:await readFile(f),want:P[p].v.length,part:p})).images);say('Check each box. Drag one picture onto another to swap them.')}catch(x){say(x.message,1)}};
+// one picture of both hands fills both: seen from the front, the figure's right hand is on the left
+const both=(two,back)=>{['right hand','left hand'].forEach((p,n)=>{const k=id(p,back?'back':'front');raw[k]=cut[k]=two[back?1-n:n];how[k]='From one picture of both'});draw();ready();say('That picture shows both hands, so each one is in its own box. If they are the wrong way round, swap them.')};
+$('cut').onchange=()=>Object.keys(raw).forEach(k=>/^From /.test(how[k])||clean(k));
+$('sheet').onchange=async e=>{const f=e.target.files[0],p=tab;e.target.value='';if(!f)return;say('Cutting up the sheet…');try{const r=await api('/api/split',{image:await readFile(f),want:P[p].v.length,part:p});if(r.pair)return both(r.pair);fill(p,r.images);say('Check each box. Drag one picture onto another to swap them.')}catch(x){say(x.message,1)}};
 // AI helper
 let H={who:'',list:{}};const now=()=>H.list[H.who],seen=()=>[...Object.keys(cut).filter(k=>cut[k]).map(k=>['Box: '+title(k),cut[k]]),...refs.map((r,i)=>[`Reference ${i+1}`,r])];
 function helper(){const h=now();$('helper').replaceChildren(new Option('Off',''),...Object.entries(H.list).map(([k,v])=>new Option(`${v.name}. ${v.cost}`,k)));$('helper').value=H.who;$('who').textContent=h?h.name:'off';
@@ -128,7 +130,7 @@ async function show(m){const r=await fetch('/model/'+encodeURIComponent(m.name))
  const g=new THREE.BufferGeometry();
  g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(b,8,n*3),3));g.setIndex(new THREE.BufferAttribute(new Uint32Array(b,8+n*16,f*3),1));g.rotateX(-Math.PI/2);g.computeVertexNormals();
  if(M){W.remove(M,G);M.geometry.dispose()}M=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0xa9a9a2,roughness:.7,side:THREE.DoubleSide}));box.set(m.size[0],m.size[2],m.size[1]);
- const s=Math.max(...m.size)*1.6;G=new THREE.GridHelper(s,16,0x9cc9ee,0x4d86b8);W.add(M,G);skin();look('start');current=m;$('empty').hidden=true;$('joint').hidden=parent===window;$('reuse').hidden=!m.views;picks(m);
+ const s=Math.max(...m.size)*1.6;G=new THREE.GridHelper(s,16,0x9cc9ee,0x4d86b8);W.add(M,G);skin();look('start');current=m;tell({model:m.name});$('empty').hidden=true;$('joint').hidden=parent===window;$('reuse').hidden=!m.views;picks(m);
  $('facts').textContent=`${m.size[0]} × ${m.size[1]} × ${m.size[2]} mm, ${m.faces.toLocaleString()} faces, ${m.watertight?'solid and ready to slice':'has gaps, so repair it in your slicer'}`}
 document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>look(b.dataset.v));
 $('wire').onclick=()=>{$('wire').setAttribute('aria-pressed',$('wire').getAttribute('aria-pressed')!=='true');skin()};
@@ -136,15 +138,15 @@ const pull=async m=>{for(const o of[raw,cut,how])for(const k in o)delete o[k];re
 $('reuse').onclick=()=>pull(current);
 const picks=m=>{const b=$('picks'),t=m.shown||[],names=[...new Set(t.map(x=>x[0]))].filter(n=>t.filter(x=>x[0]===n).length>1);b.hidden=!names.length;b.replaceChildren();for(const n of names){const h=document.createElement('p');h.textContent=n+': choose your favourite';b.append(h);for(const[,sd]of t.filter(x=>x[0]===n)){const i=new Image;i.src=`/try/${encodeURIComponent(m.name)}/${encodeURIComponent(n+' '+sd)}`;i.alt=`${n}, seed ${sd}`;const u=document.createElement('button');const on=(m.pick||{})[n]===sd;u.textContent=on?`Seed ${sd}, your choice`:`Use seed ${sd}`;u.disabled=busy||on;u.onclick=async()=>{await pull(m);make({...m.pick,...Object.fromEntries([[n,sd]])},m)};b.append(i,u)}}};
 $('open').onclick=()=>api('/api/open',{name:current?current.name:''}).catch(e=>say(e.message,1));
-let past=[];const list=async()=>{past=await api('/api/models');$('past').replaceChildren(new Option(past.length?'Earlier models':'No models yet',''),...past.map((m,i)=>new Option(m.name,i)))};list();
+let past=[];const list=async()=>{past=await api('/api/models');$('past').replaceChildren(new Option(past.length?'Earlier models':'No models yet',''),...past.map((m,i)=>new Option(m.name,i)))};list().then(()=>past.length&&!current&&tell({newest:past[0].name}));
 $('past').onchange=e=>{if(e.target.value!=='')show(past[e.target.value]).catch(x=>say(x.message,1))};
 // progress: undefined hides the bar, null means it cannot be measured, otherwise 0 to 1
 let stopped=false;const clock=ms=>{const s=Math.round(ms/1000);return s<90?s+' s':`${Math.floor(s/60)} min ${String(s%60).padStart(2,'0')} s`};
 const bar=(f,text)=>{$('run').hidden=f===undefined;$('bar1').classList.toggle('wait',f===null);if(f==null)$('bar1').removeAttribute('aria-valuenow');else{const p=Math.round(f*1000)/10;$('bar1').firstChild.style.width=p+'%';$('bar1').setAttribute('aria-valuenow',Math.round(p))}if(parent!==window)parent.postMessage({progress:f,text},'*')};
 $('stop').onclick=()=>{stopped=true;api('/api/restart',{force:1}).catch(()=>{})};
-$('joint').onclick=()=>parent.postMessage({joints:current.name},'*');
+$('joint').onclick=()=>tell({joints:current.name});
 const make=async(pick,from)=>{if($('engine').value==='ai'&&!gpu.ready)return say(gpu.why,1);const views={};for(const k in cut)if(cut[k])views[k]=cut[k];
  const q={views,refs,notes:$('notes').value,judge:$('judge').value,pick};if(pick)q.judge='';for(const i of['engine','quality','tries','headTries','detail','smooth','round','seed','height','name'])q[i]=$(i).value;if(from)Object.assign(q,{quality:'super',engine:'ai',seed:from.seed,tries:from.tries,headTries:from.headTries||from.tries});busy=true;ready();bar(null);
- try{await api('/api/build',q);const t=Date.now();for(;;){const j=await api('/api/job');if(j.state==='done'){await show(j.result);await list();say(`Done in ${j.result.seconds>150?Math.round(j.result.seconds/60)+" min":j.result.seconds+" s"}. Saved in My models.`);break}if(j.state==='error')throw Error(j.text);if(j.state==='idle')throw Error('idle');bar(j.progress??null,j.text);say(`${j.text} (${clock(Date.now()-t)})`);await new Promise(r=>setTimeout(r,500))}}
+ try{await api('/api/build',q);const t=Date.now();for(;;){const j=await api('/api/job');if(j.state==='done'){await show(j.result);await list();say(`Done in ${j.result.seconds>150?Math.round(j.result.seconds/60)+" min":j.result.seconds+" s"}. Saved in My models.${(j.result.notes||[]).filter(n=>/kept from the body/.test(n)).map(n=>` Note: ${n}.`).join("")}`);break}if(j.state==='error')throw Error(j.text);if(j.state==='idle')throw Error('idle');bar(j.progress??null,j.text);say(`${j.text} (${clock(Date.now()-t)})`);await new Promise(r=>setTimeout(r,500))}}
  catch(e){say(e.message==='Failed to fetch'||e.message==='idle'?stopped?'Stopped. Finished sections are kept, so the same pictures and seed carry on from there.':'The sculpting engine stopped. It is starting again. See the background log for the reason.':e.message,1)}bar();stopped=false;busy=false;ready();if(current)picks(current)};$('go').onclick=()=>make();
 }</script></body></html>

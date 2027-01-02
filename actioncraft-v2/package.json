@@ -1,7 +1,7 @@
 {
   "name": "actioncraft-v2",
   "productName": "ActionCraft V2",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Pictures to a 3D sculpt, and a 3D sculpt to a posable action figure you can print.",
   "homepage": "https://github.com/Arrestis/ActionCraft",
   "author": { "name": "Arrestis", "email": "arrestis@users.noreply.github.com" },

@@ -138,6 +138,57 @@ def _panel_cutout(img, bust=False):
     return out.crop((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))
 
 
+def _own(img):
+    """The biggest piece of a picture whose background is already clear, cropped. None if it has a background."""
+    a = np.array(img.convert("RGBA"))
+    if (a[..., 3] < 128).mean() < .01:
+        return None
+    lab, n = ndi.label(a[..., 3] > 127)
+    if not n:
+        raise ValueError("No subject found in one of the views.")
+    m = lab == 1 + np.argmax(np.bincount(lab.ravel())[1:])
+    a[..., 3] = np.where(ndi.binary_dilation(m, iterations=2), a[..., 3], 0)
+    ys, xs = np.nonzero(m)
+    return Image.fromarray(a, "RGBA").crop((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))
+
+
+def two_hands(cut):
+    """A cut-out holding a matching pair of hands, as [the one on the left, the one on the right]. Else None."""
+    m = np.asarray(cut)[..., 3] > 127
+    lab, n = ndi.label(m)
+    big = [i for i in range(1, n + 1) if (lab == i).sum() > .25 * m.sum()] if n else []
+    if len(big) != 2:
+        return None
+    boxes = sorted((ndi.find_objects(lab == i)[0] for i in big), key=lambda s: s[1].start)
+    tall = [s[0].stop - s[0].start for s in boxes]
+    if boxes[0][1].stop > boxes[1][1].start or min(tall) < .75 * max(tall):
+        return None
+    return [_own(cut.crop((s[1].start, s[0].start, s[1].stop, s[0].stop))) or cut.crop((s[1].start, s[0].start, s[1].stop, s[0].stop)) for s in boxes]
+
+
+def _grid(img, bust):
+    """Four views in two rows of two: front and back are the most symmetrical, and the sides follow in reading order."""
+    w, h = img.size
+    parts = []
+    for y in (0, 1):
+        for x in (0, 1):
+            q = img.crop((x * w // 2 + 2, y * h // 2 + 2, (x + 1) * w // 2 - 2, (y + 1) * h // 2 - 2))
+            flat = Image.new("RGB", q.size, (150, 150, 150))
+            flat.paste(q, (0, 0), q)
+            parts.append(_own(q) or _even_cutout(flat) or _panel_cutout(flat, bust))
+
+    def lopsided(p):
+        m = np.asarray(p)[..., 3] > 127
+        m = m[:int(.75 * len(m))]                       # the head says more than the shoulders
+        c = np.nonzero(m.any(0))[0]
+        m = m[:, c[0]:c[-1] + 1]
+        return (m ^ m[:, ::-1]).sum() / m.sum()
+    order = sorted(range(4), key=lambda i: lopsided(parts[i]))
+    front, back = sorted(order[:2])
+    left, right = sorted(order[2:])
+    return [parts[i] for i in (front, left, right, back)]
+
+
 def split_sheet(img, want=4, bust=False):
     """Cut a sheet of `want` views into separate cut-outs, left to right. Words are left behind."""
     img = ImageOps.exif_transpose(img).convert("RGBA")
@@ -171,6 +222,8 @@ def split_sheet(img, want=4, bust=False):
         if img.width > .45 * want * img.height:         # photos joined edge to edge: equal panels
             cuts, trim = [flat.width * i / want for i in range(want + 1)], max(3, flat.width // 400)
             return [_panel_cutout(flat.crop((round(x0) + trim, 0, round(x1) - trim, flat.height)), bust) for x0, x1 in zip(cuts, cuts[1:])]
+    if want == 4 and len(spans) < 4 and .7 < img.width / img.height < 1.45:
+        return _grid(img, bust)
     if not 2 <= len(spans) <= 6:
         raise ValueError("That doesn't look like a sheet of separate views. Add the pictures one at a time.")
     out = []
@@ -180,7 +233,8 @@ def split_sheet(img, want=4, bust=False):
         m = .06 * (y1 - y0)
         box = [max(left, x0 - m), max(0, y0 - m), min(right, x1 + m), min(small.height, y1 + 2)]
         part = flat.crop([round(v * k) for v in box])
-        out.append(_even_cutout(part) or _panel_cutout(part, bust))
+        clear = _own(img.crop([round(v * k) for v in box]))
+        out.append(clear or _even_cutout(part) or _panel_cutout(part, bust))
     return out
 
 
