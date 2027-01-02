@@ -44,7 +44,7 @@ app.whenReady().then(() => {
   s.setPermissionRequestHandler((w, p, done) => done(p === 'clipboard-sanitized-write'));
   s.on('will-download', (e, item) => { if (testFile) item.setSavePath(testFile + '.zip'); else item.setSaveDialogOptions({ title: 'Save the parts', defaultPath: path.join(app.getPath('downloads'), item.getFilename()), filters: [{ name: 'Zip file', extensions: ['zip'] }] }); });
 
-  const web = session.fromPartition('downloads'); // Setup's downloads follow the computer's proxy settings
+  const web = session.fromPartition('downloads'); web.setSpellCheckerEnabled(false); web.setSpellCheckerLanguages([]); // Setup's downloads follow the computer's proxy settings
   setup = makeSetup({ code: CODE, data: () => settings.data, fetch: (u, o) => web.fetch(u, o) });
   engine.onChange(x => tell('engine', x));
 
