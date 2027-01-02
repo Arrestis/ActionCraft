@@ -1,0 +1,150 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Sculpt from pictures</title>
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#161616;--soft:#5b5b58;--line:#c9c9c4;--plane:#d8d8d4;--hot:#ffe600}
+*{box-sizing:border-box;min-width:0}html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Segoe UI",system-ui,sans-serif;display:grid;grid-template-columns:400px minmax(0,1fr)}
+aside{padding:22px;overflow:auto}h1{font-size:30px;line-height:1.05;font-weight:600;margin:0 0 6px}
+p{margin:0 0 14px;color:var(--soft);font-size:14px}
+#views{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+.slot{position:relative;height:160px;background:var(--plane);border:2px solid transparent;cursor:pointer;display:grid;place-items:center;overflow:hidden}
+.slot:hover,.slot.over{border-color:var(--ink)}.slot:focus-within{outline:3px solid var(--ink);outline-offset:2px}
+.slot input{position:absolute;opacity:0;inset:0;cursor:pointer;width:100%;font-size:0}
+.slot b{position:absolute;left:8px;top:6px;font-size:14px;font-weight:600;pointer-events:none}
+.slot small{position:absolute;left:8px;right:8px;bottom:5px;font-size:13px;line-height:1.2;color:var(--ink);pointer-events:none}
+.slot img{height:108px;max-width:90%;object-fit:contain;pointer-events:none}
+.slot button{position:absolute;right:0;top:0;height:32px;min-height:0;padding:0 10px;font-size:13px;border:0;background:none;z-index:2;text-decoration:underline}
+label{display:grid;grid-template-columns:130px 1fr;align-items:center;gap:10px;margin-bottom:8px;font-size:15px}
+input[type=text],input[type=number],select{font:inherit;height:40px;padding:0 10px;border:1px solid var(--line);background:#fff;color:inherit;width:100%}
+input[type=range]{width:100%;accent-color:#161616}
+button{font:inherit;min-height:44px;padding:0 16px;border:1px solid var(--ink);background:#fff;color:inherit;cursor:pointer}
+button:hover{background:var(--plane)}button:disabled{opacity:.45;cursor:default}
+:is(button,input,select):focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+#go{width:100%;background:var(--hot);font-weight:600;font-size:18px;min-height:54px;margin-top:8px}#go:hover{background:#f2da00}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}.tabs button{min-height:40px;padding:0 12px;font-size:14px}.tabs button[aria-pressed=true]{background:var(--ink);color:#fff}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}.row button,.pick{display:inline-flex;align-items:center;min-height:40px;padding:0 12px;font-size:14px;border:1px solid var(--ink);cursor:pointer;margin:0;position:relative}.pick:hover{background:var(--plane)}.pick input{position:absolute;inset:0;opacity:0;width:100%;font-size:0;cursor:pointer}.pick:focus-within{outline:3px solid var(--ink);outline-offset:2px}
+textarea{font:inherit;padding:8px 10px;border:1px solid var(--line);width:100%;resize:vertical}input[type=password]{font:inherit;height:40px;padding:0 10px;border:1px solid var(--line);width:100%}
+details{border-block:1px solid var(--line);margin:4px 0 14px;padding:4px 0}summary{cursor:pointer;min-height:40px;display:flex;align-items:center;gap:6px}summary::before{content:'+';width:16px;font-weight:600}details[open]>summary::before{content:'\2013'}
+.wide{width:100%}#answer{font-size:14px;margin:10px 0}#answer p{margin:0 0 6px;color:var(--ink)}#answer .no{color:#b00020}a{color:inherit}
+#picks{position:absolute;right:16px;top:124px;bottom:70px;width:250px;overflow:auto;background:#fff;padding:10px;font-size:14px}#picks img{width:100%;display:block;background:#282828}#picks button{width:100%;margin:6px 0 14px;min-height:38px;font-size:14px}
+#note,#sup,#hnote{font-size:14px;color:var(--soft);margin:-2px 0 10px}#msg{min-height:22px;margin:10px 0 0;color:var(--ink);font-size:15px}#msg.bad{color:#b00020}
+main{position:relative;background:#e9e9e6;overflow:hidden}canvas{display:block;outline:none}
+#bar{position:absolute;left:16px;right:16px;top:16px;display:flex;flex-wrap:wrap;gap:8px}#bar button[aria-pressed=true]{background:var(--ink);color:#fff}
+#past{width:230px;height:44px;margin-left:auto}
+#facts{position:absolute;left:16px;bottom:14px;font-size:15px;background:#fff;padding:8px 12px;max-width:calc(100% - 32px)}#facts:empty{display:none}
+#empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--soft);pointer-events:none;padding:80px 30px}
+[hidden]{display:none!important}
+@media(max-width:820px){html,body{height:auto}body{display:block}main{height:75vh}}
+</style><link rel="stylesheet" href="glass.css"></head><body>
+<aside><h1>Sculpt from pictures</h1><p>Use pictures of the same pose, taken straight on, with the whole subject in frame.</p>
+<div class="tabs" id="tabs" role="group" aria-label="Which pictures"></div>
+<div id="views"></div>
+<p id="tip"></p>
+<div class="row"><label class="pick">Add a sheet of views<input type="file" id="sheet" accept="image/*"></label><button id="draw">Draw missing views</button><button id="copy">Copy prompt</button></div>
+<label>Notes for the AI<textarea id="notes" rows="3" maxlength="2000" placeholder="Such as: calm face, collar turned up"></textarea></label>
+<details id="help"><summary>AI helper: <b id="who">off</b></summary>
+<label>Helper<select id="helper"></select></label><div id="hnote"></div>
+<label id="keyRow">Key<input id="key" type="password" autocomplete="off" placeholder="Paste your key"></label>
+<div class="row" id="keyBtns"><button id="saveKey">Save key</button><button id="forget">Forget key</button><a id="getKey" target="_blank" rel="noreferrer">Get a key</a></div>
+<label id="modelRow">Model<input id="model" type="text" list="models" placeholder="Choose for me"></label><datalist id="models"></datalist>
+<label id="imageRow">Drawing model<input id="image" type="text"></label>
+<label id="judgeRow">Choose best try<select id="judge"><option value="1">Let the helper choose</option><option value="">Use the best outline</option></select></label>
+<button id="check" class="wide">Check my pictures</button><div id="answer"></div></details>
+<label>Background<select id="cut"><option value="auto">Automatic</option><option value="plain">Plain colour</option><option value="photo">Photo</option></select></label>
+<label>Method<select id="engine"><option value="carve">Quick carve</option><option value="ai">AI sculpt</option></select></label>
+<div id="note"></div>
+<label data-for="ai">AI quality<select id="quality"><option value="fast">Fast</option><option value="best">Best</option><option value="super">Super high detail</option></select></label>
+<div id="sup">Sculpts the head, body, legs, feet and hands separately, then joins them into one solid. Best from large, sharp pictures.</div>
+<label id="triesRow">Tries per section<select id="tries"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
+<label id="headRow">Tries for the head<select id="headTries"><option>1</option><option>2</option><option>3</option><option selected>4</option><option>6</option><option>8</option></select></label>
+<label id="detailRow">Detail<input id="detail" type="range" min="128" max="512" step="32" value="224"></label>
+<label data-for="carve">Smoothing<input id="smooth" type="range" min="0" max="3" step="0.25" value="1"></label>
+<label data-for="carve">Squareness<input id="round" type="range" min="2" max="6" step="0.1" value="2.3"></label>
+<label data-for="ai">Seed<input id="seed" type="number" value="1234" min="0"></label>
+<label>Height in mm<input id="height" type="number" value="150" min="1" max="2000"></label>
+<label>Name<input id="name" type="text" value="Model" maxlength="40"></label>
+<div id="run" hidden><div class="bar" id="bar1" role="progressbar" aria-label="Making the model" aria-valuemin="0" aria-valuemax="100"><i></i></div><button id="stop">Stop</button></div><button id="go" disabled>Make 3D model</button><div id="msg" role="status"></div></aside>
+<main id="stage"><div id="empty">Your model will appear here.<br>Drag to turn it and scroll to zoom.</div>
+<div id="bar"><button data-v="front">Front</button><button data-v="side">Side</button><button data-v="back">Back</button><button id="wire" aria-pressed="false">Wireframe</button><button id="open">Open files</button><button id="joint" hidden>Add joints</button><button id="reuse" hidden>Use its pictures</button><select id="past" aria-label="Earlier models"></select></div><div id="picks" hidden></div><div id="facts"></div></main>
+<script src="three.min.js"></script><script src="OrbitControls.js"></script>
+<script>{
+const $=i=>document.getElementById(i),api=async(u,b)=>{const r=await fetch(u,b?{method:'POST',body:JSON.stringify(b)}:{}),j=await r.json();if(j.error)throw Error(j.error);return j}
+const F=['Front','Facing left','Facing right','Back'],V4=['front','left','right','back'];
+const P={body:{n:'Whole figure',v:V4,l:F,t:'The whole figure, standing straight, hands clear of the body. Front is needed.'},
+head:{n:'Head',v:V4,l:F,t:'Optional. Close-ups from the top of the hair to just below the collar. These give the sharpest face.'},
+'left hand':{n:'Left hand',v:['front','back','left'],l:['From the front','From behind','From its own side'],t:'Optional. The hand must hang down as it does in the whole figure. With one hand filled in, the other uses it mirrored.'},
+'right hand':{n:'Right hand',v:['front','back','right'],l:['From the front','From behind','From its own side'],t:'Optional. The hand must hang down as it does in the whole figure. With one hand filled in, the other uses it mirrored.'},
+ref:{n:'References',t:'Any other pictures. Only the AI helper sees these. They are not sculpted from directly.'}};
+const raw={},cut={},how={};let refs=[],tab='body',current=null,busy=false;
+const id=(p,v)=>p==='body'?v:p+' '+v,title=k=>{for(const p in P){const i=(P[p].v||[]).findIndex(v=>id(p,v)===k);if(i>=0)return P[p].n+', '+P[p].l[i].toLowerCase()}return k};
+const say=(t,bad)=>{$('msg').textContent=t;$('msg').className=bad?'bad':''},ready=()=>$('go').disabled=busy||!cut.front;
+const readFile=f=>new Promise((y,n)=>{const r=new FileReader;r.onload=()=>y(r.result);r.onerror=n;r.readAsDataURL(f)});
+function tabs(){$('tabs').replaceChildren(...Object.keys(P).map(p=>{const n=p==='ref'?refs.length:P[p].v.filter(v=>cut[id(p,v)]).length,b=document.createElement('button');b.textContent=P[p].n+(n?` (${n})`:'');b.setAttribute('aria-pressed',p===tab);b.onclick=()=>{tab=p;draw()};return b}))}
+function slot(k,label,hint,img){const d=document.createElement('div');d.className='slot';d.innerHTML='<b></b><img alt="" hidden><small></small><input type="file" accept="image/*"><button hidden>Remove</button>';d.querySelector('b').textContent=label;d.querySelector('small').textContent=hint;const i=d.querySelector('input');i.setAttribute('aria-label',label+' picture');if(img){const m=d.querySelector('img');m.src=img;m.hidden=false;d.querySelector('button').hidden=false}
+ d.ondragover=e=>{e.preventDefault();d.classList.add('over')};d.ondragleave=()=>d.classList.remove('over');return d}
+function draw(){tabs();$('tip').textContent=P[tab].t;const box=$('views');
+ if(tab==='ref'){box.replaceChildren(...refs.map((r,n)=>{const d=slot('',`Reference ${n+1}`,'',r);d.querySelector('input').remove();d.querySelector('button').onclick=()=>{refs.splice(n,1);draw()};return d}));
+  if(refs.length<12){const d=slot('','Add pictures','Click or drop pictures');const i=d.querySelector('input');i.multiple=true;const add=async fs=>{for(const f of fs)if(refs.length<12)refs.push(await readFile(f));draw()};i.onchange=()=>add(i.files);d.ondrop=e=>{e.preventDefault();add(e.dataTransfer.files)};box.append(d)}}
+ else box.replaceChildren(...P[tab].v.map((v,n)=>{const k=id(tab,v),d=slot(k,P[tab].l[n],how[k]||(k==='front'?'Needed. ':'')+'Click or drop a picture',cut[k]),i=d.querySelector('input');i.onchange=()=>load(k,i.files[0]);
+  if(cut[k]){d.draggable=true;d.ondragstart=e=>e.dataTransfer.setData('slot',k)}
+  d.ondrop=e=>{e.preventDefault();d.classList.remove('over');const o=e.dataTransfer.getData('slot');if(o){if(o!==k){for(const m of[raw,cut,how])[m[o],m[k]]=[m[k],m[o]];draw();ready()}}else load(k,e.dataTransfer.files[0])};
+  d.querySelector('button').onclick=()=>{delete raw[k];delete cut[k];delete how[k];draw();ready()};return d}));
+ for(const e of['sheet','draw','copy'])(e==='sheet'?$(e).parentNode:$(e)).hidden=tab==='ref'}
+async function clean(k){if(!raw[k])return;const mine=raw[k];how[k]='Removing background…';delete cut[k];draw();ready();
+ try{const r=await api('/api/cutout',{image:mine,mode:$('cut').value});if(raw[k]!==mine)return;cut[k]=r.image;how[k]=r.how[0].toUpperCase()+r.how.slice(1);say('')}
+ catch(e){if(raw[k]!==mine)return;how[k]='Could not use this picture';say(e.message,1)}draw();ready()}
+const load=async(k,f)=>{if(!f)return;raw[k]=await readFile(f);clean(k)};
+const fill=(p,imgs)=>{P[p].v.forEach((v,n)=>{if(imgs[n]){const k=id(p,v);raw[k]=cut[k]=imgs[n];how[k]='From a sheet'}});draw();ready()};
+$('cut').onchange=()=>Object.keys(raw).forEach(k=>how[k]==='From a sheet'||clean(k));
+$('sheet').onchange=async e=>{const f=e.target.files[0],p=tab;e.target.value='';if(!f)return;say('Cutting up the sheet…');try{fill(p,(await api('/api/split',{image:await readFile(f),want:P[p].v.length,part:p})).images);say('Check each box. Drag one picture onto another to swap them.')}catch(x){say(x.message,1)}};
+// AI helper
+let H={who:'',list:{}};const now=()=>H.list[H.who],seen=()=>[...Object.keys(cut).filter(k=>cut[k]).map(k=>['Box: '+title(k),cut[k]]),...refs.map((r,i)=>[`Reference ${i+1}`,r])];
+function helper(){const h=now();$('helper').replaceChildren(new Option('Off',''),...Object.entries(H.list).map(([k,v])=>new Option(`${v.name}. ${v.cost}`,k)));$('helper').value=H.who;$('who').textContent=h?h.name:'off';
+ $('hnote').textContent=!h?'The app works without one. A helper checks your pictures, chooses the best try and can draw missing views.':H.who==='chat'?'Saves your pictures in a folder that Claude can open, and copies a message for you to paste in your chat.':h.key?`Your pictures and notes are sent to ${h.name} when you use it.${h.saved?' Your key is saved, encrypted, on this PC.':''}`:`Runs on this PC, so nothing is sent out. ${h.name} needs to be open, with a model that can see pictures.`;
+ $('keyRow').hidden=!h||!h.key||h.saved;$('saveKey').hidden=!h||!h.key||h.saved;$('forget').hidden=!h||!h.saved;$('getKey').hidden=!h||!h.get||h.saved;$('keyBtns').hidden=!h||!h.key;if(h&&h.get)$('getKey').href=h.get;
+ $('modelRow').hidden=!h||H.who==='chat';$('model').value=h?h.model:'';$('imageRow').hidden=!h||!h.draws;$('image').value=h?h.image:'';$('judgeRow').hidden=!h||H.who==='chat';$('check').hidden=!h;$('draw').disabled=!h||!h.draws||!h.saved;$('draw').title=$('draw').disabled?'Needs Gemini or OpenAI with a key. Copy prompt works free.':'';
+ if(h&&H.who!=='chat'&&(h.saved||!h.key))api('/api/helper/models',{who:H.who}).then(r=>$('models').replaceChildren(...r.models.map(m=>new Option(m,m)))).catch(e=>$('hnote').textContent=e.message)}
+const keep=async q=>{try{H=await api('/api/helper/save',{who:H.who,...q});helper()}catch(e){say(e.message,1)}};
+$('helper').onchange=e=>keep({who:e.target.value});$('model').onchange=e=>keep({model:e.target.value});$('image').onchange=e=>keep({image:e.target.value});
+$('saveKey').onclick=()=>{const k=$('key').value;$('key').value='';if(k)keep({key:k})};$('forget').onclick=()=>keep({forget:1});
+const put=async(t,ok)=>{try{await navigator.clipboard.writeText(t);say(ok)}catch{say('Copy this: '+t)}};
+$('copy').onclick=async()=>{try{put((await api('/api/helper/prompt',{part:tab,notes:$('notes').value})).prompt,'Prompt copied. Paste it in a free chat app that makes pictures, attach yours, then use Add a sheet of views.')}catch(e){say(e.message,1)}};
+$('draw').onclick=async()=>{const p=tab,h=now();$('draw').disabled=true;say(`${h.name} is drawing. This can take a minute or two…`);try{fill(p,(await api('/api/helper/draw',{part:p,pictures:seen(),notes:$('notes').value})).images);say('Check each box against your own pictures before you use it. Drag one onto another to swap them.')}catch(e){say(e.message,1)}$('draw').disabled=false};
+$('check').onclick=async()=>{$('check').disabled=true;const a=$('answer'),p=(t,c)=>{const e=document.createElement('p');e.textContent=t;if(c)e.className=c;a.append(e)};a.replaceChildren();p('Looking…');try{const r=await api('/api/helper/check',{pictures:seen(),notes:$('notes').value});a.replaceChildren();if(r.copy){await put(r.copy,'');p('Message copied. Paste it in your chat with Claude.')}else{p(r.summary);r.pictures.forEach(x=>p(`${x.ok?'Good':'Change'}: ${x.box}. ${x.say}`,x.ok?'':'no'));p('Next: '+r.next)}}catch(e){a.replaceChildren();p(e.message,'no')}$('check').disabled=false};
+draw();api('/api/helper').then(r=>{H=r;helper()}).catch(()=>{});
+let gpu={ready:false,why:'Checking your graphics card…'};
+const modes=()=>{const a=$('engine').value==='ai';document.querySelectorAll('[data-for]').forEach(e=>e.hidden=e.dataset.for!==$('engine').value);
+ $('note').textContent=a?(gpu.ready?`Runs on your ${gpu.gpu} (${gpu.vram} GB).`:gpu.why):'Rounds out the outlines. Good for simple shapes, not faces or folds.'};
+const sup=()=>{const s=$('engine').value==='ai'&&$('quality').value==='super';$('sup').hidden=$('triesRow').hidden=$('headRow').hidden=!s;$('detailRow').hidden=s};
+$('engine').onchange=()=>{modes();sup()};$('quality').onchange=sup;modes();sup();api('/api/status').then(g=>{gpu=g;if(g.ready){$('engine').value='ai';$('detail').value=384;$('quality').value='super'}modes();sup()}).catch(()=>{});
+// viewer
+const st=$('stage'),R=new THREE.WebGLRenderer({antialias:true,alpha:true}),C=new THREE.PerspectiveCamera(32,1,.1,20000),W=new THREE.Scene();R.outputEncoding=THREE.sRGBEncoding;st.prepend(R.domElement);R.setPixelRatio(Math.min(devicePixelRatio,2));
+W.add(new THREE.HemisphereLight(0xffffff,0x77776f,.6));const L=new THREE.DirectionalLight(0xffffff,.75);C.add(L);L.position.set(-.6,.9,.4);W.add(C);
+const O=new THREE.OrbitControls(C,R.domElement);O.enableDamping=true;let M=null,G=null,box=new THREE.Vector3(1,1,1);
+const size=()=>{const w=st.clientWidth,h=st.clientHeight;R.setSize(w,h);C.aspect=w/h;C.updateProjectionMatrix()};const ro=new ResizeObserver(size);ro.observe(st);
+(function loop(){requestAnimationFrame(loop);O.update();R.render(W,C)})();
+const look=v=>{const d=Math.max(box.y,box.x/C.aspect,box.z/C.aspect)*2.35,p={front:[0,0,1],back:[0,0,-1],side:[1,0,0],start:[.5,.18,.85]}[v];O.target.set(0,box.y/2,0);C.position.set(p[0]*d,box.y/2+p[1]*d,p[2]*d);C.near=d/100;C.far=d*20;C.updateProjectionMatrix()};
+const skin=()=>{if(!M)return;M.material.wireframe=$('wire').getAttribute('aria-pressed')==='true';M.material.needsUpdate=true};
+async function show(m){const r=await fetch('/model/'+encodeURIComponent(m.name));if(!r.ok)throw Error('That model could not be opened.');const b=await r.arrayBuffer(),[n,f]=new Uint32Array(b,0,2);
+ const g=new THREE.BufferGeometry();
+ g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(b,8,n*3),3));g.setIndex(new THREE.BufferAttribute(new Uint32Array(b,8+n*16,f*3),1));g.rotateX(-Math.PI/2);g.computeVertexNormals();
+ if(M){W.remove(M,G);M.geometry.dispose()}M=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0xa9a9a2,roughness:.7,side:THREE.DoubleSide}));box.set(m.size[0],m.size[2],m.size[1]);
+ const s=Math.max(...m.size)*1.6;G=new THREE.GridHelper(s,16,0x9cc9ee,0x4d86b8);W.add(M,G);skin();look('start');current=m;$('empty').hidden=true;$('joint').hidden=parent===window;$('reuse').hidden=!m.views;picks(m);
+ $('facts').textContent=`${m.size[0]} × ${m.size[1]} × ${m.size[2]} mm, ${m.faces.toLocaleString()} faces, ${m.watertight?'solid and ready to slice':'has gaps, so repair it in your slicer'}`}
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>look(b.dataset.v));
+$('wire').onclick=()=>{$('wire').setAttribute('aria-pressed',$('wire').getAttribute('aria-pressed')!=='true');skin()};
+const pull=async m=>{for(const o of[raw,cut,how])for(const k in o)delete o[k];refs=[];for(const k of m.views){const r=await fetch(`/picture/${encodeURIComponent(m.name)}/${encodeURIComponent(k)}`);if(!r.ok)continue;const d=await readFile(await r.blob());if(k.startsWith('reference'))refs.push(d);else{raw[k]=cut[k]=d;how[k]='From '+m.name}}draw();ready()};
+$('reuse').onclick=()=>pull(current);
+const picks=m=>{const b=$('picks'),t=m.shown||[],names=[...new Set(t.map(x=>x[0]))].filter(n=>t.filter(x=>x[0]===n).length>1);b.hidden=!names.length;b.replaceChildren();for(const n of names){const h=document.createElement('p');h.textContent=n+': choose your favourite';b.append(h);for(const[,sd]of t.filter(x=>x[0]===n)){const i=new Image;i.src=`/try/${encodeURIComponent(m.name)}/${encodeURIComponent(n+' '+sd)}`;i.alt=`${n}, seed ${sd}`;const u=document.createElement('button');const on=(m.pick||{})[n]===sd;u.textContent=on?`Seed ${sd}, your choice`:`Use seed ${sd}`;u.disabled=busy||on;u.onclick=async()=>{await pull(m);make({...m.pick,...Object.fromEntries([[n,sd]])},m)};b.append(i,u)}}};
+$('open').onclick=()=>api('/api/open',{name:current?current.name:''}).catch(e=>say(e.message,1));
+let past=[];const list=async()=>{past=await api('/api/models');$('past').replaceChildren(new Option(past.length?'Earlier models':'No models yet',''),...past.map((m,i)=>new Option(m.name,i)))};list();
+$('past').onchange=e=>{if(e.target.value!=='')show(past[e.target.value]).catch(x=>say(x.message,1))};
+// progress: undefined hides the bar, null means it cannot be measured, otherwise 0 to 1
+let stopped=false;const clock=ms=>{const s=Math.round(ms/1000);return s<90?s+' s':`${Math.floor(s/60)} min ${String(s%60).padStart(2,'0')} s`};
+const bar=(f,text)=>{$('run').hidden=f===undefined;$('bar1').classList.toggle('wait',f===null);if(f==null)$('bar1').removeAttribute('aria-valuenow');else{const p=Math.round(f*1000)/10;$('bar1').firstChild.style.width=p+'%';$('bar1').setAttribute('aria-valuenow',Math.round(p))}if(parent!==window)parent.postMessage({progress:f,text},'*')};
+$('stop').onclick=()=>{stopped=true;api('/api/restart',{force:1}).catch(()=>{})};
+$('joint').onclick=()=>parent.postMessage({joints:current.name},'*');
+const make=async(pick,from)=>{if($('engine').value==='ai'&&!gpu.ready)return say(gpu.why,1);const views={};for(const k in cut)if(cut[k])views[k]=cut[k];
+ const q={views,refs,notes:$('notes').value,judge:$('judge').value,pick};if(pick)q.judge='';for(const i of['engine','quality','tries','headTries','detail','smooth','round','seed','height','name'])q[i]=$(i).value;if(from)Object.assign(q,{quality:'super',engine:'ai',seed:from.seed,tries:from.tries,headTries:from.headTries||from.tries});busy=true;ready();bar(null);
+ try{await api('/api/build',q);const t=Date.now();for(;;){const j=await api('/api/job');if(j.state==='done'){await show(j.result);await list();say(`Done in ${j.result.seconds>150?Math.round(j.result.seconds/60)+" min":j.result.seconds+" s"}. Saved in My models.`);break}if(j.state==='error')throw Error(j.text);if(j.state==='idle')throw Error('idle');bar(j.progress??null,j.text);say(`${j.text} (${clock(Date.now()-t)})`);await new Promise(r=>setTimeout(r,500))}}
+ catch(e){say(e.message==='Failed to fetch'||e.message==='idle'?stopped?'Stopped. Finished sections are kept, so the same pictures and seed carry on from there.':'The sculpting engine stopped. It is starting again. See the background log for the reason.':e.message,1)}bar();stopped=false;busy=false;ready();if(current)picks(current)};$('go').onclick=()=>make();
+}</script></body></html>

@@ -19,7 +19,16 @@ worker.onerror = e => { for (const w of waiting.values()) w.no(new Error(e.messa
 start();
 const ask = (op, args, move = []) => { if (['load', 'turn', 'detect'].includes(op) && $('body').value !== 'auto') args.kind = $('body').value; return send(op, args, move); };
 const send = (op, args, move) => new Promise((yes, no) => { const id = ++calls; waiting.set(id, { yes, no }); worker.postMessage({ id, op, args }, move); });
-function busy(text) { $('busy').hidden = !text; $('busy').textContent = text ? text + '…' : ''; $('hint').hidden = !!text; }
+// The bar counts the steps a job has reported against how many the same job took last time.
+const USUAL = { 'Cutting the joints': 25 }; let usual = {}, jobName = '', said = 0; try { usual = JSON.parse(localStorage.getItem('jointsmith-said')) || {}; } catch { }
+function busy(text) {
+  $('busy').hidden = !text; $('hint').hidden = !!text;
+  if (!text) { if (jobName && said > 1) { usual[jobName] = said; try { localStorage.setItem('jointsmith-said', JSON.stringify(usual)); } catch { } } jobName = ''; said = 0; tell(undefined); return; }
+  if (!jobName) jobName = text.replace(/[\d.]+.*$/, ''); said++;
+  const all = usual[jobName] || USUAL[jobName], at = all ? Math.min(.97, said / all) : null, bar = el('div', null, at === null ? 'pbar wait' : 'pbar'), fill = el('i'); bar.append(fill);
+  if (at !== null) fill.style.width = at * 100 + '%'; $('busy').replaceChildren(text + '…', bar); tell(at, text);
+}
+const tell = (progress, text) => { if (parent !== window) parent.postMessage({ progress, text }, '*'); };
 let working = false;
 async function job(text, fn) {
   if (working) return; working = true; busy(text); document.querySelectorAll('#panel button, #file').forEach(b => b.disabled = true);
@@ -39,7 +48,7 @@ const stage = $('stage'), gl = new THREE.WebGLRenderer({ antialias: true, alpha:
 gl.setPixelRatio(Math.min(devicePixelRatio, 2)); stage.prepend(gl.domElement);
 const scene = new THREE.Scene(), cam = new THREE.OrthographicCamera(-1, 1, 1, -1, -2000, 2000), orbit = new OrbitControls(cam, gl.domElement);
 cam.up.set(0, 0, 1); orbit.enableDamping = false; orbit.addEventListener('change', () => { draw(); });
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8a4a3a, 1.7));
+scene.add(new THREE.HemisphereLight(0xffffff, parent !== window ? 0x3f6a94 : 0x8a4a3a, 1.7));
 const key = new THREE.DirectionalLight(0xffffff, 2.4); scene.add(key); key.target.position.set(0, 0, 0);
 const world = new THREE.Group(); scene.add(world);
 const grey = [0xe9e4df, 0xcfc8c1], mats = {
@@ -166,6 +175,8 @@ const bytes = s => { const a = atob(s), u = new Uint8Array(a.length); for (let i
 function sample() { const v = bytes(VERTS), t = bytes(TRIS), p = new Float32Array(t.length * 3), o = [-60, -60, -5]; for (let i = 0; i < t.length; i++) for (let k = 0; k < 3; k++) p[3 * i + k] = v[3 * t[i] + k] / 65535 * 150 + o[k]; return p; }
 const open = f => job('Opening ' + f.name, async () => load(await readMesh(f), f.name, {}, () => readMesh(f)));
 $('file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) open(f); };
+addEventListener('message', async e => { const d = e.data; if (parent === window || e.source !== parent || !(d?.sculpt instanceof ArrayBuffer)) return; while (working) await new Promise(r => setTimeout(r, 200)); open(new File([d.sculpt], String(d.name || 'figure') + '.stl')); }); // ActionCraft V2 hands over a sculpt
+if (parent !== window) parent.postMessage({ ready: 'joints' }, '*');
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) open(f); });
 $('demo').onclick = () => job('Loading the sample figure', () => load(sample(), 'Sample figure'));
 $('body').onchange = () => job('Finding the joints', async () => showWhole(await ask('turn', { by: [0, 0, 0], height })));

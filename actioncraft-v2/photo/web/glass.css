@@ -1,0 +1,25 @@
+/* TARDIS blue glass. The window behind this page supplies the colour, so every surface here is see-through. */
+:root{color-scheme:dark;--bg:transparent;--ink:#f3f8fd;--soft:#b5cfe6;--line:#ffffff3d;--plane:#ffffff17;--hot:#ffe9a8;--deep:#04203f}
+body{background:transparent;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+aside{background:#00142c52;border-right:1px solid #ffffff24}
+main{background:none}
+h1{font-size:26px}
+input[type=text],input[type=number],input[type=password],select,textarea{background:#00142c8c;border-color:#ffffff4d;border-radius:6px}
+option{background:#08305a;color:#fff}
+input[type=range]{accent-color:var(--hot)}
+button,.pick,.row button{background:#ffffff14;border-color:#ffffff66;border-radius:6px}
+button:hover,.pick:hover,.row button:hover{background:#ffffff2e}
+.slot{border-radius:8px;border-color:#ffffff24}.slot button{background:none}
+.tabs button[aria-pressed=true],#bar button[aria-pressed=true]{background:var(--ink);color:var(--deep)}
+#go{background:var(--hot);color:var(--deep);border-color:var(--hot);border-radius:8px}#go:hover{background:#fff3cb}
+#joint{background:var(--hot);color:var(--deep);border-color:var(--hot);font-weight:600}
+#bar button,#past{background:#06294dcc}#bar button[aria-pressed=true]{background:var(--ink)}#bar #joint{background:var(--hot)}
+#facts,#picks{background:#06294de0;border-radius:8px}
+#msg.bad,#answer .no{color:#ffb9ae}
+#run{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;margin-top:10px}#run button{min-height:36px;padding:0 12px;font-size:14px}
+.bar{height:14px;border-radius:7px;background:#00142ca6;border:1px solid #ffffff40;overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:7px;background:var(--hot);transition:width .4s}
+.bar.wait i{width:30%!important;animation:go 1.4s ease-in-out infinite alternate}@keyframes go{to{margin-left:70%}}
+@media(prefers-reduced-motion:reduce){.bar.wait i{animation:none;width:100%!important;opacity:.5}}
+:is(button,input,select,textarea,summary):focus-visible{outline-color:var(--hot)}
+::-webkit-scrollbar{width:12px}::-webkit-scrollbar-thumb{background:#ffffff40;border-radius:6px;border:3px solid transparent;background-clip:content-box}
